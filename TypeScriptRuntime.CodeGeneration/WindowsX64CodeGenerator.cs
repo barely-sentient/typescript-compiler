@@ -11,17 +11,29 @@ public sealed class MachineCodeException(string message, IrInstruction? instruct
     public IrInstruction? Instruction { get; } = instruction;
 }
 
+/// <summary>One imported-extern call site: the offset of its disp32 field in the image bytes.</summary>
+public sealed record ExternCallSite(string ExternName, int DispOffset);
+
 /// <summary>Compiled native bytes for a whole IR module, with per-function offsets
 /// and the SDK extern bindings resolved during compilation (TR-015).</summary>
 public sealed class MachineCodeImage(
     byte[] bytes,
     IReadOnlyDictionary<string, int> functionOffsets,
-    IReadOnlyDictionary<string, IntPtr>? externBindings = null)
+    IReadOnlyDictionary<string, IntPtr>? externBindings = null,
+    IReadOnlyDictionary<string, SdkExternInfo>? externImports = null,
+    IReadOnlyList<ExternCallSite>? externCallSites = null)
 {
     public byte[] Bytes { get; } = bytes;
     public IReadOnlyDictionary<string, int> FunctionOffsets { get; } = functionOffsets;
     public IReadOnlyDictionary<string, IntPtr> ExternBindings { get; } =
         externBindings ?? new Dictionary<string, IntPtr>(StringComparer.Ordinal);
+
+    /// <summary>Catalogue info for each bound extern (DLL/export), for PE import emission (TR-016).</summary>
+    public IReadOnlyDictionary<string, SdkExternInfo> ExternImports { get; } =
+        externImports ?? new Dictionary<string, SdkExternInfo>(StringComparer.Ordinal);
+
+    /// <summary>Import-mode call sites (empty in absolute-pointer mode).</summary>
+    public IReadOnlyList<ExternCallSite> ExternCallSites { get; } = externCallSites ?? [];
 
     public int GetFunctionOffset(string name) =>
         FunctionOffsets.TryGetValue(name, out int offset)
@@ -47,26 +59,37 @@ public sealed class MachineCodeImage(
 public sealed class WindowsX64CodeGenerator
 {
     private readonly SdkExternBinder _binder;
+    private readonly bool _importExternCalls;
 
-    public WindowsX64CodeGenerator(SdkExternBinder? binder = null)
+    /// <param name="importExternCalls">
+    /// False (default): extern calls go through the bound absolute pointer
+    /// (in-process execution). True: extern calls emit <c>call [rip+disp32]</c>
+    /// placeholders recorded in <see cref="MachineCodeImage.ExternCallSites"/>
+    /// for PE import emission (TR-016).
+    /// </param>
+    public WindowsX64CodeGenerator(SdkExternBinder? binder = null, bool importExternCalls = false)
     {
         _binder = binder ?? new SdkExternBinder();
+        _importExternCalls = importExternCalls;
     }
 
     public MachineCodeImage Compile(IrModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
         var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f, StringComparer.Ordinal);
-        var externBindings = ResolveExterns(module, returnTypes);
+        var (externBindings, externImports) = ResolveExterns(module, returnTypes);
+        var externCallSites = new List<ExternCallSite>();
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls));
+            foreach (ExternCallSite site in compiler.ExternCallSites)
+                externCallSites.Add(new ExternCallSite(site.ExternName, site.DispOffset + total));
             total += bytes.Length;
         }
 
@@ -85,15 +108,17 @@ public sealed class WindowsX64CodeGenerator
             }
             cursor += bytes.Length;
         }
-        return new MachineCodeImage(blob, offsets, externBindings);
+        return new MachineCodeImage(blob, offsets, externBindings, externImports, externCallSites);
     }
 
     /// <summary>Resolve every referenced extern not defined in the module to its
     /// native pointer via the binder (TR-015); unknown symbols fail here,
     /// naming the missing symbol, before any bytes are emitted for them.</summary>
-    private Dictionary<string, IntPtr> ResolveExterns(IrModule module, Dictionary<string, IrFunction> functionsByName)
+    private (Dictionary<string, IntPtr> Bindings, Dictionary<string, SdkExternInfo> Imports) ResolveExterns(
+        IrModule module, Dictionary<string, IrFunction> functionsByName)
     {
         var bindings = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
+        var imports = new Dictionary<string, SdkExternInfo>(StringComparer.Ordinal);
         foreach (IrFunction function in module.Functions)
         foreach (IrInstruction instruction in function.AllInstructions)
         {
@@ -101,8 +126,9 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target }) continue;
             if (functionsByName.ContainsKey(target) || bindings.ContainsKey(target)) continue;
             bindings[target] = _binder.Resolve(target);
+            imports[target] = _binder.GetExternInfo(target);
         }
-        return bindings;
+        return (bindings, imports);
     }
 
     private enum NumType { Unknown, Int, Float, Bool }
@@ -110,8 +136,10 @@ public sealed class WindowsX64CodeGenerator
     private sealed class FunctionCompiler(
         IrFunction function,
         Dictionary<string, IrFunction> functionsByName,
-        Dictionary<string, IntPtr> externBindings)
+        Dictionary<string, IntPtr> externBindings,
+        bool importExternCalls)
     {
+        public List<ExternCallSite> ExternCallSites { get; } = [];
         private const int Rax = 0, Rcx = 1, Rdx = 2, R8 = 8, R9 = 9, R10 = 10;
 
         private readonly List<byte> _code = [];
@@ -802,8 +830,17 @@ public sealed class WindowsX64CodeGenerator
             }
             else if (externBindings.TryGetValue(target, out IntPtr externAddress))
             {
-                EmitMovRegImm64(Rax, (long)externAddress);
-                Emit(0xFF, 0xD0);             // call rax (bound SDK extern, TR-015)
+                if (importExternCalls)
+                {
+                    Emit(0xFF, 0x15);             // call qword ptr [rip + disp32] (PE import, TR-016)
+                    ExternCallSites.Add(new ExternCallSite(target, _code.Count));
+                    EmitInt32(0);
+                }
+                else
+                {
+                    EmitMovRegImm64(Rax, (long)externAddress);
+                    Emit(0xFF, 0xD0);             // call rax (bound SDK extern, TR-015)
+                }
             }
             else throw Unsupported(instruction); // unreachable: Compile resolves externs up front
             Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32

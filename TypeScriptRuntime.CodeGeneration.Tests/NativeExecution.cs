@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 namespace TypeScriptRuntime.CodeGeneration.Tests;
 
 internal delegate long Int64Binary(long a, long b);
+internal delegate long Int64Unary(long a);
+internal delegate long Int64Func();
+internal delegate void VoidInt64(long a);
 internal delegate double FloatBinary(double a, double b);
 internal delegate double FloatFunc();
 internal delegate double FloatUnary(double a);

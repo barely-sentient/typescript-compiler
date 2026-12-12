@@ -29,13 +29,21 @@ public interface IExecutableBackend : ICompilationTargetBackend
 /// <summary>The Windows x64 backend (TR-012's generator behind the target abstraction).</summary>
 public sealed class WindowsX64Backend : IExecutableBackend
 {
-    private readonly WindowsX64CodeGenerator _generator = new();
+    private readonly WindowsX64CodeGenerator _generator;
+    private readonly WindowsX64CodeGenerator _importGenerator;
+
+    public WindowsX64Backend(SdkExternBinder? binder = null)
+    {
+        _generator = new WindowsX64CodeGenerator(binder);
+        _importGenerator = new WindowsX64CodeGenerator(binder, importExternCalls: true);
+    }
 
     public string TargetName => "windows";
 
     public MachineCodeImage Compile(IrModule module) => _generator.Compile(module);
 
-    public byte[] EmitExecutable(IrModule module) => WindowsPeEmitter.Emit(_generator.Compile(module));
+    /// <summary>Compile in import-call mode and emit a PE whose extern calls go through IAT slots (TR-016).</summary>
+    public byte[] EmitExecutable(IrModule module) => WindowsPeEmitter.Emit(_importGenerator.Compile(module));
 }
 
 /// <summary>

@@ -9,6 +9,9 @@ public sealed class SdkExternException(string symbolName, string message, Except
     public string SymbolName { get; } = symbolName;
 }
 
+/// <summary>Catalogue entry for one extern: the DLL and export it binds to.</summary>
+public sealed record SdkExternInfo(string Name, string DllName, string ExportName);
+
 /// <summary>
 /// Resolves standard SDK extern names to real native function pointers
 /// (TR-015). The catalogue is the standard Windows kernel32 set available to
@@ -41,6 +44,17 @@ public sealed class SdkExternBinder
 
     /// <summary>Names of all externs this binder knows (standard catalogue + registrations).</summary>
     public IEnumerable<string> KnownExterns => _catalogue.Keys;
+
+    /// <summary>Catalogue entry (DLL/export) for a known extern.</summary>
+    /// <exception cref="SdkExternException">Unknown extern.</exception>
+    public SdkExternInfo GetExternInfo(string externName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(externName);
+        return _catalogue.TryGetValue(externName, out var entry)
+            ? new SdkExternInfo(externName, entry.DllName, entry.ExportName)
+            : throw new SdkExternException(externName,
+                $"Unknown SDK extern '{externName}': no such standard SDK extern is registered in this binder.");
+    }
 
     /// <summary>Register (or replace) an extern mapping, e.g. a host-provided SDK function.</summary>
     public void RegisterExtern(string name, string dllName, string exportName)
