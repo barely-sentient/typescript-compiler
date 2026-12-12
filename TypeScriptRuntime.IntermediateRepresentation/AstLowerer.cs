@@ -1040,6 +1040,24 @@ internal sealed class AstLowerer
             }
             if (pidProp == "platform")
                 return EmitConstantOperand(IrConstant.String("\"win32\""));
+            if (pidProp == "argv")
+                return EmitFsSpecialCall("$nodeProcessArgv");
+            if (pidProp == "env")
+                throw new IrLoweringException(node,
+                    "process.env must be accessed by name (process.env.NAME or process.env[\"NAME\"]) in this slice (TR-026).");
+        }
+
+        // process.env.NAME / process.env["NAME"] (TR-026).
+        if (node is MemberExpressionNode envMember
+            && envMember.Object is MemberExpressionNode { IsComputed: false, PropertyName: "env", Object: IdentifierNode envObject }
+            && BuiltinModuleOf(envObject) == "process")
+        {
+            if (!envMember.IsComputed && envMember.PropertyName is { } envName)
+                return EmitFsSpecialCall("$nodeEnvGet",
+                    EmitConstantOperand(IrConstant.String($"\"{envName}\"")));
+            if (envMember.IsComputed && envMember.Property is not null)
+                return EmitFsSpecialCall("$nodeEnvGet", LowerExpression(envMember.Property));
+            throw new IrLoweringException(node, "Unsupported process.env access form (TR-026).");
         }
 
         switch (node)
@@ -1652,6 +1670,14 @@ internal sealed class AstLowerer
                 return EmitConstantOperand(IrConstant.String("\"x64\""));
             if (BuiltinModuleOf(oid) == "console" && prop == "log")
                 return LowerConsoleLogCall(call);
+            if (BuiltinModuleOf(oid) == "process" && prop == "exit")
+            {
+                RequireArgumentCount(call, 0, 1, "process.exit");
+                IrOperand code = call.Arguments.Count == 1
+                    ? LowerExpression(call.Arguments[0])
+                    : EmitConstantOperand(IrConstant.Numeric("0"));
+                return EmitFsSpecialCall("$nodeProcessExit", code);
+            }
         }
 
         // Ambient fs surface (TR-023): sync forms, fs.promises forms, callback readFile.

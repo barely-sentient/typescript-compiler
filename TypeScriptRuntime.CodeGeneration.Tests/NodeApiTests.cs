@@ -250,6 +250,86 @@ public class NodeApiTests
         finally { TryDelete(path); }
     }
 
+    [Fact]
+    [SpecificationTest("TR-026-A")]
+    public void ProcessArgvSecondElementIsFirstUserArgument()
+    {
+        string output = TempPath("argv");
+        try
+        {
+            byte[] pe = new CompilerDriver().EmitExecutable(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "fs.writeFileSync(\"" + output + "\", process.argv[2]);\n")),
+                "windows");
+
+            RunExecutableWithArgs(pe, ["hello-arg"]);
+            Assert.Equal("hello-arg", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-026-B")]
+    public void ProcessEnvReadsParentEnvironment()
+    {
+        string output = TempPath("env-value");
+        string missingOutput = TempPath("env-missing");
+        try
+        {
+            byte[] pe = new CompilerDriver().EmitExecutable(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "fs.writeFileSync(\"" + output + "\", process.env.TSRRT_TEST_VALUE);\n" +
+                    "if (process.env.TSRRT_MISSING_XYZ) { fs.writeFileSync(\"" + missingOutput + "\", \"present\"); }\n" +
+                    "else { fs.writeFileSync(\"" + missingOutput + "\", \"absent\"); }\n")),
+                "windows");
+
+            RunExecutableWithArgs(pe, [], new Dictionary<string, string> { ["TSRRT_TEST_VALUE"] = "from-parent" });
+            Assert.Equal("from-parent", File.ReadAllText(output));
+            Assert.Equal("absent", File.ReadAllText(missingOutput));
+        }
+        finally { TryDelete(output); TryDelete(missingOutput); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-026-C")]
+    public void ProcessExitTerminatesWithCode()
+    {
+        byte[] pe = new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse("process.exit(37);\n")),
+            "windows");
+
+        int exitCode = RunExecutableWithArgs(pe, []);
+        Assert.Equal(37, exitCode);
+    }
+
+    private static int RunExecutableWithArgs(byte[] bytes, string[] args, Dictionary<string, string>? env = null)
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        string path = Path.Combine(Path.GetTempPath(), $"tsrt-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            var startInfo = new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (string arg in args) startInfo.ArgumentList.Add(arg);
+            if (env is not null)
+                foreach ((string key, string value) in env) startInfo.Environment[key] = value;
+            using var process = Process.Start(startInfo);
+            Assert.NotNull(process);
+            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            return process.ExitCode;
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
     private static void TryDelete(string path)
     {
         try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }

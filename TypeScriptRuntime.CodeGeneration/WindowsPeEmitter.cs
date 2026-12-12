@@ -38,7 +38,7 @@ public static class WindowsPeEmitter
         ArgumentNullException.ThrowIfNull(image);
         int mainOffset = image.GetFunctionOffset(entryFunctionName);
 
-        int handlerArea = image.HasHandlerBlob ? 48 : 0;
+        int handlerArea = image.HasHandlerBlob ? WindowsX64CodeGenerator.HandlerBlobSize : 0;
         // .rdata follows .text dynamically: generated code (incl. the TR-033
         // drain epilogue in every function) can exceed one section page, and
         // overlapping sections are rejected by the loader.

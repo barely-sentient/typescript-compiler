@@ -28,7 +28,7 @@ public sealed class MachineCodeImage(
     public byte[] Bytes { get; } = bytes;
     public IReadOnlyDictionary<string, int> FunctionOffsets { get; } = functionOffsets;
 
-    /// <summary>True when a 48-byte handler/microtask state blob terminates the image (TR-021/TR-033).</summary>
+    /// <summary>True when the handler/microtask state blob terminates the image (TR-021/TR-033/TR-026).</summary>
     public bool HasHandlerBlob { get; } = hasHandlerBlob;
 
     /// <summary>Image offsets of disp32 fields in `lea` instructions targeting the handler slot.</summary>
@@ -66,6 +66,10 @@ public sealed class MachineCodeImage(
 /// </summary>
 public sealed class WindowsX64CodeGenerator
 {
+    /// <summary>Size of the trailing state blob: handler head, thrown value, microtask
+    /// queue head/tail, call depth, draining flag, cached argv array (TR-026).</summary>
+    public const int HandlerBlobSize = 56;
+
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
 
@@ -117,7 +121,7 @@ public sealed class WindowsX64CodeGenerator
         }
         // Blob 0 is reserved for the exception-handler head/exception slots and
         // is placed last in the image (TR-021); string blobs follow it logically.
-        var blobs = new List<byte[]> { new byte[48] }; // head, excValue, mtHead, mtTail, depth, draining (TR-033)
+        var blobs = new List<byte[]> { new byte[HandlerBlobSize] };
         var blobByValue = new Dictionary<string, int>(StringComparer.Ordinal);
         int InternString(string decoded)
         {
@@ -215,6 +219,11 @@ public sealed class WindowsX64CodeGenerator
             if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
             if (target.StartsWith("$promise", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // promise allocations (TR-033)
             if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
+            if (target.StartsWith("$nodeProcess", StringComparison.Ordinal) || target.StartsWith("$nodeEnv", StringComparison.Ordinal))
+            {
+                Bind("GetCommandLineW"); Bind("CommandLineToArgvW"); Bind("GetEnvironmentVariableW");
+                Bind("ExitProcess"); Bind("VirtualAlloc"); continue;
+            }
             Bind(target);
         }
         if (needsConsoleLog)
@@ -466,6 +475,10 @@ public sealed class WindowsX64CodeGenerator
         Add("$pathDst");
         Add("$pathFound");
         Add("$pathSepPos");
+        Add("$argvCount");
+        Add("$argvWide");
+        Add("$argvIndex");
+        Add("$argvStr");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -640,6 +653,14 @@ public sealed class WindowsX64CodeGenerator
                                     memberLayout.FieldTypes[instruction.Name] = memberValueType;
                             }
                             break;
+                        case IrOpcode.LoadIndex when instruction.Result is not null && instruction.Left is not null:
+                            // argv elements are runtime strings (TR-026).
+                            if (OperandLayout(instruction.Left) is { ClassName: "$ArgvArray" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                };
+                            break;
                         case IrOpcode.LoadMember when instruction.Result is not null && instruction.Name is not null:
                             if (OperandLayout(instruction.Left) is { } loadLayout
                                 && loadLayout.FieldTypes.TryGetValue(instruction.Name, out var fieldType))
@@ -689,6 +710,17 @@ public sealed class WindowsX64CodeGenerator
                                 };
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeFsExists" })
                                 _regTypes[instruction.Result] = NumType.Bool;
+                            // process.argv is a runtime array; env reads yield runtime strings (TR-026).
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeProcessArgv" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = true, Fields = [], Capacity = int.MaxValue, ClassName = "$ArgvArray",
+                                };
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeEnvGet" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                };
                             // Path operations yield runtime strings of unknown length (TR-024).
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodePathJoin" or "$nodePathDirname" or "$nodePathBasename" })
                                 _regLayouts[instruction.Result] = new AllocLayout
@@ -1952,6 +1984,14 @@ public sealed class WindowsX64CodeGenerator
             EmitInt32(16);
         }
 
+        /// <summary>movzx destReg, word ptr [baseReg + indexReg*2] (bare wide string, no header).</summary>
+        private void EmitLoadWideCharWord(int destReg, int baseReg, int indexReg)
+        {
+            Emit(Rex(w: false, r: destReg >= 8, x: indexReg >= 8, b: baseReg >= 8), 0x0F, 0xB7, ModRm(2, destReg, 4),
+                (byte)((1 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
+            EmitInt32(0);
+        }
+
         /// <summary>cmp dx, imm8 (char compare on the low word in rdx).</summary>
         private void EmitCmpDxImm8(byte imm) => Emit(0x66, 0x83, 0xFA, imm);
 
@@ -2360,6 +2400,228 @@ public sealed class WindowsX64CodeGenerator
 
             EmitAllocPathResult(instruction);
             EmitCopyPathSlice();
+        }
+
+        // ---------- process.argv / env / exit (TR-026) ----------
+
+        private void EmitProcessCall(IrInstruction instruction, string target)
+        {
+            switch (target)
+            {
+                case "$nodeProcessArgv": EmitProcessArgv(instruction); break;
+                case "$nodeEnvGet": EmitEnvGet(instruction); break;
+                case "$nodeProcessExit": EmitProcessExit(instruction); break;
+                default: throw Unsupported(target, instruction);
+            }
+        }
+
+        /// <summary>Convert the wide string in $pathSeg to a runtime string in $argvStr.</summary>
+        private void EmitConvertWideToRuntimeString()
+        {
+            int lenSlot = SlotOffset("$pathSegLen");
+            string loopLabel = NewLocalLabel("argv-wlen-loop");
+            string doneLabel = NewLocalLabel("argv-wlen-done");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(lenSlot, Rax);
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+            EmitMovRegFromMem(Rcx, lenSlot);
+            EmitLoadWideCharWord(Rdx, Rax, Rcx);   // bare wide string: no 16-byte header
+            EmitCmpDxImm8(0);
+            EmitJccLocal(0x4, doneLabel);          // je done (NUL terminator)
+            EmitIncSlot("$pathSegLen");
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+
+            EmitMovRegFromMem(Rdx, lenSlot);
+            EmitRegReg(0x01, Rdx, Rdx);
+            Emit(0x48, 0x83, 0xC2, 0x12);          // add rdx, 18
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(SlotOffset("$argvStr"), Rax);
+            EmitMovRegFromMem(Rcx, lenSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);    // header[0] = char length
+            EmitRegReg(0x01, Rcx, Rcx);
+            EmitMovMemDispFromReg(8, Rax, Rcx);    // header[8] = byte length
+
+            // rep movsb from wide source to str+16.
+            EmitMovRegFromMem(Rsi, SlotOffset("$pathSeg"));
+            EmitMovRegFromMem(Rdi, SlotOffset("$argvStr"));
+            Emit(0x48, 0x83, 0xC7, 0x10);          // add rdi, 16
+            EmitMovRegFromMem(Rcx, lenSlot);
+            EmitRegReg(0x01, Rcx, Rcx);
+            Emit(0xF3, 0xA4);
+        }
+
+        private void EmitProcessArgv(IrInstruction instruction)
+        {
+            int baseSlot = SlotOffset("$pathBase");
+            int totalSlot = SlotOffset("$pathTotal");
+            int countSlot = SlotOffset("$argvCount");
+            int wideSlot = SlotOffset("$argvWide");
+            int indexSlot = SlotOffset("$argvIndex");
+            string haveCacheLabel = NewLocalLabel("argv-cache");
+            string resultLabel = NewLocalLabel("argv-result");
+            string loopLabel = NewLocalLabel("argv-loop");
+            string loopDoneLabel = NewLocalLabel("argv-loop-done");
+
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 48);   // cached argv array?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(haveCacheLabel);
+
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetCommandLineW");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+            EmitMovRegFromMem(Rcx, SlotOffset("$concatL"));
+            EmitLeaRegRspDisp(Rdx, countSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("CommandLineToArgvW");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovMemFromReg(wideSlot, Rax);
+
+            // total = argc + 1 (Node-style: [exe, script=exe, ...userArgs])
+            EmitMovRegFromMem(Rax, countSlot);
+            Emit(0x48, 0xFF, 0xC0);                // inc rax
+            EmitMovMemFromReg(totalSlot, Rax);
+
+            // alloc array object: header pair + total qwords of elements
+            EmitMovRegFromMem(Rdx, totalSlot);
+            EmitRegReg(0x01, Rdx, Rdx);
+            EmitRegReg(0x01, Rdx, Rdx);
+            EmitRegReg(0x01, Rdx, Rdx);            // rdx = total*8
+            Emit(0x48, 0x83, 0xC2, 0x10);          // add rdx, 16
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(baseSlot, Rax);
+            EmitMovRegFromMem(Rcx, totalSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);    // header[0] = element count
+            EmitMovMemDispFromReg(8, Rax, Rcx);    // header[8] = capacity
+            EmitLeaString(Rcx, 0);
+            EmitMovMemDispFromReg(48, Rcx, Rax);   // cache in blob+48
+
+            // exe string -> elements [0] and [1]
+            EmitMovRegFromMem(Rax, wideSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);    // argvW[0]
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rcx);
+            EmitConvertWideToRuntimeString();
+            EmitMovRegFromMem(Rax, baseSlot);
+            EmitMovRegFromMem(Rcx, SlotOffset("$argvStr"));
+            EmitMovMemDispFromReg(16, Rax, Rcx);   // [0] = exe
+            EmitMovMemDispFromReg(24, Rax, Rcx);   // [1] = exe (script slot)
+
+            // user args: element i+1 = converted argvW[i] for i in 1..argc-1
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(indexSlot, Rax);
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, indexSlot);
+            EmitMovRegFromMem(Rcx, countSlot);
+            EmitRegReg(0x39, Rax, Rcx);            // cmp idx, argc
+            EmitJccLocal(0x3, loopDoneLabel);      // jae done
+            EmitMovRegFromMem(Rax, wideSlot);
+            EmitMovRegFromMem(Rcx, indexSlot);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0); // argvW[idx]
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rdx);
+            EmitConvertWideToRuntimeString();
+            EmitMovRegFromMem(Rax, baseSlot);
+            EmitMovRegFromMem(Rcx, indexSlot);
+            Emit(0x48, 0x83, 0xC1, 0x01);          // element index = idx+1 (in rcx)
+            EmitMovRegFromMem(Rdx, SlotOffset("$argvStr"));
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+            EmitIncSlot("$argvIndex");
+            EmitJmp(loopLabel);
+            MarkLocalLabel(loopDoneLabel);
+
+            string doneLabel = NewLocalLabel("argv-done");
+            MarkLocalLabel(resultLabel);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegFromMem(Rax, baseSlot);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+            EmitJmp(doneLabel);
+            MarkLocalLabel(haveCacheLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rax, Rax, 48);   // cached array pointer
+            if (instruction.Result is not null)
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            MarkLocalLabel(doneLabel);
+        }
+
+        private void EmitEnvGet(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            IrOperand name = instruction.Arguments[0].Operand;
+            int nameSlot = SlotOffset("$concatR");
+            int bufSlot = SlotOffset("$concatL");
+            int needSlot = SlotOffset("$pathTotal");
+            string missingLabel = NewLocalLabel("env-missing");
+            string doneLabel = NewLocalLabel("env-done");
+
+            LoadIntOperand(name, Rax, "$nodeEnvGet");
+            EmitMovMemFromReg(nameSlot, Rax);
+
+            // need = GetEnvironmentVariableW(name+16, NULL, 0)
+            EmitMovRegFromMem(Rcx, nameSlot);
+            Emit(0x48, 0x83, 0xC1, 0x10);          // add rcx, 16
+            EmitXor32(Rdx);
+            EmitXor32(R8);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetEnvironmentVariableW");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, missingLabel);       // je missing (returns 0)
+            EmitMovMemFromReg(needSlot, Rax);
+
+            // buffer = VirtualAlloc(0, need*2 + 18, ...)
+            EmitRegReg(0x89, Rdx, Rax);
+            EmitRegReg(0x01, Rdx, Rdx);
+            Emit(0x48, 0x83, 0xC2, 0x12);          // add rdx, 18
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(bufSlot, Rax);
+
+            // chars = GetEnvironmentVariableW(name+16, buffer+16, need)
+            EmitMovRegFromMem(Rcx, nameSlot);
+            Emit(0x48, 0x83, 0xC1, 0x10);
+            EmitMovRegFromMem(Rdx, bufSlot);
+            Emit(0x48, 0x83, 0xC2, 0x10);          // add rdx, 16
+            EmitMovRegFromMem(R8, needSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetEnvironmentVariableW");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovRegFromMem(Rcx, bufSlot);
+            EmitMovMemDispFromReg(0, Rcx, Rax);    // header[0] = chars
+            EmitRegReg(0x01, Rax, Rax);
+            EmitMovMemDispFromReg(8, Rcx, Rax);    // header[8] = bytes
+            EmitMovRegFromMem(Rax, bufSlot);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(missingLabel);
+            EmitXor32(Rax);                        // undefined for missing variables
+            MarkLocalLabel(doneLabel);
+            if (instruction.Result is not null)
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+        }
+
+        private void EmitProcessExit(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count == 1)
+                LoadIntOperand(instruction.Arguments[0].Operand, Rcx, "$nodeProcessExit");
+            else if (instruction.Arguments.Count == 0)
+                EmitXor32(Rcx);
+            else
+                throw Unsupported(instruction);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("ExitProcess");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            Emit(0x0F, 0x0B);                      // unreachable: ExitProcess does not return
         }
 
         private void EmitPathCall(IrInstruction instruction, string target)
@@ -3130,6 +3392,13 @@ public sealed class WindowsX64CodeGenerator
                 && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
             {
                 EmitPathCall(instruction, pathTarget);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } processTarget }
+                && (processTarget.StartsWith("$nodeProcess", StringComparison.Ordinal)
+                    || processTarget.StartsWith("$nodeEnv", StringComparison.Ordinal)))
+            {
+                EmitProcessCall(instruction, processTarget);
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } promiseTarget }
