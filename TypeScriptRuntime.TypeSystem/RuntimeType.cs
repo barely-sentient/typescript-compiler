@@ -3,7 +3,7 @@ namespace TypeScriptRuntime.TypeSystem;
 /// <summary>Category of a runtime type representation (TR-006).</summary>
 public enum RuntimeTypeKind
 {
-    Primitive, Object, Array, Tuple, Function, Union, Intersection, Literal,
+    Primitive, Object, Array, Tuple, Function, Union, Intersection, Literal, Promise,
 }
 
 /// <summary>Base of the runtime-usable type system (TR-006). Every type has a

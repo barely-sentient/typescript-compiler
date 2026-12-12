@@ -683,6 +683,19 @@ public static class TypeChecker
                 }
                 case CallExpressionNode call:
                 {
+                    // Promise.resolve/reject inference (TR-032).
+                    if (call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode promiseId } promiseMember
+                        && promiseMember.PropertyName is { } promiseProp
+                        && _scopes.TryResolve(promiseId, out var promiseDecl) && promiseDecl is not null
+                        && promiseDecl.Node is ProgramNode && promiseDecl.Name == "Promise")
+                    {
+                        if (promiseProp == "resolve" && call.Arguments.Count == 1)
+                            return new PromiseRuntimeType(InferType(call.Arguments[0]));
+                        if (promiseProp == "resolve" && call.Arguments.Count == 0)
+                            return new PromiseRuntimeType(PrimitiveTypes.Undefined);
+                        if (promiseProp == "reject")
+                            return new PromiseRuntimeType(PrimitiveTypes.Never);
+                    }
                     // Overloaded calls infer the matched signature's return type (TR-029).
                     if (call.Callee is IdentifierNode identifier
                         && _scopes.TryResolve(identifier, out var overloadDecl) && overloadDecl is not null
@@ -744,8 +757,8 @@ public static class TypeChecker
                     return StripNullUndefined(InferType(nonNull.Expression));
                 case SequenceExpressionNode sequence:
                     return sequence.Expressions.Count > 0 ? InferType(sequence.Expressions[^1]) : PrimitiveTypes.Void;
-                case AwaitExpressionNode:
-                    return PrimitiveTypes.Any; // promise unwrapping needs generic resolution beyond TR-008 scope
+                case AwaitExpressionNode awaitExpression:
+                    return UnwrapPromise(InferType(awaitExpression.Argument));
                 case YieldExpressionNode yieldExpr:
                     return yieldExpr.Argument is not null ? InferType(yieldExpr.Argument) : PrimitiveTypes.Void;
                 case ArrowFunctionExpressionNode arrow:
@@ -758,6 +771,16 @@ public static class TypeChecker
                     return PrimitiveTypes.Any;
             }
         }
+
+        /// <summary>Await unwrapping (TR-032): Promise&lt;T&gt; yields T, unions unwrap
+        /// per constituent, anything else (including any) passes through unchanged.</summary>
+        private static RuntimeType UnwrapPromise(RuntimeType type) => type switch
+        {
+            PromiseRuntimeType promise => promise.ValueType,
+            UnionRuntimeType union => union.Constituents.Select(UnwrapPromise)
+                .Aggregate((acc, next) => MakeUnion(acc, next)),
+            _ => type,
+        };
 
         private RuntimeType InferMember(MemberExpressionNode member)
         {
@@ -892,6 +915,15 @@ public static class TypeChecker
             if (source is IntersectionRuntimeType sourceIntersection)
                 return sourceIntersection.Constituents.Any(c => IsCompatible(target, c));
 
+            if (target is PromiseRuntimeType targetPromise)
+            {
+                if (source is PromiseRuntimeType sourcePromise)
+                    return IsCompatible(targetPromise.ValueType, sourcePromise.ValueType);
+                return source is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Any };
+            }
+            if (source is PromiseRuntimeType)
+                return target is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Any or PrimitiveKind.Unknown };
+
             if (target is LiteralRuntimeType targetLiteral)
                 return source is LiteralRuntimeType sourceLiteral
                     && sourceLiteral.LiteralKind == targetLiteral.LiteralKind
@@ -976,6 +1008,7 @@ public static class TypeChecker
                     a.Elements.Count == b.Elements.Count && a.Elements.Zip(b.Elements).All(p => TypeEquals(p.First, p.Second)),
                 (UnionRuntimeType a, UnionRuntimeType b) =>
                     a.Constituents.Count == b.Constituents.Count && a.Constituents.Zip(b.Constituents).All(p => TypeEquals(p.First, p.Second)),
+                (PromiseRuntimeType a, PromiseRuntimeType b) => TypeEquals(a.ValueType, b.ValueType),
                 (FunctionRuntimeType a, FunctionRuntimeType b) =>
                     a.Parameters.Count == b.Parameters.Count
                     && a.Parameters.Zip(b.Parameters).All(p => TypeEquals(p.First, p.Second))
@@ -996,6 +1029,7 @@ public static class TypeChecker
             UnionRuntimeType union => string.Join(" | ", union.Constituents.Select(Describe)),
             IntersectionRuntimeType intersection => string.Join(" & ", intersection.Constituents.Select(Describe)),
             FunctionRuntimeType => "function",
+            PromiseRuntimeType promise => $"Promise<{Describe(promise.ValueType)}>",
             ObjectRuntimeType obj => "{" + string.Join(", ", obj.Fields.Select(f => f.Name + ": " + Describe(f.Type))) + "}",
             _ => type.Kind.ToString().ToLowerInvariant(),
         };

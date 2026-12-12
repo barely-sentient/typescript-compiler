@@ -131,3 +131,14 @@ public sealed class LiteralRuntimeType : RuntimeType
     public override int Alignment => Underlying.Alignment;
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Literal;
 }
+
+/// <summary>A promise of <see cref="ValueType"/> (TR-032): a reference (8 bytes)
+/// whose awaited value has the wrapped type.</summary>
+public sealed class PromiseRuntimeType(RuntimeType valueType) : RuntimeType
+{
+    public RuntimeType ValueType { get; } = valueType ?? throw new ArgumentNullException(nameof(valueType));
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override RuntimeTypeKind Kind => RuntimeTypeKind.Promise;
+    public override bool IsReferenceType => true;
+}

@@ -282,4 +282,16 @@ public class RuntimeTypeTests
         var ex = Assert.Throws<InvalidOperationException>(() => ConvertAlias("type U = typeof missing;", converter));
         Assert.Contains("missing", ex.Message);
     }
+
+    [Fact]
+    [SpecificationTest("TR-032-A")]
+    public void PromiseTypeConvertsToPromiseRuntimeType()
+    {
+        var converted = ConvertAlias("type P = Promise<number>;");
+
+        var promise = Assert.IsType<PromiseRuntimeType>(converted);
+        Assert.Same(PrimitiveTypes.Number, promise.ValueType);
+        Assert.Equal(8, promise.Size);
+        Assert.True(promise.IsReferenceType);
+    }
 }

@@ -22,9 +22,7 @@ public sealed class ParsedTypeConverter(
         {
             PrimitiveTypeNode primitive => FromPrimitiveToken(primitive.Token.Kind),
             LiteralTypeNode literal => FromLiteral(literal.Literal),
-            TypeReferenceNode reference => resolveNamedType?.Invoke(reference.Name)
-                ?? throw new InvalidOperationException(
-                    $"Cannot convert unresolved type name '{reference.Name}' to a runtime type; supply a resolver."),
+            TypeReferenceNode reference => ConvertTypeReference(reference),
             ArrayTypeNode array => new ArrayRuntimeType(Convert(array.ElementType)),
             TupleTypeNode tuple => new TupleRuntimeType(tuple.Elements.Select(Convert).ToArray()),
             UnionTypeNode union => new UnionRuntimeType(union.Types.Select(Convert).ToArray()),
@@ -44,6 +42,21 @@ public sealed class ParsedTypeConverter(
             _ => throw new NotSupportedException(
                 $"AST type kind {type.Kind} needs semantic evaluation before runtime layout (later TR)."),
         };
+    }
+
+    private RuntimeType ConvertTypeReference(TypeReferenceNode reference)
+    {
+        // Builtin Promise<T> unless the host defines its own Promise type (TR-032).
+        if (reference.Name == "Promise" && resolveNamedType?.Invoke("Promise") is null)
+        {
+            if (reference.TypeArguments.Count != 1)
+                throw new InvalidOperationException(
+                    $"Promise requires exactly one type argument but got {reference.TypeArguments.Count}.");
+            return new PromiseRuntimeType(Convert(reference.TypeArguments[0]));
+        }
+        return resolveNamedType?.Invoke(reference.Name)
+            ?? throw new InvalidOperationException(
+                $"Cannot convert unresolved type name '{reference.Name}' to a runtime type; supply a resolver.");
     }
 
     private static PrimitiveRuntimeType FromPrimitiveToken(TokenKind kind) => kind switch

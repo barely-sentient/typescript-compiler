@@ -284,4 +284,31 @@ public class TypeCheckerTests
 
         Assert.Empty(result.Diagnostics);
     }
+
+    [Fact]
+    [SpecificationTest("TR-032-A")]
+    public void AwaitedPromiseAssignsToWrappedType()
+    {
+        var result = Check("""
+            declare const p: Promise<number>;
+            const n: number = await p;
+            const direct: number = await Promise.resolve(42);
+            """);
+
+        Assert.Empty(result.Diagnostics);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-032-B")]
+    public void AwaitedPromiseAssignsMismatchedTypeDiagnoses()
+    {
+        var result = Check("""
+            declare const p: Promise<number>;
+            const s: string = await p;
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Contains("number", diagnostic.Message);
+        Assert.Contains("string", diagnostic.Message);
+    }
 }
