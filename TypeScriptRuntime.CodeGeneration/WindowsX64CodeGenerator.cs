@@ -1,0 +1,737 @@
+using System.Buffers.Binary;
+using TypeScriptRuntime.IntermediateRepresentation;
+using TypeScriptRuntime.Tokenisation;
+using TypeScriptRuntime.TypeSystem;
+
+namespace TypeScriptRuntime.CodeGeneration;
+
+/// <summary>Machine-code compilation failure naming the unsupported IR operation (TR-012-B).</summary>
+public sealed class MachineCodeException(string message, IrInstruction? instruction = null) : Exception(message)
+{
+    public IrInstruction? Instruction { get; } = instruction;
+}
+
+/// <summary>Compiled native bytes for a whole IR module, with per-function offsets.</summary>
+public sealed class MachineCodeImage(byte[] bytes, IReadOnlyDictionary<string, int> functionOffsets)
+{
+    public byte[] Bytes { get; } = bytes;
+    public IReadOnlyDictionary<string, int> FunctionOffsets { get; } = functionOffsets;
+
+    public int GetFunctionOffset(string name) =>
+        FunctionOffsets.TryGetValue(name, out int offset)
+            ? offset
+            : throw new KeyNotFoundException($"No function '{name}' in machine code image.");
+}
+
+/// <summary>
+/// Windows x64 (System V-insensitive, MS x64 ABI) machine-code generator for
+/// optimised IR (TR-012-A/C). Supported subset, deliberately explicit:
+/// numeric/boolean constants; variable load/store/declare; binary/unary
+/// arithmetic, comparison and bool-logic on int64 and f64 operands (operand
+/// kind inferred from parameter annotations and use contexts); direct calls
+/// to IR functions with at most four register/stack-class arguments; branches,
+/// conditional branches, returns. Every register/slot lives in an 8-byte
+/// stack home slot under a standard frame (push rbp; sub rsp, N with 32-byte
+/// shadow space). Anything outside the subset — object/array allocation,
+/// member access, method/new calls, string constants, excessive args,
+/// unsupported operators — fails with <see cref="MachineCodeException"/>
+/// naming the operation (TR-012-B) instead of emitting wrong code.
+/// </summary>
+public sealed class WindowsX64CodeGenerator
+{
+    public MachineCodeImage Compile(IrModule module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f.ReturnType, StringComparer.Ordinal);
+        var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls)>();
+        var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
+        int total = 0;
+        foreach (IrFunction function in module.Functions)
+        {
+            var compiler = new FunctionCompiler(function, returnTypes);
+            byte[] bytes = compiler.Compile(out var calls);
+            offsets[function.Name] = total;
+            compiled.Add((bytes, calls));
+            total += bytes.Length;
+        }
+
+        var blob = new byte[total];
+        int cursor = 0;
+        foreach (var (bytes, calls) in compiled)
+        {
+            bytes.CopyTo(blob, cursor);
+            foreach ((int patchPos, string target) in calls)
+            {
+                if (!offsets.TryGetValue(target, out int targetOffset))
+                    throw new MachineCodeException($"Call target function '{target}' is not present in the module.");
+                int absolutePatch = cursor + patchPos;
+                int rel = targetOffset - (absolutePatch + 4);
+                BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(absolutePatch, 4), rel);
+            }
+            cursor += bytes.Length;
+        }
+        return new MachineCodeImage(blob, offsets);
+    }
+
+    private enum NumType { Unknown, Int, Float, Bool }
+
+    private sealed class FunctionCompiler(IrFunction function, Dictionary<string, RuntimeType?> returnTypes)
+    {
+        private const int Rax = 0, Rcx = 1, Rdx = 2, R8 = 8, R9 = 9, R10 = 10;
+
+        private readonly List<byte> _code = [];
+        private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, NumType> _regTypes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, NumType> _slotTypes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _blockOffsets = new(StringComparer.Ordinal);
+        private readonly List<(int PatchPos, string Label)> _blockFixups = [];
+        private readonly List<(int PatchPos, string Target)> _callFixups = [];
+        private int _frameSize;
+
+        public byte[] Compile(out List<(int PatchPos, string Target)> calls)
+        {
+            AllocateSlots();
+            InferTypes();
+            EmitPrologue();
+            EmitParameterStores();
+            foreach (IrBasicBlock block in function.Blocks)
+            {
+                _blockOffsets[block.Label] = _code.Count;
+                foreach (IrInstruction instruction in block.Instructions)
+                    EmitInstruction(instruction);
+            }
+            PatchBlockFixups();
+            calls = _callFixups;
+            return _code.ToArray();
+        }
+
+        // ---------- frame / slots ----------
+
+        private void AllocateSlots()
+        {
+            var names = new List<string>();
+            void Add(string? name)
+            {
+                if (name is not null && !names.Contains(name)) names.Add(name);
+            }
+            foreach (IrParameter parameter in function.Parameters) Add(parameter.Slot);
+            foreach (IrInstruction instruction in function.AllInstructions)
+            {
+                Add(instruction.Result);
+                AddOperandName(names, instruction.Left);
+                AddOperandName(names, instruction.Right);
+                foreach (IrArgument argument in instruction.Arguments) AddOperandName(names, argument.Operand);
+                if (instruction.Opcode is IrOpcode.LoadVariable or IrOpcode.StoreVariable or IrOpcode.DeclareVariable)
+                    Add(instruction.Name);
+            }
+            for (int i = 0; i < names.Count; i++)
+                _slotOffsets[names[i]] = 32 + i * 8;
+            _frameSize = Align16(32 + names.Count * 8);
+            foreach (IrParameter parameter in function.Parameters)
+                _slotTypes[parameter.Slot] = parameter.Type is null ? NumType.Int : TypeOfRuntime(parameter.Type);
+        }
+
+        private static void AddOperandName(List<string> names, IrOperand? operand)
+        {
+            if (operand is { Kind: IrOperandKind.Register or IrOperandKind.Variable, Name: { } name }
+                && !names.Contains(name))
+                names.Add(name);
+        }
+
+        private static int Align16(int value) => (value + 15) / 16 * 16;
+
+        private int SlotOffset(string name) =>
+            _slotOffsets.TryGetValue(name, out int offset)
+                ? offset
+                : throw Unsupported($"slot '{name}'", null);
+
+        private static NumType TypeOfRuntime(RuntimeType? type) => type switch
+        {
+            PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Number } => NumType.Float,
+            PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Boolean } => NumType.Bool,
+            PrimitiveRuntimeType => NumType.Int,
+            LiteralRuntimeType { Underlying.PrimitiveKind: PrimitiveKind.Number } => NumType.Float,
+            LiteralRuntimeType { Underlying.PrimitiveKind: PrimitiveKind.Boolean } => NumType.Bool,
+            _ => NumType.Unknown,
+        };
+
+        // ---------- typing pre-pass ----------
+
+        private NumType OperandType(IrOperand? operand) => operand switch
+        {
+            { Kind: IrOperandKind.Register, Name: { } name } => _regTypes.GetValueOrDefault(name),
+            { Kind: IrOperandKind.Variable, Name: { } name } => _slotTypes.GetValueOrDefault(name),
+            { Kind: IrOperandKind.Constant, Constant: { Kind: IrConstantKind.Boolean } } => NumType.Bool,
+            _ => NumType.Unknown,
+        };
+
+        private void InferTypes()
+        {
+            for (int round = 0; round < 4; round++)
+            {
+                foreach (IrInstruction instruction in function.AllInstructions)
+                {
+                    switch (instruction.Opcode)
+                    {
+                        case IrOpcode.Constant when instruction.Result is not null:
+                            // TS numbers are f64: numeric constants are float-typed.
+                            // (Unannotated parameters seed Int slots, and int wins in BinaryResultType.)
+                            _regTypes[instruction.Result] = instruction.Constant?.Kind switch
+                            {
+                                IrConstantKind.Numeric => NumType.Float,
+                                IrConstantKind.Boolean => NumType.Bool,
+                                _ => NumType.Int,
+                            };
+                            break;
+                        case IrOpcode.DeclareVariable when instruction.Name is not null && instruction.Type is not null:
+                            _slotTypes[instruction.Name] = TypeOfRuntime(instruction.Type);
+                            break;
+                        case IrOpcode.LoadVariable when instruction.Result is not null && instruction.Name is not null:
+                            if (_slotTypes.TryGetValue(instruction.Name, out var slotType) && slotType != NumType.Unknown)
+                                _regTypes[instruction.Result] = slotType;
+                            break;
+                        case IrOpcode.StoreVariable when instruction.Name is not null:
+                            NumType valueType = OperandType(instruction.Left);
+                            if (valueType != NumType.Unknown && _slotTypes.GetValueOrDefault(instruction.Name) == NumType.Unknown)
+                                _slotTypes[instruction.Name] = valueType;
+                            break;
+                        case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
+                            _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
+                            break;
+                        case IrOpcode.Unary when instruction.Result is not null && instruction.Operator is { } unaryOp:
+                            _regTypes[instruction.Result] = unaryOp == TokenKind.Not ? NumType.Bool : OperandType(instruction.Left);
+                            break;
+                        case IrOpcode.Call when instruction.Result is not null:
+                            _regTypes[instruction.Result] = instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } target }
+                                && returnTypes.TryGetValue(target, out var calleeReturn)
+                                ? TypeOfRuntime(calleeReturn)
+                                : NumType.Unknown;
+                            break;
+                    }
+                }
+            }
+        }
+
+        private NumType BinaryResultType(IrInstruction instruction)
+        {
+            if (IsComparison(instruction.Operator!.Value)) return NumType.Bool;
+            NumType left = OperandType(instruction.Left);
+            NumType right = OperandType(instruction.Right);
+            // Int wins over Float: unannotated (implicit-any) numeric slots are int64,
+            // and a float literal combined with one stays on the integer path.
+            if (left == NumType.Int || right == NumType.Int) return NumType.Int;
+            if (left == NumType.Float || right == NumType.Float) return NumType.Float;
+            if (left == NumType.Bool && right == NumType.Bool) return NumType.Bool;
+            return NumType.Unknown;
+        }
+
+        private bool BinaryIsFloat(IrInstruction instruction)
+        {
+            NumType left = OperandType(instruction.Left);
+            NumType right = OperandType(instruction.Right);
+            return (left == NumType.Float || right == NumType.Float)
+                && left != NumType.Int && right != NumType.Int;
+        }
+
+        private static bool IsComparison(TokenKind op) => op is
+            TokenKind.EqualsEquals or TokenKind.NotEquals or TokenKind.StrictEquals or TokenKind.StrictNotEquals
+            or TokenKind.LessThan or TokenKind.GreaterThan or TokenKind.LessThanOrEqual or TokenKind.GreaterThanOrEqual;
+
+        // ---------- emission helpers ----------
+
+        private static MachineCodeException Unsupported(string operation, IrInstruction? instruction) =>
+            new($"Unsupported IR operation '{operation}' cannot be lowered to Windows x64 machine code by this backend.", instruction);
+
+        private static string OperationName(IrInstruction instruction)
+        {
+            string name = instruction.Opcode.ToString();
+            if (instruction.Operator is { } op) name += $" {op}";
+            if (instruction.MethodName is not null) name += $" ({instruction.MethodName})";
+            if (instruction.IsNew) name += " (new)";
+            return name;
+        }
+
+        private MachineCodeException Unsupported(IrInstruction instruction) => Unsupported(OperationName(instruction), instruction);
+
+        private void Emit(params byte[] bytes) => _code.AddRange(bytes);
+
+        private void EmitInt32(int value)
+        {
+            Span<byte> tmp = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(tmp, value);
+            _code.AddRange(tmp.ToArray());
+        }
+
+        private void EmitInt64(long value)
+        {
+            Span<byte> tmp = stackalloc byte[8];
+            BinaryPrimitives.WriteInt64LittleEndian(tmp, value);
+            _code.AddRange(tmp.ToArray());
+        }
+
+        private static byte Rex(bool w, bool r = false, bool b = false) =>
+            (byte)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (b ? 1 : 0));
+
+        private static byte ModRm(int mod, int reg, int rm) => (byte)((mod << 6) | ((reg & 7) << 3) | (rm & 7));
+
+        private void EmitMovRegImm64(int reg, long value)
+        {
+            Emit(Rex(w: true, b: reg >= 8), (byte)(0xB8 + (reg & 7)));
+            EmitInt64(value);
+        }
+
+        private void EmitMovRegFromMem(int reg, int slotOffset)
+        {
+            Emit(Rex(w: true, r: reg >= 8), 0x8B, ModRm(2, reg, 4), 0x24);
+            EmitInt32(slotOffset);
+        }
+
+        private void EmitMovMemFromReg(int slotOffset, int reg)
+        {
+            Emit(Rex(w: true, r: reg >= 8), 0x89, ModRm(2, reg, 4), 0x24);
+            EmitInt32(slotOffset);
+        }
+
+        private void EmitMovsdXmmFromMem(int xmm, int slotOffset)
+        {
+            Emit(0xF2, 0x0F, 0x10, ModRm(2, xmm, 4), 0x24);
+            EmitInt32(slotOffset);
+        }
+
+        private void EmitMovsdMemFromXmm(int slotOffset, int xmm)
+        {
+            Emit(0xF2, 0x0F, 0x11, ModRm(2, xmm, 4), 0x24);
+            EmitInt32(slotOffset);
+        }
+
+        private void EmitMovqXmmFromReg(int xmm, int reg)
+        {
+            Emit(0x66, Rex(w: true, r: xmm >= 8, b: reg >= 8), 0x0F, 0x6E, ModRm(3, xmm, reg));
+        }
+
+        private void EmitRegReg(byte opcode, int destRm, int srcReg)
+        {
+            Emit(Rex(w: true, r: srcReg >= 8, b: destRm >= 8), opcode, ModRm(3, srcReg, destRm));
+        }
+
+        private void EmitImul(int dest, int src)
+        {
+            Emit(Rex(w: true, r: dest >= 8, b: src >= 8), 0x0F, 0xAF, ModRm(3, dest, src));
+        }
+
+        private void EmitSetcc(byte conditionCode, int reg)
+        {
+            if (reg >= 8) Emit(Rex(w: false, b: true));
+            Emit(0x0F, (byte)(0x90 + conditionCode), ModRm(3, 0, reg));
+        }
+
+        private void EmitXor32(int reg)
+        {
+            if (reg >= 8) Emit(Rex(w: false, b: true));
+            Emit(0x31, ModRm(3, reg, reg));
+        }
+
+        private static byte SignedCondition(TokenKind op) => op switch
+        {
+            TokenKind.LessThan => 0xC,          // setl
+            TokenKind.GreaterThan => 0xF,       // setg
+            TokenKind.LessThanOrEqual => 0xE,   // setle
+            TokenKind.GreaterThanOrEqual => 0xD,// setge
+            TokenKind.EqualsEquals or TokenKind.StrictEquals => 0x4, // sete
+            TokenKind.NotEquals or TokenKind.StrictNotEquals => 0x5, // setne
+            _ => throw new ArgumentOutOfRangeException(nameof(op)),
+        };
+
+        private static byte FloatCondition(TokenKind op) => op switch
+        {
+            TokenKind.LessThan => 0x2,          // setb (comisd)
+            TokenKind.GreaterThan => 0x7,       // seta
+            TokenKind.LessThanOrEqual => 0x6,   // setbe
+            TokenKind.GreaterThanOrEqual => 0x3,// setae
+            TokenKind.EqualsEquals or TokenKind.StrictEquals => 0x4,
+            TokenKind.NotEquals or TokenKind.StrictNotEquals => 0x5,
+            _ => throw new ArgumentOutOfRangeException(nameof(op)),
+        };
+
+        private void PatchBlockFixups()
+        {
+            foreach ((int patchPos, string label) in _blockFixups)
+            {
+                if (!_blockOffsets.TryGetValue(label, out int target))
+                    throw Unsupported($"branch to unknown block '{label}'", null);
+                int rel = target - (patchPos + 4);
+                byte[] bytes = BitConverter.GetBytes(rel);
+                for (int i = 0; i < 4; i++) _code[patchPos + i] = bytes[i];
+            }
+        }
+
+        private void EmitJmp(string label)
+        {
+            Emit(0xE9);
+            _blockFixups.Add((_code.Count, label));
+            EmitInt32(0);
+        }
+
+        private void EmitJccNotEqual(string label)
+        {
+            Emit(0x0F, 0x85);
+            _blockFixups.Add((_code.Count, label));
+            EmitInt32(0);
+        }
+
+        // ---------- operand loads ----------
+
+        private int SlotOf(IrOperand operand) => operand.Name is { } name && _slotOffsets.TryGetValue(name, out int offset)
+            ? offset
+            : throw Unsupported("operand slot", null);
+
+        private bool IsFloatOperand(IrOperand? operand) => OperandType(operand) == NumType.Float;
+
+        private void LoadIntOperand(IrOperand operand, int reg, string operation)
+        {
+            switch (operand.Kind)
+            {
+                case IrOperandKind.Register:
+                case IrOperandKind.Variable:
+                    EmitMovRegFromMem(reg, SlotOf(operand));
+                    break;
+                case IrOperandKind.Constant:
+                    switch (operand.Constant)
+                    {
+                        case { Kind: IrConstantKind.Numeric, Number: { } number }:
+                            EmitMovRegImm64(reg, unchecked((long)number));
+                            break;
+                        case { Kind: IrConstantKind.Boolean, Bool: { } b }:
+                            EmitMovRegImm64(reg, b ? 1 : 0);
+                            break;
+                        case { Kind: IrConstantKind.Null or IrConstantKind.Undefined }:
+                            EmitRegReg(0x31, reg, reg); // xor reg,reg
+                            break;
+                        default:
+                            throw Unsupported($"Constant ({operand.Constant?.Kind}) in {operation}", null);
+                    }
+                    break;
+                default:
+                    throw Unsupported($"{operation} with {operand.Kind} operand", null);
+            }
+        }
+
+        private void LoadFloatOperand(IrOperand operand, int xmm, string operation)
+        {
+            switch (operand.Kind)
+            {
+                case IrOperandKind.Register:
+                case IrOperandKind.Variable:
+                    EmitMovsdXmmFromMem(xmm, SlotOf(operand));
+                    break;
+                case IrOperandKind.Constant when operand.Constant is { Kind: IrConstantKind.Numeric, Number: { } number }:
+                    EmitMovRegImm64(Rax, BitConverter.DoubleToInt64Bits(number));
+                    EmitMovqXmmFromReg(xmm, Rax);
+                    break;
+                default:
+                    throw Unsupported($"{operation} with {operand.Kind} operand", null);
+            }
+        }
+
+        private void StoreOperandToSlot(string slot, IrOperand operand, string operation)
+        {
+            int offset = SlotOffset(slot);
+            if (IsFloatOperand(operand))
+            {
+                LoadFloatOperand(operand, 0, operation);
+                EmitMovsdMemFromXmm(offset, 0);
+            }
+            else
+            {
+                LoadIntOperand(operand, Rax, operation);
+                EmitMovMemFromReg(offset, Rax);
+            }
+        }
+
+        // ---------- prologue / parameters ----------
+
+        private void EmitPrologue()
+        {
+            Emit(0x55);                    // push rbp
+            Emit(0x48, 0x89, 0xE5);        // mov rbp, rsp
+            Emit(0x48, 0x81, 0xEC);        // sub rsp, frameSize
+            EmitInt32(_frameSize);
+        }
+
+        private void EmitParameterStores()
+        {
+            int intClass = 0, floatClass = 0;
+            int[] intRegs = [Rcx, Rdx, R8, R9];
+            foreach (IrParameter parameter in function.Parameters)
+            {
+                int offset = SlotOffset(parameter.Slot);
+                if (_slotTypes.GetValueOrDefault(parameter.Slot) == NumType.Float)
+                {
+                    if (floatClass > 3) throw Unsupported($"stack-passed float parameter '{parameter.Name}'", null);
+                    EmitMovsdMemFromXmm(offset, floatClass++);
+                }
+                else
+                {
+                    if (intClass > 3) throw Unsupported($"stack-passed parameter '{parameter.Name}'", null);
+                    EmitMovMemFromReg(offset, intRegs[intClass++]);
+                }
+            }
+        }
+
+        // ---------- instructions ----------
+
+        private void EmitInstruction(IrInstruction instruction)
+        {
+            switch (instruction.Opcode)
+            {
+                case IrOpcode.Constant:
+                    if (instruction.Result is null || instruction.Constant is null) throw Unsupported(instruction);
+                    if (_regTypes.GetValueOrDefault(instruction.Result) == NumType.Float)
+                    {
+                        LoadFloatOperand(IrOperand.Literal(instruction.Constant), 0, "Constant");
+                        EmitMovsdMemFromXmm(SlotOffset(instruction.Result), 0);
+                    }
+                    else StoreOperandToSlot(instruction.Result, IrOperand.Literal(instruction.Constant), "Constant");
+                    break;
+                case IrOpcode.DeclareVariable:
+                    break; // slot preallocated in the frame
+                case IrOpcode.LoadVariable:
+                {
+                    if (instruction.Result is null || instruction.Name is null) throw Unsupported(instruction);
+                    string sourceSlot = instruction.Name;
+                    int sourceOffset = SlotOffset(sourceSlot);
+                    int resultOffset = SlotOffset(instruction.Result);
+                    if (_slotTypes.GetValueOrDefault(sourceSlot) == NumType.Float)
+                    {
+                        EmitMovsdXmmFromMem(0, sourceOffset);
+                        EmitMovsdMemFromXmm(resultOffset, 0);
+                    }
+                    else
+                    {
+                        EmitMovRegFromMem(Rax, sourceOffset);
+                        EmitMovMemFromReg(resultOffset, Rax);
+                    }
+                    break;
+                }
+                case IrOpcode.StoreVariable:
+                    if (instruction.Name is null || instruction.Left is null) throw Unsupported(instruction);
+                    StoreOperandToSlot(instruction.Name, instruction.Left.Value, "StoreVariable");
+                    break;
+                case IrOpcode.Binary:
+                    EmitBinary(instruction);
+                    break;
+                case IrOpcode.Unary:
+                    EmitUnary(instruction);
+                    break;
+                case IrOpcode.Return:
+                {
+                    if (instruction.Left is null) throw Unsupported(instruction);
+                    if (TypeOfRuntime(function.ReturnType) == NumType.Float)
+                        LoadFloatOperand(instruction.Left.Value, 0, "Return");
+                    else
+                        LoadIntOperand(instruction.Left.Value, Rax, "Return");
+                    Emit(0xC9, 0xC3); // leave; ret
+                    break;
+                }
+                case IrOpcode.Branch:
+                    if (instruction.TargetBlock is null) throw Unsupported(instruction);
+                    EmitJmp(instruction.TargetBlock);
+                    break;
+                case IrOpcode.ConditionalBranch:
+                    EmitConditional(instruction);
+                    break;
+                case IrOpcode.Call:
+                    EmitCall(instruction);
+                    break;
+                default:
+                    throw Unsupported(instruction);
+            }
+        }
+
+        private void EmitConditional(IrInstruction instruction)
+        {
+            if (instruction.Left is null || instruction.TargetBlock is null || instruction.ElseBlock is null)
+                throw Unsupported(instruction);
+            if (IsFloatOperand(instruction.Left))
+            {
+                LoadFloatOperand(instruction.Left.Value, 0, "ConditionalBranch");
+                Emit(0x66, 0x0F, 0x57, 0xC9); // xorpd xmm1, xmm1
+                Emit(0x66, 0x0F, 0x2F, 0xC1); // comisd xmm0, xmm1
+            }
+            else
+            {
+                LoadIntOperand(instruction.Left.Value, Rax, "ConditionalBranch");
+                EmitRegReg(0x85, Rax, Rax); // test rax, rax
+            }
+            EmitJccNotEqual(instruction.TargetBlock);
+            EmitJmp(instruction.ElseBlock);
+        }
+
+        private void EmitBinary(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Left is null || instruction.Right is null || instruction.Operator is null)
+                throw Unsupported(instruction);
+            TokenKind op = instruction.Operator.Value;
+            IrOperand left = instruction.Left.Value;
+            IrOperand right = instruction.Right.Value;
+            int resultOffset = SlotOffset(instruction.Result);
+
+            if (BinaryIsFloat(instruction))
+            {
+                EmitFloatBinary(instruction, op, left, right, resultOffset);
+                return;
+            }
+
+            LoadIntOperand(left, Rax, OperationName(instruction));
+            LoadIntOperand(right, Rcx, OperationName(instruction));
+            switch (op)
+            {
+                case TokenKind.Plus: EmitRegReg(0x01, Rax, Rcx); break;
+                case TokenKind.Minus: EmitRegReg(0x29, Rax, Rcx); break;
+                case TokenKind.Star: EmitImul(Rax, Rcx); break;
+                case TokenKind.Slash:
+                    Emit(0x48, 0x99);       // cqo
+                    Emit(0x48, 0xF7, 0xF9); // idiv rcx
+                    break;
+                case TokenKind.Percent:
+                    Emit(0x48, 0x99);
+                    Emit(0x48, 0xF7, 0xF9);
+                    EmitRegReg(0x89, Rax, Rdx); // mov rax, rdx
+                    break;
+                case TokenKind.ShiftLeft: EmitShift(4); break;
+                case TokenKind.ShiftRight: EmitShift(7); break;
+                case TokenKind.ShiftRightUnsigned: EmitShift(5); break;
+                case TokenKind.BitAnd: EmitRegReg(0x21, Rax, Rcx); break;
+                case TokenKind.BitOr: EmitRegReg(0x09, Rax, Rcx); break;
+                case TokenKind.BitXor: EmitRegReg(0x31, Rax, Rcx); break;
+                case TokenKind.LogicAnd: EmitRegReg(0x21, Rax, Rcx); break;
+                case TokenKind.LogicOr: EmitRegReg(0x09, Rax, Rcx); break;
+                case TokenKind.EqualsEquals or TokenKind.StrictEquals or TokenKind.NotEquals or TokenKind.StrictNotEquals
+                    or TokenKind.LessThan or TokenKind.GreaterThan or TokenKind.LessThanOrEqual or TokenKind.GreaterThanOrEqual:
+                    // Zero the result holder BEFORE cmp (xor clobbers flags), then setcc from cmp flags.
+                    EmitXor32(R10);
+                    EmitRegReg(0x39, Rax, Rcx); // cmp rax, rcx
+                    EmitSetcc(SignedCondition(op), R10);
+                    EmitMovMemFromReg(resultOffset, R10);
+                    return;
+                default:
+                    throw Unsupported(instruction);
+            }
+            EmitMovMemFromReg(resultOffset, Rax);
+        }
+
+        private void EmitShift(int digit)
+        {
+            // shl/shr/sar rax, cl  (D3 /digit, rm=rax)
+            Emit(Rex(w: true), 0xD3, ModRm(3, digit, Rax));
+        }
+
+        private void EmitFloatBinary(IrInstruction instruction, TokenKind op, IrOperand left, IrOperand right, int resultOffset)
+        {
+            bool isComparison = IsComparison(op);
+            if (!isComparison && op is not (TokenKind.Plus or TokenKind.Minus or TokenKind.Star or TokenKind.Slash))
+                throw Unsupported(instruction);
+            LoadFloatOperand(left, 0, OperationName(instruction));
+            LoadFloatOperand(right, 1, OperationName(instruction));
+            if (isComparison)
+            {
+                Emit(0x31, 0xC0);             // xor eax, eax (before comisd: xor would clobber its flags)
+                Emit(0x66, 0x0F, 0x2F, 0xC1); // comisd xmm0, xmm1
+                EmitSetcc(FloatCondition(op), Rax);
+                EmitMovMemFromReg(resultOffset, Rax);
+                return;
+            }
+            byte opcode = op switch
+            {
+                TokenKind.Plus => 0x58,
+                TokenKind.Minus => 0x5C,
+                TokenKind.Star => 0x59,
+                TokenKind.Slash => 0x5F,
+                _ => throw Unsupported(instruction),
+            };
+            Emit(0xF2, 0x0F, opcode, 0xC1); // op sd xmm0, xmm1
+            EmitMovsdMemFromXmm(resultOffset, 0);
+        }
+
+        private void EmitUnary(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Left is null || instruction.Operator is null)
+                throw Unsupported(instruction);
+            TokenKind op = instruction.Operator.Value;
+            IrOperand operand = instruction.Left.Value;
+            int resultOffset = SlotOffset(instruction.Result);
+
+            if (op == TokenKind.Not)
+            {
+                LoadIntOperand(operand, Rax, OperationName(instruction));
+                EmitXor32(Rcx);
+                EmitXor32(R10);
+                EmitRegReg(0x39, Rax, Rcx); // cmp rax, rcx (rcx == 0)
+                EmitSetcc(0x4, R10);        // sete r10b
+                EmitMovMemFromReg(resultOffset, R10);
+                return;
+            }
+
+            if (IsFloatOperand(operand))
+            {
+                if (op != TokenKind.Minus) throw Unsupported(instruction);
+                LoadFloatOperand(operand, 0, OperationName(instruction));
+                EmitMovRegImm64(Rax, long.MinValue); // sign bit mask
+                EmitMovqXmmFromReg(1, Rax);
+                Emit(0x66, 0x0F, 0x57, 0xC1); // xorpd xmm0, xmm1
+                EmitMovsdMemFromXmm(resultOffset, 0);
+                return;
+            }
+
+            LoadIntOperand(operand, Rax, OperationName(instruction));
+            switch (op)
+            {
+                case TokenKind.Minus: Emit(0x48, 0xF7, 0xD8); break; // neg rax
+                case TokenKind.Plus: break;                            // identity
+                case TokenKind.BitNot: Emit(0x48, 0xF7, 0xD0); break;  // not rax
+                default: throw Unsupported(instruction);
+            }
+            EmitMovMemFromReg(resultOffset, Rax);
+        }
+
+        private void EmitCall(IrInstruction instruction)
+        {
+            if (instruction.MethodName is not null || instruction.IsNew
+                || instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target })
+                throw Unsupported(instruction);
+            if (instruction.Arguments.Count > 4)
+                throw Unsupported($"{OperationName(instruction)} with {instruction.Arguments.Count} arguments (stack args unsupported)", instruction);
+
+            int intClass = 0, floatClass = 0;
+            int[] intRegs = [Rcx, Rdx, R8, R9];
+            foreach (IrArgument argument in instruction.Arguments)
+            {
+                if (IsFloatOperand(argument.Operand))
+                {
+                    if (floatClass > 3) throw Unsupported(instruction);
+                    LoadFloatOperand(argument.Operand, floatClass++, OperationName(instruction));
+                }
+                else
+                {
+                    if (intClass > 3) throw Unsupported(instruction);
+                    LoadIntOperand(argument.Operand, intRegs[intClass++], OperationName(instruction));
+                }
+            }
+
+            Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow space)
+            Emit(0xE8);                   // call rel32
+            _callFixups.Add((_code.Count, target));
+            EmitInt32(0);
+            Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
+
+            if (instruction.Result is not null)
+            {
+                int resultOffset = SlotOffset(instruction.Result);
+                bool calleeReturnsFloat = returnTypes.TryGetValue(target, out var calleeReturn)
+                    && TypeOfRuntime(calleeReturn) == NumType.Float;
+                if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                else EmitMovMemFromReg(resultOffset, Rax);
+            }
+        }
+    }
+}
