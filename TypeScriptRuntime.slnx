@@ -1,4 +1,6 @@
 <Solution>
+  <Project Path="TypeScriptRuntime.IntermediateRepresentation.Tests/TypeScriptRuntime.IntermediateRepresentation.Tests.csproj" />
+  <Project Path="TypeScriptRuntime.IntermediateRepresentation/TypeScriptRuntime.IntermediateRepresentation.csproj" />
   <Project Path="TypeScriptRuntime.Parsing.Tests/TypeScriptRuntime.Parsing.Tests.csproj" />
   <Project Path="TypeScriptRuntime.Parsing/TypeScriptRuntime.Parsing.csproj" />
   <Project Path="TypeScriptRuntime.SemanticAnalysis.Tests/TypeScriptRuntime.SemanticAnalysis.Tests.csproj" />

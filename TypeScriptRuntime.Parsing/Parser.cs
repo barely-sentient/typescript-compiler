@@ -1517,7 +1517,7 @@ public sealed class Parser
             return new PropertyAssignmentNode(keyToken, KeyNode(keyToken, computedName), value, isComputed: computedName is not null);
         }
         if (Is(TokenKind.Comma) || Is(TokenKind.RightBrace))
-            return new ShorthandPropertyNode(keyToken, name);
+            return new ShorthandPropertyNode(keyToken, name, new IdentifierNode(keyToken, name));
         throw new ParseDiagnosticException($"expected ':' or ',' in object literal but found {Describe(Current)}", Current);
     }
 

@@ -193,7 +193,7 @@ public static class ScopeResolver
                     Visit(propertyAssignment.Value, scope);
                     break;
                 case ShorthandPropertyNode shorthand:
-                    Record(new IdentifierNode(shorthand.Token, shorthand.Name), scope);
+                    Record(shorthand.Identifier, scope);
                     break;
                 case MethodPropertyNode methodProperty:
                     if (methodProperty.ComputedName is not null) Visit(methodProperty.ComputedName, scope);

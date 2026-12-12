@@ -810,10 +810,11 @@ public sealed class MethodPropertyNode(
     }
 }
 
-public sealed class ShorthandPropertyNode(Token token, string name) : AstNode(token, [])
+public sealed class ShorthandPropertyNode(Token token, string name, IdentifierNode identifier) : AstNode(token, [identifier])
 {
     public override AstKind Kind => AstKind.ShorthandProperty;
     public string Name { get; } = name;
+    public IdentifierNode Identifier { get; } = identifier;
 }
 
 public sealed class SpreadElementNode(Token token, AstNode argument) : AstNode(token, [argument])
