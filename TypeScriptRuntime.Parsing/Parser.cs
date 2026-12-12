@@ -1775,6 +1775,36 @@ public sealed class Parser
         return new TemplateLiteralTypeNode(token, quasis, types);
     }
 
+    private static bool IsPrimitiveTypeKeyword(TokenKind kind) => kind is
+        TokenKind.KeywordString or TokenKind.KeywordNumber or TokenKind.KeywordBoolean
+        or TokenKind.KeywordAny or TokenKind.KeywordUnknown or TokenKind.KeywordNever
+        or TokenKind.KeywordVoid or TokenKind.KeywordObject or TokenKind.KeywordSymbol
+        or TokenKind.KeywordBigInt;
+
+    /// <summary>Parameter list in a function <em>type</em>: a bare primitive keyword
+    /// (e.g. the boolean in <c>(boolean) =&gt; void</c>) is that parameter's type.</summary>
+    private List<ParameterNode> ParseFunctionTypeParameterList()
+    {
+        Expect(TokenKind.LeftParen, "function type parameter list");
+        var parameters = new List<ParameterNode>();
+        while (!Is(TokenKind.RightParen) && !Eof)
+        {
+            bool isRest = Match(TokenKind.Ellipsis);
+            AstNode name = ParseBindingPattern();
+            bool isOptional = Match(TokenKind.Question);
+            TypeNode? type = null;
+            if (Match(TokenKind.Colon)) type = ParseType();
+            else if (name is IdentifierNode { Token.Kind: var kind } && IsPrimitiveTypeKeyword(kind))
+                type = new PrimitiveTypeNode(name.Token);
+            AstNode? initializer = null;
+            if (Match(TokenKind.Assign)) initializer = ParseAssignment();
+            parameters.Add(new ParameterNode(name.Token, name, type, initializer, isOptional, isRest, [], []));
+            if (!Match(TokenKind.Comma)) break;
+        }
+        Expect(TokenKind.RightParen, "function type parameter list");
+        return parameters;
+    }
+
     private TypeNode ParsePrimaryType()
     {
         Token token = Current;
@@ -1785,9 +1815,9 @@ public sealed class Parser
                 int save = _index;
                 try
                 {
-                    var parameters = ParseParameterList();
-                    if (!Is(TokenKind.Colon)) throw new ParseDiagnosticException("not a function type", Current);
-                    Advance();
+                    var parameters = ParseFunctionTypeParameterList();
+                    if (!Is(TokenKind.Colon) && !Is(TokenKind.Arrow)) throw new ParseDiagnosticException("not a function type", Current);
+                    Advance(); // ':' (signature-style) or '=>' (function-type style)
                     TypeNode returnType = ParseType();
                     return new FunctionTypeNode(token, parameters, returnType, []);
                 }
@@ -1803,8 +1833,9 @@ public sealed class Parser
             case TokenKind.LessThan:
             {
                 var typeParameters = ParseTypeParameters();
-                var parameters = ParseParameterList();
-                Expect(TokenKind.Colon, "function type return");
+                var parameters = ParseFunctionTypeParameterList();
+                if (!Match(TokenKind.Colon) && !Match(TokenKind.Arrow))
+                    throw new ParseDiagnosticException($"expected '=>' in function type but found {Describe(Current)}", Current);
                 return new FunctionTypeNode(token, parameters, ParseType(), typeParameters);
             }
             case TokenKind.LeftBracket:
