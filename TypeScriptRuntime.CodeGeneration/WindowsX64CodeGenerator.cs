@@ -107,23 +107,42 @@ public sealed class WindowsX64CodeGenerator
                     thisLayoutsByFunction[methodName] = methodLayout;
             }
         }
-        var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls)>();
+        var blobs = new List<byte[]>();
+        var blobByValue = new Dictionary<string, int>(StringComparer.Ordinal);
+        int InternString(string decoded)
+        {
+            if (blobByValue.TryGetValue(decoded, out int existing)) return existing;
+            int index = blobs.Count;
+            blobByValue[decoded] = index;
+            blobs.Add(BuildStringBlob(decoded));
+            return index;
+        }
+
+        var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls, List<(int DispPos, int BlobIndex)> StringFixups)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
-            compiled.Add((bytes, calls));
+            compiled.Add((bytes, calls, compiler.StringFixups));
             foreach (ExternCallSite site in compiler.ExternCallSites)
                 externCallSites.Add(new ExternCallSite(site.ExternName, site.DispOffset + total));
             total += bytes.Length;
         }
 
-        var blob = new byte[total];
+        int blobBytesTotal = blobs.Sum(b => b.Length);
+        var blob = new byte[total + blobBytesTotal];
+        var blobOffsets = new int[blobs.Count];
+        for (int i = 0, pos = total; i < blobs.Count; i++)
+        {
+            blobOffsets[i] = pos;
+            blobs[i].CopyTo(blob, pos);
+            pos += blobs[i].Length;
+        }
         int cursor = 0;
-        foreach (var (bytes, calls) in compiled)
+        foreach (var (bytes, calls, stringFixups) in compiled)
         {
             bytes.CopyTo(blob, cursor);
             foreach ((int patchPos, string target) in calls)
@@ -132,6 +151,12 @@ public sealed class WindowsX64CodeGenerator
                     throw new MachineCodeException($"Call target function '{target}' is not present in the module.");
                 int absolutePatch = cursor + patchPos;
                 int rel = targetOffset - (absolutePatch + 4);
+                BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(absolutePatch, 4), rel);
+            }
+            foreach ((int dispPos, int blobIndex) in stringFixups)
+            {
+                int absolutePatch = cursor + dispPos;
+                int rel = blobOffsets[blobIndex] - (absolutePatch + 4);
                 BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(absolutePatch, 4), rel);
             }
             cursor += bytes.Length;
@@ -167,7 +192,83 @@ public sealed class WindowsX64CodeGenerator
         public required IReadOnlyList<string> Fields { get; init; }
         public required int Capacity { get; init; }
         public string? ClassName { get; init; }
+        public bool IsString { get; init; }
         public Dictionary<string, NumType> FieldTypes { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>Decode JS string escapes in raw inner literal text (TR-019).</summary>
+    internal static string DecodeJsString(string raw)
+    {
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c != '\\') { sb.Append(c); continue; }
+            if (++i >= raw.Length) break;
+            char e = raw[i];
+            switch (e)
+            {
+                case 'n': sb.Append('\n'); break;
+                case 'r': sb.Append('\r'); break;
+                case 't': sb.Append('\t'); break;
+                case 'b': sb.Append('\b'); break;
+                case 'f': sb.Append('\f'); break;
+                case 'v': sb.Append('\v'); break;
+                case '0': sb.Append('\0'); break;
+                case 'x':
+                    if (i + 2 < raw.Length && Uri.IsHexDigit(raw[i + 1]) && Uri.IsHexDigit(raw[i + 2]))
+                    {
+                        sb.Append((char)(Uri.FromHex(raw[i + 1]) * 16 + Uri.FromHex(raw[i + 2])));
+                        i += 2;
+                    }
+                    else sb.Append('x');
+                    break;
+                case 'u':
+                    if (i + 1 < raw.Length && raw[i + 1] == '{')
+                    {
+                        int end = raw.IndexOf('}', i + 2);
+                        if (end > i + 2 && int.TryParse(raw.AsSpan(i + 2, end - i - 2), System.Globalization.NumberStyles.HexNumber, null, out int cp)
+                            && char.ConvertFromUtf32(cp) is { } pair)
+                        {
+                            sb.Append(pair);
+                            i = end;
+                        }
+                        else sb.Append('u');
+                    }
+                    else if (i + 4 < raw.Length + 1 && i + 4 <= raw.Length - 1 + 1 && i + 5 <= raw.Length
+                        && Uri.IsHexDigit(raw[i + 1]) && Uri.IsHexDigit(raw[i + 2]) && Uri.IsHexDigit(raw[i + 3]) && Uri.IsHexDigit(raw[i + 4]))
+                    {
+                        int cp = 0;
+                        for (int k = 1; k <= 4; k++) cp = cp * 16 + Uri.FromHex(raw[i + k]);
+                        sb.Append((char)cp);
+                        i += 4;
+                    }
+                    else sb.Append('u');
+                    break;
+                case '\n': break; // line continuation
+                case '\r':
+                    if (i + 1 < raw.Length && raw[i + 1] == '\n') i++;
+                    break;
+                case '\u2028':
+                case '\u2029':
+                    break;
+                default:
+                    sb.Append(e);
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>String blob layout: [0]=char length, [8]=byte length, then UTF-16LE data + null (TR-019).</summary>
+    private static byte[] BuildStringBlob(string decoded)
+    {
+        byte[] data = System.Text.Encoding.Unicode.GetBytes(decoded);
+        byte[] blob = new byte[16 + data.Length + 2];
+        BinaryPrimitives.WriteInt64LittleEndian(blob.AsSpan(0, 8), decoded.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(blob.AsSpan(8, 8), data.Length);
+        data.CopyTo(blob, 16);
+        return blob;
     }
 
     private sealed class FunctionCompiler(
@@ -177,14 +278,17 @@ public sealed class WindowsX64CodeGenerator
         bool importExternCalls,
         SdkExternBinder binder,
         Dictionary<string, AllocLayout> classLayouts,
-        Dictionary<string, AllocLayout> thisLayoutsByFunction)
+        Dictionary<string, AllocLayout> thisLayoutsByFunction,
+        Func<string, int> internStringBlob)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
+
+        public List<(int DispPos, int BlobIndex)> StringFixups { get; } = [];
 
         private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
         private IntPtr? _virtualAllocAddress;
-        private const int Rax = 0, Rcx = 1, Rdx = 2, R8 = 8, R9 = 9, R10 = 10;
+        private const int Rax = 0, Rcx = 1, Rdx = 2, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
 
         private readonly List<byte> _code = [];
         private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
@@ -237,6 +341,13 @@ public sealed class WindowsX64CodeGenerator
             EmitInt32(0);
         }
 
+        private void EmitLeaString(int reg, int blobIndex)
+        {
+            Emit(Rex(w: true, r: reg >= 8), 0x8D, ModRm(0, reg, 5)); // lea reg, [rip + disp32] -> string blob
+            StringFixups.Add((_code.Count, blobIndex));
+            EmitInt32(0);
+        }
+
         private void AllocateSlots()
         {
             var names = new List<string>();
@@ -245,6 +356,8 @@ public sealed class WindowsX64CodeGenerator
                 if (name is not null && !names.Contains(name)) names.Add(name);
             }
             foreach (IrParameter parameter in function.Parameters) Add(parameter.Slot);
+        Add("$concatL");
+        Add("$concatR");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -348,6 +461,14 @@ public sealed class WindowsX64CodeGenerator
                     switch (instruction.Opcode)
                     {
                         case IrOpcode.Constant when instruction.Result is not null:
+                            if (instruction.Constant?.Kind == IrConstantKind.String)
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false,
+                                    Fields = [],
+                                    Capacity = DecodeJsString(instruction.Constant.StringValue ?? "").Length,
+                                    IsString = true,
+                                };
                             bool nonIntegral = instruction.Constant is { Kind: IrConstantKind.Numeric, Number: { } n }
                                 && n != Math.Truncate(n);
                             if (instruction.Constant?.Kind == IrConstantKind.Boolean)
@@ -406,6 +527,8 @@ public sealed class WindowsX64CodeGenerator
                             if (OperandLayout(instruction.Left) is { } loadLayout
                                 && loadLayout.FieldTypes.TryGetValue(instruction.Name, out var fieldType))
                                 _regTypes[instruction.Result] = fieldType;
+                            if (OperandLayout(instruction.Left) is { IsString: true } && instruction.Name == "length")
+                                _regTypes[instruction.Result] = NumType.Int;
                             break;
                         case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
                             _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
@@ -436,6 +559,8 @@ public sealed class WindowsX64CodeGenerator
             // Int wins over Float: unannotated (implicit-any) numeric slots are int64,
             // and a float literal combined with one stays on the integer path.
             if (left == NumType.Int || right == NumType.Int) return NumType.Int;
+            if (OperandLayout(instruction.Left)?.IsString == true && OperandLayout(instruction.Right)?.IsString == true)
+                return NumType.Int; // string concat yields a string pointer (int-class slot)
             if (left == NumType.Float || right == NumType.Float) return NumType.Float;
             if (left == NumType.Bool && right == NumType.Bool) return NumType.Bool;
             return NumType.Unknown;
@@ -485,8 +610,8 @@ public sealed class WindowsX64CodeGenerator
             _code.AddRange(tmp.ToArray());
         }
 
-        private static byte Rex(bool w, bool r = false, bool b = false) =>
-            (byte)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (b ? 1 : 0));
+        private static byte Rex(bool w, bool r = false, bool b = false, bool x = false) =>
+            (byte)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (x ? 2 : 0) | (b ? 1 : 0));
 
         private static byte ModRm(int mod, int reg, int rm) => (byte)((mod << 6) | ((reg & 7) << 3) | (rm & 7));
 
@@ -551,12 +676,26 @@ public sealed class WindowsX64CodeGenerator
             EmitInt32(disp);
         }
 
-        private void EmitTrapIfIndexOutOfRange(int pointerReg, int indexReg)
+        private void EmitMovzxRegFromMemDisp(int reg, int baseReg, int disp)
         {
-            // cmp indexReg, qword ptr [pointerReg + 8]  (capacity); jb ok; ud2
+            Emit(Rex(w: false, r: reg >= 8, b: baseReg >= 8), 0x0F, 0xB7, ModRm(2, reg, baseReg));
+            if ((baseReg & 7) == 4) Emit(0x24);
+            EmitInt32(disp);
+        }
+
+        private void EmitMovzxRegFromIndex(int destReg, int baseReg, int indexReg, int disp)
+        {
+            Emit(Rex(w: false, r: destReg >= 8, x: indexReg >= 8, b: baseReg >= 8), 0x0F, 0xB7, ModRm(2, destReg, 4),
+                (byte)((1 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
+            EmitInt32(disp);
+        }
+
+        private void EmitTrapIfIndexOutOfRange(int pointerReg, int indexReg, int boundOffset = 8)
+        {
+            // cmp indexReg, qword ptr [pointerReg + boundOffset]  (capacity/length); jb ok; ud2
             Emit(Rex(w: true, b: pointerReg >= 8), 0x3B, ModRm(2, indexReg, pointerReg));
             if ((pointerReg & 7) == 4) Emit(0x24);
-            EmitInt32(8);
+            EmitInt32(boundOffset);
             Emit(0x0F, 0x82); // jb +2 (skip the trap while index < capacity)
             int patchPos = _code.Count;
             EmitInt32(0);
@@ -684,6 +823,9 @@ public sealed class WindowsX64CodeGenerator
                             break;
                         case { Kind: IrConstantKind.Null or IrConstantKind.Undefined }:
                             EmitRegReg(0x31, reg, reg); // xor reg,reg
+                            break;
+                        case { Kind: IrConstantKind.String }:
+                            EmitLeaString(reg, internStringBlob(DecodeJsString(operand.Constant.StringValue ?? "")));
                             break;
                         default:
                             throw Unsupported($"Constant ({operand.Constant?.Kind}) in {operation}", null);
@@ -854,23 +996,11 @@ public sealed class WindowsX64CodeGenerator
             int headerCount = layout.IsArray ? instruction.ElementCount : layout.Fields.Count;
             int totalSize = 16 + layout.Capacity * 8;
 
-            _virtualAllocAddress ??= binder.Resolve("VirtualAlloc");
             EmitXor32(Rcx);                                                              // rcx = 0 (lpAddress)
             EmitMovRegImm64(Rdx, totalSize);                                           // rdx = size
             Emit(0x41, 0xB8); EmitInt32(0x3000);                                       // r8d = MEM_COMMIT|MEM_RESERVE
             Emit(0x41, 0xB9); EmitInt32(0x40);                                         // r9d = PAGE_READWRITE
-            Emit(0x48, 0x83, 0xEC, 0x20);                                              // sub rsp, 32 (shadow)
-            EmitMovRegImm64(Rax, (long)_virtualAllocAddress.Value);
-            Emit(0xFF, 0xD0);                                                          // call rax
-            Emit(0x48, 0x83, 0xC4, 0x20);                                              // add rsp, 32
-            EmitRegReg(0x85, Rax, Rax);                                                // test rax, rax
-            Emit(0x0F, 0x85);                                                          // jne ok
-            int patchPos = _code.Count;
-            EmitInt32(0);
-            Emit(0x0F, 0x0B);                                                          // ud2 (allocation failure traps)
-            int rel = _code.Count - (patchPos + 4);
-            byte[] relBytes = BitConverter.GetBytes(rel);
-            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
+            EmitCallVirtualAllocRaw();
 
             Emit(0x48, 0xC7, 0x00); EmitInt32(headerCount);                            // mov qword [rax], count
             Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32(layout.Capacity);                  // mov qword [rax+8], capacity
@@ -894,9 +1024,36 @@ public sealed class WindowsX64CodeGenerator
             return layout;
         }
 
+        /// <summary>Call VirtualAlloc with rcx/rdx/r8/r9 preset; traps (ud2) on failure. Result in rax.</summary>
+        private void EmitCallVirtualAllocRaw()
+        {
+            _virtualAllocAddress ??= binder.Resolve("VirtualAlloc");
+            Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow)
+            EmitMovRegImm64(Rax, (long)_virtualAllocAddress.Value);
+            Emit(0xFF, 0xD0);             // call rax
+            Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
+            EmitRegReg(0x85, Rax, Rax);   // test rax, rax
+            Emit(0x0F, 0x85);             // jne ok
+            int patchPos = _code.Count;
+            EmitInt32(0);
+            Emit(0x0F, 0x0B);             // ud2 (allocation failure traps)
+            int rel = _code.Count - (patchPos + 4);
+            byte[] relBytes = BitConverter.GetBytes(rel);
+            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
+        }
+
         private void EmitLoadMember(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null || instruction.Name is null) throw Unsupported(instruction);
+            if (OperandLayout(instruction.Left.Value) is { IsString: true })
+            {
+                if (instruction.Name != "length")
+                    throw Unsupported($"LoadMember '{instruction.Name}' on a string (only 'length' is supported)", instruction);
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitMovRegFromMemDisp(Rax, Rax, 0); // header[0] = length
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                return;
+            }
             AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: false, instruction.Name);
             int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
             LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
@@ -933,6 +1090,24 @@ public sealed class WindowsX64CodeGenerator
         private void EmitLoadIndex(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null || instruction.Right is null) throw Unsupported(instruction);
+            if (OperandLayout(instruction.Left.Value) is { IsString: true } stringLayout)
+            {
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                if (TryStaticIndex(instruction.Right.Value, out int sIndex))
+                {
+                    if (sIndex >= stringLayout.Capacity)
+                        throw Unsupported($"LoadIndex {sIndex} outside string length {stringLayout.Capacity}", instruction);
+                    EmitMovzxRegFromMemDisp(Rax, Rax, 16 + sIndex * 2);
+                }
+                else
+                {
+                    LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
+                    EmitTrapIfIndexOutOfRange(Rax, Rcx, boundOffset: 0);
+                    EmitMovzxRegFromIndex(Rax, Rax, Rcx, 16);
+                }
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                return;
+            }
             AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: true, fieldName: "");
             LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
             if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
@@ -976,6 +1151,102 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        // ---------- strings (TR-019) ----------
+        // Layout: [0]=char length, [8]=byte length, [16..]=UTF-16LE data + null.
+
+        private bool IsStringOperand(IrOperand operand) => OperandLayout(operand)?.IsString == true;
+
+        private int _localLabelCounter;
+        private string NewLocalLabel(string prefix) => $"{prefix}-{++_localLabelCounter}";
+        private void MarkLocalLabel(string label) => _blockOffsets[label] = _code.Count;
+
+        private void EmitStringConcat(IrInstruction instruction, IrOperand left, IrOperand right, int resultOffset)
+        {
+            int concatL = SlotOffset("$concatL");
+            int concatR = SlotOffset("$concatR");
+            LoadIntOperand(left, Rax, OperationName(instruction));
+            EmitMovMemFromReg(concatL, Rax);
+            LoadIntOperand(right, Rdx, OperationName(instruction));
+            EmitMovMemFromReg(concatR, Rdx);
+
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);   // rcx = lenL
+            EmitMovRegFromMemDisp(R8, Rdx, 0);    // r8 = lenR
+            EmitRegReg(0x01, Rcx, R8);            // rcx = total chars
+            EmitRegReg(0x89, Rdx, Rcx);           // rdx = total
+            EmitRegReg(0x01, Rdx, Rcx);           // rdx = total*2
+            Emit(0x48, 0x83, 0xC2, 0x12);         // add rdx, 18 (header + null terminator)
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();            // rax = new block
+            EmitMovMemFromReg(resultOffset, Rax);
+
+            // Header: count = capacity = total chars (recomputed from saved pointers).
+            EmitMovRegFromMem(Rax, concatL);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovRegFromMem(Rdx, concatR);
+            EmitMovRegFromMemDisp(R8, Rdx, 0);
+            EmitRegReg(0x01, Rcx, R8);
+            EmitMovRegFromMem(Rax, resultOffset);
+            EmitMovMemDispFromReg(0, Rax, Rcx);
+            EmitMovMemDispFromReg(8, Rax, Rcx);
+
+            // Copy left bytes: rsi = left+16, rdi = dst+16, rcx = lenL*2 (DF=0 by ABI).
+            EmitMovRegFromMem(Rsi, concatL);
+            Emit(0x48, 0x83, 0xC6, 0x10);         // add rsi, 16
+            EmitMovRegFromMem(Rdi, resultOffset);
+            Emit(0x48, 0x83, 0xC7, 0x10);         // add rdi, 16
+            EmitMovRegFromMem(Rcx, concatL);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 0);
+            EmitRegReg(0x01, Rcx, Rcx);           // rcx *= 2
+            Emit(0xF3, 0xA4);                     // rep movsb
+
+            // Copy right bytes (rdi already advanced past the left data).
+            EmitMovRegFromMem(Rsi, concatR);
+            Emit(0x48, 0x83, 0xC6, 0x10);
+            EmitMovRegFromMem(Rcx, concatR);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 0);
+            EmitRegReg(0x01, Rcx, Rcx);
+            Emit(0xF3, 0xA4);                     // rep movsb
+        }
+
+        private void EmitStringEquality(IrInstruction instruction, IrOperand left, IrOperand right, int resultOffset, bool negate)
+        {
+            int concatL = SlotOffset("$concatL");
+            int concatR = SlotOffset("$concatR");
+            string notEqualLabel = NewLocalLabel("str-ne");
+            string endLabel = NewLocalLabel("str-end");
+
+            LoadIntOperand(left, Rax, OperationName(instruction));
+            EmitMovMemFromReg(concatL, Rax);
+            LoadIntOperand(right, Rdx, OperationName(instruction));
+            EmitMovMemFromReg(concatR, Rdx);
+
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);   // lenL
+            EmitMovRegFromMemDisp(R8, Rdx, 0);    // lenR
+            EmitRegReg(0x39, Rcx, R8);            // cmp rcx, r8
+            EmitJccNotEqual(notEqualLabel);       // lengths differ -> not equal
+
+            EmitRegReg(0x01, Rcx, Rcx);           // rcx = byte count
+            EmitMovRegFromMem(Rsi, concatL);
+            Emit(0x48, 0x83, 0xC6, 0x10);         // add rsi, 16
+            EmitMovRegFromMem(Rdi, concatR);
+            Emit(0x48, 0x83, 0xC7, 0x10);         // add rdi, 16
+            Emit(0xF3, 0xA6);                     // repe cmpsb (ZF=1 iff all bytes equal)
+            EmitJccNotEqual(notEqualLabel);
+
+            // Equal path.
+            if (negate) EmitXor32(Rax);
+            else { Emit(0xB8); EmitInt32(1); }    // mov eax, 1
+            EmitJmp(endLabel);
+
+            MarkLocalLabel(notEqualLabel);
+            if (negate) { Emit(0xB8); EmitInt32(1); }
+            else EmitXor32(Rax);
+            MarkLocalLabel(endLabel);
+            EmitMovMemFromReg(resultOffset, Rax);
+        }
+
         private void EmitConditional(IrInstruction instruction)
         {
             if (instruction.Left is null || instruction.TargetBlock is null || instruction.ElseBlock is null)
@@ -1003,6 +1274,23 @@ public sealed class WindowsX64CodeGenerator
             IrOperand left = instruction.Left.Value;
             IrOperand right = instruction.Right.Value;
             int resultOffset = SlotOffset(instruction.Result);
+
+            if (IsStringOperand(left) || IsStringOperand(right))
+            {
+                if (op == TokenKind.Plus && IsStringOperand(left) && IsStringOperand(right))
+                {
+                    EmitStringConcat(instruction, left, right, resultOffset);
+                    return;
+                }
+                if (op is TokenKind.EqualsEquals or TokenKind.StrictEquals or TokenKind.NotEquals or TokenKind.StrictNotEquals
+                    && IsStringOperand(left) && IsStringOperand(right))
+                {
+                    EmitStringEquality(instruction, left, right, resultOffset,
+                        negate: op is TokenKind.NotEquals or TokenKind.StrictNotEquals);
+                    return;
+                }
+                throw Unsupported(instruction);
+            }
 
             if (BinaryIsFloat(instruction))
             {

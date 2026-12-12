@@ -64,16 +64,12 @@ public class CodeGenerationTests
     [SpecificationTest("TR-012-B")]
     public void UnsupportedOperationFailsWithDiagnosticNamingTheOperation()
     {
-        // (AllocateObject is supported since TR-017; method calls and string
-        // constants remain unsupported here and are diagnosed by name.)
+        // (AllocateObject is supported since TR-017 and string constants since
+        // TR-019; method calls on layout-less values remain diagnosed by name.)
         var methodCall = Assert.Throws<MachineCodeException>(
             () => Compile("function f(o: any): any { return o.m(); }"));
         Assert.Contains("Call", methodCall.Message);
         Assert.Contains("m", methodCall.Message);
-
-        var stringConstant = Assert.Throws<MachineCodeException>(
-            () => Compile("const s = \"hi\"; use(s); function use(v: any) {}"));
-        Assert.Contains("String", stringConstant.Message);
     }
 
     [Fact]
