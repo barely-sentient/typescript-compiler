@@ -46,6 +46,56 @@ public class DynamicObjectRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-037-B")]
+    public void ClassExpressionPrototypeAndInstanceofWork()
+    {
+        var image = Compile("""
+            function run() {
+                const C = class { m() { return 1; } };
+                C.prototype.extra = function () { return 7; };
+                const c = new C();
+                return c.extra() + (c instanceof C ? 10 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(17, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-037-B")]
+    public void FunctionConstructorPrototypeAndInstanceofWork()
+    {
+        var image = Compile("""
+            function P(x) { this.x = x; }
+            function run() {
+                P.prototype.get = function () { return this.x; };
+                const p = new P(41);
+                return p.get() + 1 + (p instanceof P ? 100 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(142, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-037-A")]
+    public void DynamicAccessOnPrimitivesMissesSafely()
+    {
+        var image = Compile("""
+            function run() {
+                const n: any = 42;
+                const o = { a: 1 };
+                return n.foo + o["missing"] + o.a;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(1, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-037-C")]
     public void InstanceofReportsInstancesAndStrangers()
     {

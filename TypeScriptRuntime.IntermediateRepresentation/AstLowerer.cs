@@ -165,6 +165,12 @@ internal sealed class AstLowerer
     private readonly Dictionary<AstNode, int> _functionDepth = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<AstNode, List<SymbolDeclaration>> _ownCapturedByFunction = new(ReferenceEqualityComparer.Instance);
     private int _entrySkipCount;
+    // Synthetic prototype cells for class expressions and function-as-constructor
+    // declarations (TR-037 completion): node -> env field name.
+    private readonly Dictionary<AstNode, string> _syntheticProtoFieldByNode = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<AstNode, List<string>> _ownSyntheticByFunction = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<AstNode, AstNode> _varInitializerByPattern = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<AstNode> _functionCtors = new(ReferenceEqualityComparer.Instance);
 
     private static LexicalScope InnermostFunctionOrGlobal(LexicalScope scope)
     {
@@ -172,6 +178,21 @@ internal sealed class AstLowerer
             if (current.Kind is ScopeKind.Function or ScopeKind.Global)
                 return current;
         return scope;
+    }
+
+    private void AddOwnSynthetic(AstNode owner, string field)
+    {
+        if (!_ownSyntheticByFunction.TryGetValue(owner, out var list))
+            _ownSyntheticByFunction[owner] = list = [];
+        if (!list.Contains(field)) list.Add(field);
+    }
+
+    private void RegisterSyntheticFnProto(FunctionDeclarationNode fn, AstNode? owner)
+    {
+        string field = $"$fnproto@{fn.Token.Start}";
+        _syntheticProtoFieldByNode[fn] = field;
+        _heapSlots.Add(field);
+        if (owner is not null) AddOwnSynthetic(owner, field);
     }
 
     private void ComputeCaptureUniverse(ProgramNode program)
@@ -193,6 +214,36 @@ internal sealed class AstLowerer
                 enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
             if (node is ClassDeclarationNode or ClassExpressionNode)
                 enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
+            if (node is VariableDeclaratorNode declarator && declarator.Initializer is not null)
+                _varInitializerByPattern[declarator.Name] = declarator.Initializer;
+            if (node is ClassExpressionNode)
+            {
+                string field = $"$classproto@{node.Token.Start}";
+                _syntheticProtoFieldByNode[node] = field;
+                _heapSlots.Add(field);
+                if (stack.Count > 0) AddOwnSynthetic(stack[^1], field);
+            }
+            if (node is NewExpressionNode creationNode && creationNode.Callee is IdentifierNode newId
+                && _scopes.TryResolve(newId, out var newDecl) && newDecl is not null)
+            {
+                if (newDecl.Node is FunctionDeclarationNode newFn)
+                {
+                    RegisterSyntheticFnProto(newFn, stack.Count > 0 ? stack[^1] : null);
+                    _functionCtors.Add(newFn);
+                }
+                else if (newDecl.Node is IdentifierNode newPattern
+                    && _varInitializerByPattern.TryGetValue(newPattern, out var newInit)
+                    && newInit is FunctionExpressionNode)
+                {
+                    _functionCtors.Add(newInit);
+                }
+            }
+            if (node is BinaryExpressionNode { Operator: TokenKind.KeywordInstanceOf, Right: IdentifierNode rightId }
+                && _scopes.TryResolve(rightId, out var rightDecl) && rightDecl?.Node is FunctionDeclarationNode rightFn)
+                RegisterSyntheticFnProto(rightFn, stack.Count > 0 ? stack[^1] : null);
+            if (node is MemberExpressionNode { PropertyName: "prototype", Object: IdentifierNode protoId }
+                && _scopes.TryResolve(protoId, out var protoDecl) && protoDecl?.Node is FunctionDeclarationNode protoFn)
+                RegisterSyntheticFnProto(protoFn, stack.Count > 0 ? stack[^1] : null);
             foreach (AstNode child in node.Children) Walk(child);
             if (isFunctionLike) stack.RemoveAt(stack.Count - 1);
         }
@@ -326,6 +377,10 @@ internal sealed class AstLowerer
                 _builder.InitCurrent();
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(function, isMain: false);
+                // Function-as-constructor declarations receive `this` as a leading
+                // parameter, matching LowerCall(New)'s implicit this argument (TR-037).
+                if (_functionCtors.Contains(function))
+                    _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(function.Parameters);
                 LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
                 break;
@@ -334,6 +389,8 @@ internal sealed class AstLowerer
                 _builder.InitCurrent();
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(function, isMain: false);
+                if (_functionCtors.Contains(function))
+                    _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(function.Parameters);
                 LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
                 break;
@@ -462,6 +519,22 @@ internal sealed class AstLowerer
                         Right = IrOperand.Register(value), Name = "value",
                     });
                 }
+            }
+        }
+
+        // Synthetic prototype cells owned by this function (class expressions /
+        // function declarations) start null; values publish at definition sites.
+        if (_ownSyntheticByFunction.TryGetValue(node, out var synthetics))
+        {
+            foreach (string field in synthetics)
+            {
+                string cell = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = cell, FieldNames = ["value"] });
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreMember, Left = envOperand,
+                    Right = IrOperand.Register(cell), Name = field,
+                });
             }
         }
 
@@ -974,6 +1047,69 @@ internal sealed class AstLowerer
         }
     }
 
+    /// <summary>Resolve an identifier to its class-like target (class declaration,
+    /// class expression variable, or function-as-constructor declaration):
+    /// (proto cell slot name, ctor function name, class/function node) (TR-037).</summary>
+    private (string SlotName, string CtorName, AstNode ClassNode)? ResolveClassLikeNode(IdentifierNode id)
+    {
+        if (!_scopes.TryResolve(id, out var declaration) || declaration is null) return null;
+        AstNode node = declaration.Node;
+        for (int hops = 0; hops < 8; hops++)
+        {
+            if (node is ClassDeclarationNode classDecl
+                && _context.FunctionNames.TryGetValue(classDecl, out string? ctorName))
+                return (SlotForDecl(declaration), ctorName, classDecl);
+            if (node is FunctionDeclarationNode fnDecl
+                && _syntheticProtoFieldByNode.TryGetValue(fnDecl, out string? fnField)
+                && _context.FunctionNames.TryGetValue(fnDecl, out string? fnCtorName))
+                return (fnField, fnCtorName, fnDecl);
+            if (node is IdentifierNode pattern
+                && _varInitializerByPattern.TryGetValue(pattern, out var initializer))
+            {
+                if (initializer is ClassExpressionNode classExpr
+                    && _syntheticProtoFieldByNode.TryGetValue(classExpr, out string? exprField)
+                    && _context.FunctionNames.TryGetValue(classExpr, out string? exprCtorName))
+                    return (exprField, exprCtorName, classExpr);
+                if (initializer is IdentifierNode innerId
+                    && _scopes.TryResolve(innerId, out var innerDecl) && innerDecl is not null)
+                {
+                    declaration = innerDecl;
+                    node = innerDecl.Node;
+                    continue;
+                }
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /// <summary>Allocate a prototype object for a class-like node: plain methods
+    /// stored as dynamic entries on an initially field-less object (TR-037).</summary>
+    private IrOperand EmitPrototypeObject(AstNode classNode, string name, string? slotNameForMap)
+    {
+        string protoReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.AllocateObject, Result = protoReg, FieldNames = [],
+            ObjectTypeName = name, Name = slotNameForMap,
+        });
+        var proto = IrOperand.Register(protoReg);
+        var members = classNode is ClassDeclarationNode c ? c.Members : ((ClassExpressionNode)classNode).Members;
+        foreach (AstNode member in members)
+        {
+            if (member is not MethodDefinitionNode method) continue;
+            if (method.Accessor is TokenKind.KeywordGet or TokenKind.KeywordSet) continue;
+            if (method.Modifiers.Contains(TokenKind.KeywordStatic)) continue;
+            string fullName = _context.FunctionNames.GetValueOrDefault(member, $"{name}.{method.Name}");
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.StoreMember, Left = proto,
+                Right = IrOperand.Function(fullName), Name = method.Name,
+            });
+        }
+        return proto;
+    }
+
     private void LowerClassStatement(AstNode classNode, string? name)
     {
         var members = classNode is ClassDeclarationNode c ? c.Members : ((ClassExpressionNode)classNode).Members;
@@ -981,29 +1117,9 @@ internal sealed class AstLowerer
             && _declByNode.TryGetValue(classNode, out var declaration)
             && _context.FunctionNames.TryGetValue(classNode, out string? ctorName))
         {
-            // Prototype object (TR-037): plain methods stored as dynamic entries
-            // on an initially field-less object, published into the class cell.
-            // (Constructor references still resolve via the Function operand, so
-            // `new C()` and direct calls are unaffected.)
-            string protoReg = _builder.NewRegister();
-            _builder.Emit(new IrInstruction
-            {
-                Opcode = IrOpcode.AllocateObject, Result = protoReg, FieldNames = [],
-                ObjectTypeName = name, Name = SlotForDecl(declaration),
-            });
-            var proto = IrOperand.Register(protoReg);
-            foreach (AstNode member in members)
-            {
-                if (member is not MethodDefinitionNode method) continue;
-                if (method.Accessor is TokenKind.KeywordGet or TokenKind.KeywordSet) continue;
-                if (method.Modifiers.Contains(TokenKind.KeywordStatic)) continue;
-                string fullName = _context.FunctionNames.GetValueOrDefault(member, $"{name}.{method.Name}");
-                _builder.Emit(new IrInstruction
-                {
-                    Opcode = IrOpcode.StoreMember, Left = proto,
-                    Right = IrOperand.Function(fullName), Name = method.Name,
-                });
-            }
+            // Prototype object published into the class cell; constructor
+            // references still resolve via the Function operand.
+            IrOperand proto = EmitPrototypeObject(classNode, name, SlotForDecl(declaration));
             _builder.Emit(new IrInstruction
             {
                 Opcode = IrOpcode.StoreVariable,
@@ -1453,11 +1569,26 @@ internal sealed class AstLowerer
             case BinaryExpressionNode binary:
             {
                 IrOperand left = LowerExpression(binary.Left);
-                IrOperand right = LowerExpression(binary.Right);
+                // instanceof against a class-like identifier compares against its
+                // prototype object directly (TR-037).
+                IrOperand right;
+                string? binaryName = null;
+                if (binary.Operator == TokenKind.KeywordInstanceOf
+                    && binary.Right is IdentifierNode rightId
+                    && ResolveClassLikeNode(rightId) is { } classInfo)
+                {
+                    right = EmitProtoOfCall(classInfo.SlotName);
+                    binaryName = "proto-right";
+                }
+                else
+                {
+                    right = LowerExpression(binary.Right);
+                }
                 string result = _builder.NewRegister();
                 _builder.Emit(new IrInstruction
                 {
-                    Opcode = IrOpcode.Binary, Result = result, Left = left, Right = right, Operator = binary.Operator,
+                    Opcode = IrOpcode.Binary, Result = result, Left = left, Right = right,
+                    Operator = binary.Operator, Name = binaryName,
                 });
                 return IrOperand.Register(result);
             }
@@ -1616,8 +1747,35 @@ internal sealed class AstLowerer
                 var codeOperand = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
                 return _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
             }
-            case ClassExpressionNode:
-                return IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
+            case ClassExpressionNode classExpr:
+            {
+                string ctorName = _context.FunctionNames.GetValueOrDefault(classExpr, "$unknown");
+                var codeOperand = IrOperand.Function(ctorName);
+                if (!_needsClosures) return codeOperand;
+                // Constructor object {code, proto, env, tag=1} (TR-037): new/instanceof
+                // unwrap it, and the prototype publishes into the synthetic cell.
+                string fieldName = _syntheticProtoFieldByNode[classExpr];
+                string displayName = !string.IsNullOrEmpty(classExpr.Name) ? classExpr.Name : ctorName;
+                IrOperand proto = EmitPrototypeObject(classExpr, displayName, fieldName);
+                string envReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = envReg, Name = "$envSelf" });
+                string cellReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = cellReg, Left = IrOperand.Register(envReg), Name = fieldName });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(cellReg), Right = proto, Name = "value" });
+                string ctorReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.AllocateObject, Result = ctorReg,
+                    FieldNames = ["code", "proto", "env", "tag"],
+                });
+                var ctorTarget = IrOperand.Register(ctorReg);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = codeOperand, Name = "code" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = proto, Name = "proto" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = EmitLoadSlotOperand("$envSelf"), Name = "env" });
+                IrOperand tag = EmitConstantOperand(IrConstant.Numeric("1"));
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = tag, Name = "tag" });
+                return ctorTarget;
+            }
             case AsExpressionNode asExpression:
                 return LowerExpression(asExpression.Expression);
             case NonNullExpressionNode nonNull:
@@ -1733,8 +1891,28 @@ internal sealed class AstLowerer
         return IrOperand.Register(result);
     }
 
-    private IrOperand LowerMemberLoad(MemberExpressionNode member) =>
-        LowerMemberLoadFrom(member, LowerExpression(member.Object));
+    /// <summary>$protoOf call: loads (lazily creating) the prototype object in the
+    /// named heap cell (TR-037).</summary>
+    private IrOperand EmitProtoOfCall(string slotName)
+    {
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Name = slotName,
+            Left = IrOperand.Function("$protoOf"),
+        });
+        return IrOperand.Register(result);
+    }
+
+    private IrOperand LowerMemberLoad(MemberExpressionNode member)
+    {
+        // C.prototype resolves through the class-like proto cell (TR-037).
+        if (!member.IsComputed && member.PropertyName == "prototype"
+            && member.Object is IdentifierNode protoObjectId
+            && ResolveClassLikeNode(protoObjectId) is { } protoInfo)
+            return EmitProtoOfCall(protoInfo.SlotName);
+        return LowerMemberLoadFrom(member, LowerExpression(member.Object));
+    }
 
     private IrOperand LowerMemberLoadFrom(MemberExpressionNode member, IrOperand obj)
     {
@@ -2463,12 +2641,19 @@ internal sealed class AstLowerer
         string? classSlotName = null;
         string[] fieldNames = [];
         if (creation.Callee is IdentifierNode id
-            && _context.Scopes!.TryResolve(id, out var declaration) && declaration is not null
-            && declaration.Node is ClassDeclarationNode or ClassExpressionNode)
+            && ResolveClassLikeNode(id) is { } classInfo)
         {
-            className = declaration.Name;
-            fieldNames = CollectClassFieldNames(declaration.Node);
-            classSlotName = SlotForDecl(declaration);
+            className = classInfo.CtorName;
+            classSlotName = classInfo.SlotName;
+            fieldNames = CollectClassFieldNamesFor(classInfo.ClassNode);
+        }
+        else if (creation.Callee is ClassExpressionNode inlineExpr
+            && _syntheticProtoFieldByNode.TryGetValue(inlineExpr, out string? inlineField)
+            && _context.FunctionNames.TryGetValue(inlineExpr, out string? inlineCtorName))
+        {
+            className = inlineCtorName;
+            classSlotName = inlineField;
+            fieldNames = CollectClassFieldNamesFor(inlineExpr);
         }
 
         string thisRegister = _builder.NewRegister();
@@ -2498,6 +2683,29 @@ internal sealed class AstLowerer
     /// <c>this.&lt;field&gt;</c> assigned in constructor/method bodies
     /// (nested classes and nested non-arrow functions excluded).
     /// </summary>
+    private static string[] CollectClassFieldNamesFor(AstNode classNode)
+    {
+        if (classNode is FunctionDeclarationNode function)
+        {
+            var names = new List<string>();
+            void Add(string name)
+            {
+                if (!names.Contains(name)) names.Add(name);
+            }
+            void ScanFunctionBody(AstNode node)
+            {
+                if (node is ClassDeclarationNode or ClassExpressionNode) return;
+                if (node is FunctionDeclarationNode or FunctionExpressionNode) return;
+                if (node is AssignmentExpressionNode { Left: MemberExpressionNode { Object: ThisNode, PropertyName: { } field } })
+                    Add(field);
+                foreach (AstNode child in node.Children) ScanFunctionBody(child);
+            }
+            if (function.Body is not null) ScanFunctionBody(function.Body);
+            return [.. names];
+        }
+        return CollectClassFieldNames(classNode);
+    }
+
     private static string[] CollectClassFieldNames(AstNode classNode)
     {
         var members = classNode is ClassDeclarationNode decl ? decl.Members
