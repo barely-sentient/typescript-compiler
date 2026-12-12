@@ -42,7 +42,7 @@ public sealed class WindowsX64CodeGenerator
     public MachineCodeImage Compile(IrModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
-        var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f.ReturnType, StringComparer.Ordinal);
+        var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f, StringComparer.Ordinal);
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
@@ -75,7 +75,7 @@ public sealed class WindowsX64CodeGenerator
 
     private enum NumType { Unknown, Int, Float, Bool }
 
-    private sealed class FunctionCompiler(IrFunction function, Dictionary<string, RuntimeType?> returnTypes)
+    private sealed class FunctionCompiler(IrFunction function, Dictionary<string, IrFunction> functionsByName)
     {
         private const int Rax = 0, Rcx = 1, Rdx = 2, R8 = 8, R9 = 9, R10 = 10;
 
@@ -167,26 +167,65 @@ public sealed class WindowsX64CodeGenerator
 
         private void InferTypes()
         {
-            for (int round = 0; round < 4; round++)
+            bool returnIsFloat = TypeOfRuntime(function.ReturnType) == NumType.Float;
+            for (int round = 0; round < 6; round++)
             {
+                // Float demand: registers used where a float is required (other
+                // operand float-typed, float return, store into a float slot).
+                // Demand propagates register → slot (via LoadVariable) → stored
+                // constant register across rounds.
+                var floatDemanded = new HashSet<string>(StringComparer.Ordinal);
+                foreach (IrInstruction instruction in function.AllInstructions)
+                {
+                    if (instruction.Opcode == IrOpcode.Return && returnIsFloat
+                        && instruction.Left is { Name: { } rn, Kind: IrOperandKind.Register })
+                        floatDemanded.Add(rn);
+                    if (instruction.Opcode == IrOpcode.Binary)
+                    {
+                        if (OperandType(instruction.Left) == NumType.Float
+                            && instruction.Right is { Name: { } rn2, Kind: IrOperandKind.Register })
+                            floatDemanded.Add(rn2);
+                        if (OperandType(instruction.Right) == NumType.Float
+                            && instruction.Left is { Name: { } ln, Kind: IrOperandKind.Register })
+                            floatDemanded.Add(ln);
+                    }
+                    if (instruction.Opcode == IrOpcode.StoreVariable && instruction.Name is not null
+                        && _slotTypes.GetValueOrDefault(instruction.Name) == NumType.Float
+                        && instruction.Left is { Name: { } sn, Kind: IrOperandKind.Register })
+                        floatDemanded.Add(sn);
+                    if (instruction.Opcode == IrOpcode.Call
+                        && instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } calleeName }
+                        && functionsByName.TryGetValue(calleeName, out var callee))
+                    {
+                        for (int i = 0; i < Math.Min(instruction.Arguments.Count, callee.Parameters.Count); i++)
+                        {
+                            if (TypeOfRuntime(callee.Parameters[i].Type) == NumType.Float
+                                && instruction.Arguments[i].Operand is { Name: { } an, Kind: IrOperandKind.Register })
+                                floatDemanded.Add(an);
+                        }
+                    }
+                }
+
                 foreach (IrInstruction instruction in function.AllInstructions)
                 {
                     switch (instruction.Opcode)
                     {
                         case IrOpcode.Constant when instruction.Result is not null:
-                            // TS numbers are f64: numeric constants are float-typed.
-                            // (Unannotated parameters seed Int slots, and int wins in BinaryResultType.)
-                            _regTypes[instruction.Result] = instruction.Constant?.Kind switch
-                            {
-                                IrConstantKind.Numeric => NumType.Float,
-                                IrConstantKind.Boolean => NumType.Bool,
-                                _ => NumType.Int,
-                            };
+                            bool nonIntegral = instruction.Constant is { Kind: IrConstantKind.Numeric, Number: { } n }
+                                && n != Math.Truncate(n);
+                            if (instruction.Constant?.Kind == IrConstantKind.Boolean)
+                                _regTypes[instruction.Result] = NumType.Bool;
+                            else if (nonIntegral || floatDemanded.Contains(instruction.Result))
+                                _regTypes[instruction.Result] = NumType.Float;
+                            else if (!_regTypes.ContainsKey(instruction.Result))
+                                _regTypes[instruction.Result] = NumType.Unknown;
                             break;
                         case IrOpcode.DeclareVariable when instruction.Name is not null && instruction.Type is not null:
                             _slotTypes[instruction.Name] = TypeOfRuntime(instruction.Type);
                             break;
                         case IrOpcode.LoadVariable when instruction.Result is not null && instruction.Name is not null:
+                            if (floatDemanded.Contains(instruction.Result))
+                                _slotTypes[instruction.Name] = NumType.Float;
                             if (_slotTypes.TryGetValue(instruction.Name, out var slotType) && slotType != NumType.Unknown)
                                 _regTypes[instruction.Result] = slotType;
                             break;
@@ -203,8 +242,8 @@ public sealed class WindowsX64CodeGenerator
                             break;
                         case IrOpcode.Call when instruction.Result is not null:
                             _regTypes[instruction.Result] = instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } target }
-                                && returnTypes.TryGetValue(target, out var calleeReturn)
-                                ? TypeOfRuntime(calleeReturn)
+                                && functionsByName.TryGetValue(target, out var calleeFunction)
+                                ? TypeOfRuntime(calleeFunction.ReturnType)
                                 : NumType.Unknown;
                             break;
                     }
@@ -327,7 +366,8 @@ public sealed class WindowsX64CodeGenerator
 
         private void EmitXor32(int reg)
         {
-            if (reg >= 8) Emit(Rex(w: false, b: true));
+            // Both ModRM fields name the register: REX.R (reg field) and REX.B (rm field).
+            if (reg >= 8) Emit(Rex(w: false, r: true, b: true));
             Emit(0x31, ModRm(3, reg, reg));
         }
 
@@ -727,8 +767,8 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Result is not null)
             {
                 int resultOffset = SlotOffset(instruction.Result);
-                bool calleeReturnsFloat = returnTypes.TryGetValue(target, out var calleeReturn)
-                    && TypeOfRuntime(calleeReturn) == NumType.Float;
+                bool calleeReturnsFloat = functionsByName.TryGetValue(target, out var calleeFunction)
+                    && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float;
                 if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
                 else EmitMovMemFromReg(resultOffset, Rax);
             }

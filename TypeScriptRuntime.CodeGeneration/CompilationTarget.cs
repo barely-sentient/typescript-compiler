@@ -20,14 +20,22 @@ public interface ICompilationTargetBackend
     MachineCodeImage Compile(IrModule module);
 }
 
+/// <summary>A backend that can also emit a standalone executable image (TR-014).</summary>
+public interface IExecutableBackend : ICompilationTargetBackend
+{
+    byte[] EmitExecutable(IrModule module);
+}
+
 /// <summary>The Windows x64 backend (TR-012's generator behind the target abstraction).</summary>
-public sealed class WindowsX64Backend : ICompilationTargetBackend
+public sealed class WindowsX64Backend : IExecutableBackend
 {
     private readonly WindowsX64CodeGenerator _generator = new();
 
     public string TargetName => "windows";
 
     public MachineCodeImage Compile(IrModule module) => _generator.Compile(module);
+
+    public byte[] EmitExecutable(IrModule module) => WindowsPeEmitter.Emit(_generator.Compile(module));
 }
 
 /// <summary>

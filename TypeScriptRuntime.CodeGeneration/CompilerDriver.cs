@@ -7,7 +7,8 @@ namespace TypeScriptRuntime.CodeGeneration;
 /// registration, and compiles IR modules through the selected backend.
 /// Registering a new backend makes its target selectable here without any
 /// driver change (TR-013-C); selecting an unregistered target fails naming
-/// it (TR-013-B). Executable emission is added by TR-014 on this same driver.
+/// it (TR-013-B). Standalone executable emission goes through this driver
+/// (TR-014) when the selected backend supports it.
 /// </summary>
 public sealed class CompilerDriver
 {
@@ -29,4 +30,19 @@ public sealed class CompilerDriver
     /// <exception cref="UnknownTargetException">No such registered target.</exception>
     public MachineCodeImage Compile(IrModule module, string targetName) =>
         SelectTarget(targetName).Compile(module);
+
+    /// <summary>
+    /// Emit a standalone executable for <paramref name="module"/> through the
+    /// selected target's executable backend (TR-014; Windows PE for "windows").
+    /// </summary>
+    /// <exception cref="UnknownTargetException">No such registered target.</exception>
+    /// <exception cref="InvalidOperationException">The selected backend cannot emit executables.</exception>
+    public byte[] EmitExecutable(IrModule module, string targetName)
+    {
+        ICompilationTargetBackend backend = SelectTarget(targetName);
+        return backend is IExecutableBackend executable
+            ? executable.EmitExecutable(module)
+            : throw new InvalidOperationException(
+                $"Compilation target '{targetName}' (backend '{backend.GetType().Name}') does not support executable emission.");
+    }
 }
