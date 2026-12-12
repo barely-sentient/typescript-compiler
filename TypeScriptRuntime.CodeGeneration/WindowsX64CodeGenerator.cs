@@ -391,11 +391,18 @@ public sealed class WindowsX64CodeGenerator
             // `string`-annotated parameters carry the runtime string layout (TR-023):
             // length is only known at runtime, hence the unbounded capacity.
             foreach (IrParameter parameter in function.Parameters)
+            {
                 if (parameter.Type is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.String })
                     _slotLayouts[parameter.Slot] = new AllocLayout
                     {
                         IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
                     };
+                else if (parameter.Type is ArrayRuntimeType { ElementType: PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.String } })
+                    _slotLayouts[parameter.Slot] = new AllocLayout
+                    {
+                        IsArray = true, Fields = [], Capacity = int.MaxValue, ClassName = "$ArrayOfString",
+                    };
+            }
             if (thisLayoutsByFunction.TryGetValue(function.Name, out var ownLayout))
             {
                 _slotLayouts["$this"] = ownLayout;
@@ -479,6 +486,10 @@ public sealed class WindowsX64CodeGenerator
         Add("$argvWide");
         Add("$argvIndex");
         Add("$argvStr");
+        Add("$allState");
+        Add("$allResults");
+        Add("$allIndex");
+        Add("$allElem");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -654,8 +665,8 @@ public sealed class WindowsX64CodeGenerator
                             }
                             break;
                         case IrOpcode.LoadIndex when instruction.Result is not null && instruction.Left is not null:
-                            // argv elements are runtime strings (TR-026).
-                            if (OperandLayout(instruction.Left) is { ClassName: "$ArgvArray" })
+                            // argv / string-array elements are runtime strings (TR-026/TR-035).
+                            if (OperandLayout(instruction.Left) is { ClassName: "$ArgvArray" or "$ArrayOfString" })
                                 _regLayouts[instruction.Result] = new AllocLayout
                                 {
                                     IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
@@ -2983,7 +2994,8 @@ public sealed class WindowsX64CodeGenerator
         // Promise object: header[0]=4, header[8]=magic; fields state(+16),
         // value(+24), then-head(+32), then-tail(+40). Handler object fields:
         // onFulfilled(+16), onRejected(+24), child(+32), next(+40), kind(+48;
-        // 0=then, 1=adopt, 2=finally, 3=finally-wait), auxState(+56), auxValue(+64).
+        // 0=then, 1=adopt, 2=finally, 3=finally-wait, 4=all-element, 5=race),
+        // auxState(+56; all-element index), auxValue(+64), auxPromise(+72; all state).
         // Task object fields: promise(+16), handler(+24), nextTask(+32), queued
         // in blob0[16..24]. Blob0: +0 handler head, +8 thrown value, +16 mt head,
         // +24 mt tail, +32 call depth, +40 draining flag.
@@ -3160,7 +3172,7 @@ public sealed class WindowsX64CodeGenerator
             EmitCmpPromiseMagic(Rax);
             EmitJccNotEqual(plainLabel);
             // Adopt: register a kind=1 handler on the value promise.
-            EmitAllocRaw(7, 7, 72);
+            EmitAllocRaw(8, 8, 80);
             EmitMovMemFromReg(PromHandlerSlot, Rax);
             EmitMovRegFromMem(Rcx, PromPtrSlot);
             EmitMovMemDispFromReg(32, Rax, Rcx);   // handler.child = $promPtr (rax still handler)
@@ -3213,6 +3225,8 @@ public sealed class WindowsX64CodeGenerator
                     break;
                 }
                 case "$promiseThen": EmitPromiseThen(instruction); break;
+                case "$promiseAll": EmitPromiseAllRace(instruction, isRace: false); break;
+                case "$promiseRace": EmitPromiseAllRace(instruction, isRace: true); break;
                 case "$promiseSettleResolve":
                 {
                     if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
@@ -3262,6 +3276,132 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        /// <summary>Promise.all / Promise.race (TR-035) over a runtime array:
+        /// each element gets an internal kind=4/5 handler (or settles immediately
+        /// when it is not a promise); all() fulfils with a fresh results array.</summary>
+        private void EmitPromiseAllRace(IrInstruction instruction, bool isRace)
+        {
+            if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+            int stateSlot = SlotOffset("$allState");
+            int resultsSlot = SlotOffset("$allResults");
+            int indexSlot = SlotOffset("$allIndex");
+            int elemSlot = SlotOffset("$allElem");
+            int totalSlot = SlotOffset("$pathTotal");
+            string loopTopLabel = NewLocalLabel("prom-all-top");
+            string doneLabel = NewLocalLabel("prom-all-done");
+            string notPromiseLabel = NewLocalLabel("prom-all-not-promise");
+            string nextElemLabel = NewLocalLabel("prom-all-next");
+
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseAllRace");
+            EmitMovMemFromReg(PromPtrSlot, Rax);            // result promise
+            LoadIntOperand(instruction.Arguments[1].Operand, Rax, "$promiseAllRace");
+            EmitMovMemFromReg(PromParentSlot, Rax);         // input array
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovMemFromReg(totalSlot, Rcx);              // count
+
+            if (!isRace)
+            {
+                // results = fresh array of count elements
+                EmitMovRegFromMem(Rdx, totalSlot);
+                EmitRegReg(0x01, Rdx, Rdx);
+                EmitRegReg(0x01, Rdx, Rdx);
+                EmitRegReg(0x01, Rdx, Rdx);
+                Emit(0x48, 0x83, 0xC2, 0x10);               // add rdx, 16
+                EmitXor32(Rcx);
+                Emit(0x41, 0xB8); EmitInt32(0x3000);
+                Emit(0x41, 0xB9); EmitInt32(0x40);
+                EmitCallVirtualAllocRaw();
+                EmitMovMemFromReg(resultsSlot, Rax);
+                EmitMovRegFromMem(Rcx, totalSlot);
+                EmitMovMemDispFromReg(0, Rax, Rcx);
+                EmitMovMemDispFromReg(8, Rax, Rcx);
+                // state = { remaining: count, results, resultPromise }
+                EmitAllocRaw(3, 3, 40);
+                EmitMovMemFromReg(stateSlot, Rax);
+                EmitMovRegFromMem(Rcx, totalSlot);
+                EmitMovMemDispFromReg(16, Rax, Rcx);
+                EmitMovRegFromMem(Rcx, resultsSlot);
+                EmitMovMemDispFromReg(24, Rax, Rcx);
+                EmitMovRegFromMem(Rcx, PromPtrSlot);
+                EmitMovMemDispFromReg(32, Rax, Rcx);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(indexSlot, Rax);          // index = 0 (before the jump below)
+                // count == 0: fulfil immediately with the empty results array
+                EmitMovRegFromMem(Rax, totalSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x5, loopTopLabel);            // jne loop (index initialized below)
+                EmitMovRegFromMem(Rax, resultsSlot);
+                EmitMovMemFromReg(PromValueSlot, Rax);
+                EmitSettlePromise(1);
+                EmitJmp(doneLabel);
+            }
+
+            EmitXor32(Rax);
+            EmitMovMemFromReg(indexSlot, Rax);
+            MarkLocalLabel(loopTopLabel);
+            EmitMovRegFromMem(Rax, indexSlot);
+            EmitMovRegFromMem(Rcx, totalSlot);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x3, doneLabel);                   // jae done
+            EmitMovRegFromMem(Rax, PromParentSlot);
+            EmitMovRegFromMem(Rcx, indexSlot);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 16);         // element
+            EmitMovMemFromReg(elemSlot, Rdx);
+            EmitRegReg(0x85, Rax, Rax);                     // (rax holds array; reload elem below)
+            EmitMovRegFromMem(Rax, elemSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, notPromiseLabel);             // je notPromise (null)
+            EmitJumpIfNotPromiseLike(notPromiseLabel);
+            EmitCmpPromiseMagic(Rax);
+            EmitJccLocal(0x5, notPromiseLabel);             // jne notPromise
+
+            // Promise element: register an internal handler.
+            EmitAllocRaw(8, 8, 80);
+            EmitMovMemFromReg(PromHandlerSlot, Rax);
+            EmitMovRegFromMem(Rcx, PromPtrSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);            // child = result promise
+            Emit(0x48, 0xC7, 0x40, 0x30); EmitInt32(isRace ? 5 : 4); // kind
+            if (!isRace)
+            {
+                EmitMovRegFromMem(Rcx, indexSlot);
+                EmitMovMemDispFromReg(56, Rax, Rcx);        // auxState = index
+                EmitMovRegFromMem(Rcx, stateSlot);
+                EmitMovMemDispFromReg(72, Rax, Rcx);        // auxPromise = state object
+            }
+            EmitRegisterHandler(elemSlot, PromHandlerSlot);
+            EmitJmp(nextElemLabel);
+
+            MarkLocalLabel(notPromiseLabel);
+            if (isRace)
+            {
+                EmitMovRegFromMem(Rax, elemSlot);
+                EmitMovMemFromReg(PromValueSlot, Rax);
+                EmitSettlePromise(1);
+            }
+            else
+            {
+                // results[index] = element; remaining--; settle at zero.
+                EmitMovRegFromMem(Rax, resultsSlot);
+                EmitMovRegFromMem(Rcx, indexSlot);
+                EmitMovRegFromMem(Rdx, elemSlot);
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                EmitMovRegFromMem(Rax, stateSlot);
+                EmitMovRegFromMemDisp(Rcx, Rax, 16);
+                Emit(0x48, 0xFF, 0xC9);                     // dec rcx
+                EmitMovMemDispFromReg(16, Rax, Rcx);
+                EmitRegReg(0x85, Rcx, Rcx);
+                EmitJccLocal(0x5, nextElemLabel);           // jne next
+                EmitMovRegFromMem(Rax, resultsSlot);
+                EmitMovMemFromReg(PromValueSlot, Rax);
+                EmitSettlePromise(1);
+            }
+
+            MarkLocalLabel(nextElemLabel);
+            EmitIncSlot("$allIndex");
+            EmitJmp(loopTopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
         private void EmitPromiseThen(IrInstruction instruction)
         {
             if (instruction.Arguments.Count != 5) throw Unsupported(instruction);
@@ -3274,7 +3414,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(MtValueSlot, Rax);   // onRejected (scratch)
             LoadIntOperand(instruction.Arguments[3].Operand, Rax, "$promiseThen");
             EmitMovMemFromReg(MtChildSlot, Rax);   // child (scratch)
-            EmitAllocRaw(7, 7, 72);
+            EmitAllocRaw(8, 8, 80);
             EmitMovMemFromReg(PromHandlerSlot, Rax);
             EmitMovRegFromMem(Rcx, MtCbSlot);
             EmitMovMemDispFromReg(16, Rax, Rcx);   // onFulfilled
@@ -3357,6 +3497,8 @@ public sealed class WindowsX64CodeGenerator
             string finallyRejectLabel = NewLocalLabel("mt-finally-reject");
             string finallyRejectResultLabel = NewLocalLabel("mt-finally-reject-result");
             string finallyRegisterLabel = NewLocalLabel("mt-finally-register");
+            string allElementLabel = NewLocalLabel("mt-all-element");
+            string allRejectLabel = NewLocalLabel("mt-all-reject");
             string thenFulfilledLabel = NewLocalLabel("mt-then-fulfilled");
             string thenHaveCbLabel = NewLocalLabel("mt-then-have-cb");
             string thenPassLabel = NewLocalLabel("mt-then-pass");
@@ -3393,6 +3535,16 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegImm64(Rdx, 2);
             EmitRegReg(0x39, Rcx, Rdx);
             EmitJccEqualLocal(finallyLabel);
+            // kind == 5 (race): first settlement wins, same as adopt.
+            EmitMovRegFromMem(Rcx, MtKindSlot);
+            EmitMovRegImm64(Rdx, 5);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(adoptLabel);
+            // kind == 4 (all-element)
+            EmitMovRegFromMem(Rcx, MtKindSlot);
+            EmitMovRegImm64(Rdx, 4);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(allElementLabel);
             EmitJmp(thenLabel);
 
             MarkLocalLabel(adoptLabel);
@@ -3454,7 +3606,7 @@ public sealed class WindowsX64CodeGenerator
             EmitJmp(endLabel);
             MarkLocalLabel(finallyRegisterLabel);
             // Register a finally-wait handler on the callback's pending promise.
-            EmitAllocRaw(7, 7, 72);
+            EmitAllocRaw(8, 8, 80);
             EmitMovMemFromReg(PromHandlerSlot, Rax);
             EmitMovRegFromMem(Rcx, MtChildSlot);
             EmitMovMemDispFromReg(32, Rax, Rcx);   // child
@@ -3466,6 +3618,46 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMem(Rcx, MtCbResultSlot);
             EmitMovMemFromReg(PromParentSlot, Rcx);
             EmitRegisterHandler(PromParentSlot, PromHandlerSlot);
+            EmitJmp(endLabel);
+
+            MarkLocalLabel(allElementLabel);
+            EmitMovRegFromMem(Rax, MtStateSlot);
+            EmitMovRegImm64(Rdx, 2);
+            EmitRegReg(0x39, Rax, Rdx);
+            EmitJccEqualLocal(allRejectLabel);       // je rejected
+            // stateObj = handler.auxPromise; remaining--
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 72);
+            EmitMovMemFromReg(PromParentSlot, Rcx);  // stateObj scratch
+            EmitMovRegFromMem(Rax, PromParentSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);
+            Emit(0x48, 0xFF, 0xC9);                  // dec rcx
+            EmitMovMemDispFromReg(16, Rax, Rcx);
+            EmitMovMemFromReg(PromStateSlot, Rcx);   // remaining after decrement
+            // results[handler.auxState] = value
+            EmitMovRegFromMem(Rax, PromParentSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 24);     // results array
+            EmitMovMemFromReg(PromCurSlot, Rax);
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 56);     // index
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovRegFromMem(Rdx, MtValueSlot);
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+            EmitMovRegFromMem(Rax, PromStateSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, endLabel);             // jne end (still remaining)
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovMemFromReg(PromValueSlot, Rax);
+            EmitSettlePromise(1);
+            EmitJmp(endLabel);
+            MarkLocalLabel(allRejectLabel);
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitMovRegFromMem(Rax, MtValueSlot);
+            EmitMovMemFromReg(PromValueSlot, Rax);
+            EmitSettlePromise(2);
             EmitJmp(endLabel);
 
             MarkLocalLabel(thenLabel);

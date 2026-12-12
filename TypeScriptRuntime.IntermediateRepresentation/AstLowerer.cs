@@ -1834,8 +1834,22 @@ internal sealed class AstLowerer
                     IrOperand value = call.Arguments.Count == 1 ? LowerExpression(call.Arguments[0]) : UndefinedOperand();
                     return EmitFsSpecialCall(promiseProp == "resolve" ? "$promiseResolveStatic" : "$promiseRejectStatic", value);
                 }
+                if (promiseProp is "all" or "race")
+                {
+                    RequireArgumentCount(call, 1, 1, $"Promise.{promiseProp}");
+                    IrOperand iterable = LowerExpression(call.Arguments[0]);
+                    IrOperand resultPromise = EmitFsSpecialCall("$promiseNew");
+                    string resultRegister = resultPromise.Name!;
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.Call, Result = resultRegister,
+                        Left = IrOperand.Function(promiseProp == "all" ? "$promiseAll" : "$promiseRace"),
+                        Arguments = [new IrArgument(resultPromise), new IrArgument(iterable)],
+                    });
+                    return resultPromise;
+                }
                 throw new IrLoweringException(call,
-                    $"Promise.{promiseProp} is not supported in this runtime slice (TR-035 adds Promise.all/race).");
+                    $"Promise.{promiseProp} is not supported in this runtime slice (TR-035 supports resolve, reject, all and race).");
             }
             if (promiseProp is "then" or "catch" or "finally")
                 return LowerPromiseThen(call, promiseCallee, promiseProp);

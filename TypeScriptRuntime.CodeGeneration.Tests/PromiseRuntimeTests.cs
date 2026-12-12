@@ -240,6 +240,70 @@ public class PromiseRuntimeTests
         finally { TryDelete(input); TryDelete(output); }
     }
 
+    [Fact]
+    [SpecificationTest("TR-035-A")]
+    public void PromiseAllResolvesValuesInInputOrder()
+    {
+        string output = TempPath("promise-all-order");
+        try
+        {
+            var image = Compile(
+                "function done(v: string[]) { fs.writeFileSync(\"" + output + "\", v[0] + v[1] + v[2]); }\n" +
+                "function run() {\n" +
+                "    Promise.all([Promise.resolve(\"a\"), Promise.resolve(\"b\"), \"c\"]).then(done);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("abc", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-035-B")]
+    public void PromiseAllRejectsWithFirstRejection()
+    {
+        string output = TempPath("promise-all-reject");
+        try
+        {
+            var image = Compile(
+                "function onR(r: string) { fs.writeFileSync(\"" + output + "\", r); }\n" +
+                "function run() {\n" +
+                "    Promise.all([Promise.resolve(\"a\"), Promise.reject(\"bad\")]).catch(onR);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("bad", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-035-C")]
+    public void PromiseRaceSettlesWithEarliestSettlement()
+    {
+        string output = TempPath("promise-race");
+        try
+        {
+            var image = Compile(
+                "function never() { return new Promise(function (resolve, reject) {}); }\n" +
+                "function done(v: string) { fs.writeFileSync(\"" + output + "\", v); }\n" +
+                "function run() {\n" +
+                "    Promise.race([never(), Promise.resolve(\"winner\")]).then(done);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("winner", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
     private static void RunExecutable(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());
