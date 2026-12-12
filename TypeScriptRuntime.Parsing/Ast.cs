@@ -776,11 +776,12 @@ public sealed class TaggedTemplateExpressionNode(
     public bool IsOptional { get; } = isOptional;
 }
 
-public sealed class PropertyAssignmentNode(Token token, AstNode key, AstNode value) : AstNode(token, [key, value])
+public sealed class PropertyAssignmentNode(Token token, AstNode key, AstNode value, bool isComputed = false) : AstNode(token, [key, value])
 {
     public override AstKind Kind => AstKind.PropertyAssignment;
     public AstNode Key { get; } = key;
     public AstNode Value { get; } = value;
+    public bool IsComputed { get; } = isComputed;
 }
 
 public sealed class MethodPropertyNode(
@@ -1058,10 +1059,11 @@ public sealed class JsxSpreadAttributeNode(Token token, AstNode expression) : As
 }
 
 public sealed class JsxElementNode(
-    Token token, string tagName, IReadOnlyList<AstNode> attributes, IReadOnlyList<AstNode> children, bool isSelfClosing)
+    Token token, Token nameToken, string tagName, IReadOnlyList<AstNode> attributes, IReadOnlyList<AstNode> children, bool isSelfClosing)
     : AstNode(token, [.. attributes, .. children])
 {
     public override AstKind Kind => AstKind.JsxElement;
+    public Token NameToken { get; } = nameToken;
     public string TagName { get; } = tagName;
     public IReadOnlyList<AstNode> Attributes { get; } = attributes;
     public IReadOnlyList<AstNode> ChildrenNodes { get; } = children;

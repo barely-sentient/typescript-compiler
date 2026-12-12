@@ -1,0 +1,183 @@
+using Specman.Testing;
+using TypeScriptRuntime.Parsing;
+using TypeScriptRuntime.SemanticAnalysis;
+
+namespace TypeScriptRuntime.SemanticAnalysis.Tests;
+
+public class ScopeResolverTests
+{
+    private static ScopeResolution Resolve(string source) =>
+        ScopeResolver.Resolve(AstParser.Parse(source));
+
+    private static ResolvedIdentifier[] ReferencesNamed(ScopeResolution resolution, string name) =>
+        resolution.References.Where(r => r.Node.Name == name).ToArray();
+
+    [Fact]
+    [SpecificationTest("TR-007-A")]
+    public void IdentifierResolvesToNearestEnclosingDeclaration()
+    {
+        var resolution = Resolve("""
+            const x = 1;
+            function f() { const y = x; { const z = x; } return y; }
+            """);
+
+        var outer = resolution.GlobalScope.Declarations["x"];
+        var refs = ReferencesNamed(resolution, "x");
+        Assert.Equal(2, refs.Length);
+        Assert.All(refs, r => Assert.Same(outer, r.Declaration));
+        Assert.Equal([ScopeKind.Function, ScopeKind.Block], refs.Select(r => r.Scope.Kind).ToArray());
+        Assert.True(resolution.TryResolve(refs[0].Node, out var decl));
+        Assert.Same(outer, decl);
+        Assert.Empty(resolution.Diagnostics);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-A")]
+    public void HoistedVarAndFunctionResolveThroughoutScope()
+    {
+        var resolution = Resolve("""
+            const r = g();
+            function f() { { var y = 1; } return y + g(); }
+            function g() { return 1; }
+            """);
+
+        var gRefs = ReferencesNamed(resolution, "g");
+        Assert.Equal(2, gRefs.Length);
+        Assert.All(gRefs, r => Assert.Equal(DeclarationKind.Function, r.Declaration.Kind));
+
+        var yRef = Assert.Single(ReferencesNamed(resolution, "y"));
+        Assert.Equal(DeclarationKind.Variable, yRef.Declaration.Kind);
+        Assert.Equal(ScopeKind.Function, yRef.Declaration.Scope.Kind);
+        Assert.Empty(resolution.Diagnostics);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-A")]
+    public void ParametersImportsCatchBindingsAndTypeofQueriesResolve()
+    {
+        var resolution = Resolve("""
+            import def, { named as alias } from "./m";
+            const shadow = 1;
+            function f(shadow: number) { return shadow; }
+            try { mayThrow(); } catch (e: unknown) { touch(e); }
+            type T = typeof def;
+            const total = def + alias;
+            """);
+
+        var shadowRef = Assert.Single(ReferencesNamed(resolution, "shadow"));
+        Assert.Equal(DeclarationKind.Parameter, shadowRef.Declaration.Kind);
+        Assert.NotEqual(resolution.GlobalScope.Declarations["shadow"].Node.Token.Start, shadowRef.Declaration.Node.Token.Start);
+
+        var catchRef = Assert.Single(ReferencesNamed(resolution, "e"));
+        Assert.Equal(DeclarationKind.CatchParameter, catchRef.Declaration.Kind);
+
+        var defRefs = ReferencesNamed(resolution, "def");
+        Assert.Equal(2, defRefs.Length); // typeof def + def in total
+        Assert.All(defRefs, r => Assert.Equal(DeclarationKind.ImportBinding, r.Declaration.Kind));
+        Assert.All(ReferencesNamed(resolution, "alias"),
+            r => Assert.Equal(DeclarationKind.ImportBinding, r.Declaration.Kind));
+
+        Assert.Equal(["mayThrow", "touch"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-A")]
+    public void ComponentTagsAndShorthandPropertiesResolve()
+    {
+        var resolution = Resolve("""
+            function Thing() {}
+            const Comp = Thing;
+            const a = <div><Comp /></div>;
+            const b = { Comp };
+            """);
+
+        Assert.Empty(resolution.Diagnostics);
+        var compRefs = ReferencesNamed(resolution, "Comp");
+        Assert.Equal(2, compRefs.Length); // JSX tag + shorthand property
+        Assert.All(compRefs, r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-B")]
+    public void UnresolvedIdentifiersProducePositionedDiagnostics()
+    {
+        var resolution = Resolve("""
+            function f() { return missing + alsoMissing; }
+            { const hidden = 1; }
+            hidden;
+            """);
+
+        Assert.Equal(
+            ["missing", "alsoMissing", "hidden"],
+            resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+        var first = resolution.Diagnostics[0];
+        Assert.Equal(1, first.Line);
+        Assert.Contains("missing", first.Message);
+        Assert.Contains("line 1", first.Message);
+        // "hidden" is block-scoped: the later use is outside its block.
+        Assert.Equal(3, resolution.Diagnostics[2].Line);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-B")]
+    public void PropertyNamesLabelsAndTypeNamesAreNotValueReferences()
+    {
+        var resolution = Resolve("""
+            const items = [];
+            const obj = { value: 1 };
+            const out = obj.value;
+            outer: for (const item of items) { if (item) break outer; }
+            type Shape = { size: number };
+            function f(): Shape { return obj; }
+            """);
+
+        Assert.Empty(resolution.Diagnostics);
+        Assert.DoesNotContain(resolution.References, r => r.Node.Name is "value" or "outer" or "Shape" or "size");
+        Assert.All(ReferencesNamed(resolution, "item"),
+            r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-C")]
+    public void ShadowedNameResolvesToInnerDeclaration()
+    {
+        var resolution = Resolve("""
+            const v = 1;
+            function f() { const v = 2; return v; }
+            const w = v;
+            """);
+
+        var outer = resolution.GlobalScope.Declarations["v"];
+        var refs = ReferencesNamed(resolution, "v");
+        Assert.Equal(2, refs.Length);
+
+        var innerRef = refs.Single(r => r.Scope.Kind == ScopeKind.Function);
+        Assert.NotSame(outer, innerRef.Declaration);
+        Assert.NotEqual(outer.Node.Token.Start, innerRef.Declaration.Node.Token.Start);
+
+        var outerRef = refs.Single(r => r.Scope.Kind == ScopeKind.Global);
+        Assert.Same(outer, outerRef.Declaration);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-007-C")]
+    public void BlockAndParameterShadowsResolveToInnerDeclarations()
+    {
+        var resolution = Resolve("""
+            let v = 1;
+            { let v = 2; use(v); }
+            function g(v: number) { return v; }
+            """);
+
+        var outer = resolution.GlobalScope.Declarations["v"];
+        var refs = ReferencesNamed(resolution, "v");
+        Assert.Equal(2, refs.Length);
+        Assert.All(refs, r => Assert.NotSame(outer, r.Declaration));
+
+        var blockRef = refs.Single(r => r.Declaration.Kind == DeclarationKind.Variable);
+        Assert.Equal(ScopeKind.Block, blockRef.Declaration.Scope.Kind);
+        var paramRef = refs.Single(r => r.Declaration.Kind == DeclarationKind.Parameter);
+        Assert.Equal(ScopeKind.Function, paramRef.Declaration.Scope.Kind);
+        Assert.Equal(["use"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+    }
+}

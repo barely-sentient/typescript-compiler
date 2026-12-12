@@ -1,6 +1,8 @@
 <Solution>
   <Project Path="TypeScriptRuntime.Parsing.Tests/TypeScriptRuntime.Parsing.Tests.csproj" />
   <Project Path="TypeScriptRuntime.Parsing/TypeScriptRuntime.Parsing.csproj" />
+  <Project Path="TypeScriptRuntime.SemanticAnalysis.Tests/TypeScriptRuntime.SemanticAnalysis.Tests.csproj" />
+  <Project Path="TypeScriptRuntime.SemanticAnalysis/TypeScriptRuntime.SemanticAnalysis.csproj" />
   <Project Path="TypeScriptRuntime.Tokenisation.Tests/TypeScriptRuntime.Tokenisation.Tests.csproj" />
   <Project Path="TypeScriptRuntime.Tokenisation/TypeScriptRuntime.Tokenisation.csproj" />
   <Project Path="TypeScriptRuntime.TypeSystem.Tests/TypeScriptRuntime.TypeSystem.Tests.csproj" />

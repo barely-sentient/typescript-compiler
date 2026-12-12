@@ -1514,7 +1514,7 @@ public sealed class Parser
         if (Match(TokenKind.Colon))
         {
             AstNode value = ParseAssignment();
-            return new PropertyAssignmentNode(keyToken, KeyNode(keyToken, computedName), value);
+            return new PropertyAssignmentNode(keyToken, KeyNode(keyToken, computedName), value, isComputed: computedName is not null);
         }
         if (Is(TokenKind.Comma) || Is(TokenKind.RightBrace))
             return new ShorthandPropertyNode(keyToken, name);
@@ -1986,7 +1986,7 @@ public sealed class Parser
         }
 
         IReadOnlyList<AstNode> children = isSelfClosing ? [] : ParseJsxChildren(tagName);
-        return new JsxElementNode(open, tagName, attributes, children, isSelfClosing);
+        return new JsxElementNode(open, nameToken, tagName, attributes, children, isSelfClosing);
     }
 
     private JsxExpressionContainerNode ParseJsxExpressionContainer()
