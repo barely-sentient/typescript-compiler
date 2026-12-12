@@ -215,6 +215,40 @@ public class ParserTypeScriptCorpusTests
 
     [Fact]
     [SpecificationTest("TR-004-A")]
+    public void TemplateLiteralTypesInAliasesAndAnnotations()
+    {
+        var program = AstParser.Parse("""
+            type EventName = `user:${string}`;
+            type Path = `${Prefix}/${"id"}`;
+            const label: `id-${number}` = `id-1`;
+            const plain: `literal` = `x`;
+            """);
+
+        var alias1 = Assert.IsType<TypeAliasDeclarationNode>(program.Statements[0]);
+        var template1 = Assert.IsType<TemplateLiteralTypeNode>(alias1.Type);
+        Assert.Equal(["`user:${", "`"], template1.Quasis.ToArray());
+        Assert.Equal("string", Assert.IsType<PrimitiveTypeNode>(Assert.Single(template1.Types)).Name);
+
+        var alias2 = Assert.IsType<TypeAliasDeclarationNode>(program.Statements[1]);
+        var template2 = Assert.IsType<TemplateLiteralTypeNode>(alias2.Type);
+        Assert.Equal(2, template2.Types.Count);
+        Assert.Equal("Prefix", Assert.IsType<TypeReferenceNode>(template2.Types[0]).Name);
+        Assert.Equal(AstKind.LiteralType, template2.Types[1].Kind);
+
+        var annotated = Assert.IsType<VariableDeclarationNode>(program.Statements[2]);
+        var declared = Assert.Single(annotated.Declarations);
+        var template3 = Assert.IsType<TemplateLiteralTypeNode>(declared.Type);
+        Assert.Equal("number", Assert.IsType<PrimitiveTypeNode>(Assert.Single(template3.Types)).Name);
+        Assert.IsType<TemplateLiteralNode>(declared.Initializer);
+
+        var plainDecl = Assert.Single(Assert.IsType<VariableDeclarationNode>(program.Statements[3]).Declarations);
+        var plainTemplate = Assert.IsType<TemplateLiteralTypeNode>(plainDecl.Type);
+        Assert.Empty(plainTemplate.Types);
+        Assert.Equal(["`literal`"], plainTemplate.Quasis.ToArray());
+    }
+
+    [Fact]
+    [SpecificationTest("TR-004-A")]
     public void ImportsExportsSwitchAndTry()
     {
         var program = AstParser.Parse("""
@@ -224,7 +258,7 @@ public class ParserTypeScriptCorpusTests
             export function greet() { return "hi"; }
             export default answer;
             switch (answer) { case 42: throw new Error("x"); default: break; }
-            try { mayThrow(); } catch (e) { handle(e); } finally { done(); }
+            try { mayThrow(); } catch (e: unknown) { handle(e); } finally { done(); }
             """);
 
         Assert.Equal(
@@ -249,7 +283,10 @@ public class ParserTypeScriptCorpusTests
         Assert.Null(switchStmt.Cases[1].Test);
 
         var tryStmt = Assert.IsType<TryStatementNode>(program.Statements[6]);
-        Assert.Equal("e", Assert.IsType<IdentifierNode>(tryStmt.Catch!.Parameter).Name);
+        var catchParameter = tryStmt.Catch!.Parameter;
+        Assert.NotNull(catchParameter);
+        Assert.Equal("e", Assert.IsType<IdentifierNode>(catchParameter.Name).Name);
+        Assert.Equal("unknown", Assert.IsType<PrimitiveTypeNode>(catchParameter.Type).Name);
         Assert.NotNull(tryStmt.FinallyBlock);
     }
 }

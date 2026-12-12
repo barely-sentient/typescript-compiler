@@ -25,7 +25,7 @@ public enum AstKind
     TypeReference, PrimitiveType, LiteralType, UnionType, IntersectionType, ArrayType,
     IndexedAccessType, TupleType, FunctionType, TypeQuery, ConditionalType, OperatorType,
     ObjectType, PropertySignature, MethodSignature, CallSignature, RestType, OptionalType,
-    NonNullType, TypeParameterDeclaration,
+    NonNullType, TypeParameterDeclaration, TemplateLiteralType,
     JsxElement, JsxFragment, JsxAttribute, JsxSpreadAttribute, JsxExpressionContainer, JsxText,
 }
 
@@ -582,11 +582,11 @@ public sealed class SwitchStatementNode(Token token, AstNode discriminant, IRead
     public IReadOnlyList<SwitchCaseNode> Cases { get; } = cases;
 }
 
-public sealed class CatchClauseNode(Token token, AstNode? parameter, BlockNode body)
+public sealed class CatchClauseNode(Token token, ParameterNode? parameter, BlockNode body)
     : AstNode(token, parameter is null ? [body] : [parameter, body])
 {
     public override AstKind Kind => AstKind.CatchClause;
-    public AstNode? Parameter { get; } = parameter;
+    public ParameterNode? Parameter { get; } = parameter;
     public BlockNode Body { get; } = body;
 }
 
@@ -1021,6 +1021,14 @@ public sealed class NonNullTypeNode(Token token, TypeNode type) : TypeNode(token
 {
     public override AstKind Kind => AstKind.NonNullType;
     public TypeNode Type { get; } = type;
+}
+
+public sealed class TemplateLiteralTypeNode(Token token, IReadOnlyList<string> quasis, IReadOnlyList<TypeNode> types)
+    : TypeNode(token, types)
+{
+    public override AstKind Kind => AstKind.TemplateLiteralType;
+    public IReadOnlyList<string> Quasis { get; } = quasis;
+    public IReadOnlyList<TypeNode> Types { get; } = types;
 }
 
 public sealed class JsxTextNode(Token token, string text) : AstNode(token, [])

@@ -544,11 +544,13 @@ public sealed class Parser
         if (Match(TokenKind.KeywordCatch))
         {
             Token catchToken = Previous;
-            AstNode? parameter = null;
+            ParameterNode? parameter = null;
             if (Match(TokenKind.LeftParen))
             {
-                parameter = ParseBindingPattern();
-                if (Match(TokenKind.Colon)) ParseType(); // annotation tolerated, not retained on clause
+                AstNode pattern = ParseBindingPattern();
+                TypeNode? type = null;
+                if (Match(TokenKind.Colon)) type = ParseType();
+                parameter = new ParameterNode(pattern.Token, pattern, type, null, isOptional: false, isRest: false, [], []);
                 Expect(TokenKind.RightParen, "catch parameter");
             }
             catchClause = new CatchClauseNode(catchToken, parameter, ParseBlock());
@@ -1697,6 +1699,34 @@ public sealed class Parser
         return type;
     }
 
+    private TemplateLiteralTypeNode ParseTemplateLiteralType()
+    {
+        Token token = Current;
+        if (Is(TokenKind.TemplateTail))
+        {
+            Advance();
+            return new TemplateLiteralTypeNode(token, [token.Text], []);
+        }
+
+        var quasis = new List<string>();
+        var types = new List<TypeNode>();
+        while (true)
+        {
+            Token segment = Advance(); // TemplateHead / TemplateMiddle
+            quasis.Add(segment.Text);
+            types.Add(ParseType());
+            Expect(TokenKind.RightBrace, "template literal type substitution");
+            if (Is(TokenKind.TemplateTail))
+            {
+                quasis.Add(Advance().Text);
+                break;
+            }
+            if (!Is(TokenKind.TemplateMiddle))
+                throw new ParseDiagnosticException($"expected template continuation but found {Describe(Current)}", Current);
+        }
+        return new TemplateLiteralTypeNode(token, quasis, types);
+    }
+
     private TypeNode ParsePrimaryType()
     {
         Token token = Current;
@@ -1759,6 +1789,8 @@ public sealed class Parser
                 Expect(TokenKind.RightBrace, "object type");
                 return new ObjectTypeNode(token, members);
             }
+            case TokenKind.TemplateHead or TokenKind.TemplateTail:
+                return ParseTemplateLiteralType();
             case TokenKind.KeywordKeyOf or TokenKind.KeywordInfer or TokenKind.KeywordUnique:
             {
                 Advance();
