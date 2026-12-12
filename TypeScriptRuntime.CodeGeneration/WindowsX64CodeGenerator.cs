@@ -194,6 +194,7 @@ public sealed class WindowsX64CodeGenerator
             imports[name] = _binder.GetExternInfo(name);
         }
         bool needsConsoleLog = false;
+        bool needsFs = false;
         foreach (IrFunction function in module.Functions)
         foreach (IrInstruction instruction in function.AllInstructions)
         {
@@ -203,6 +204,7 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target }) continue;
             if (functionsByName.ContainsKey(target)) continue;
             if (target == "$nodeConsoleLog") { needsConsoleLog = true; continue; } // codegen-special-cased (TR-022)
+            if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
             Bind(target);
         }
         if (needsConsoleLog)
@@ -211,6 +213,19 @@ public sealed class WindowsX64CodeGenerator
             Bind("GetStdHandle");
             Bind("WideCharToMultiByte");
             Bind("WriteFile");
+            Bind("VirtualAlloc");
+        }
+        if (needsFs)
+        {
+            // Inline fs sequences call these by name (PE IAT sites, TR-023).
+            Bind("CreateFileW");
+            Bind("ReadFile");
+            Bind("WriteFile");
+            Bind("CloseHandle");
+            Bind("GetFileSizeEx");
+            Bind("MultiByteToWideChar");
+            Bind("WideCharToMultiByte");
+            Bind("GetFileAttributesW");
             Bind("VirtualAlloc");
         }
         return (bindings, imports);
@@ -353,6 +368,14 @@ public sealed class WindowsX64CodeGenerator
         /// <summary>Bind the $this slot to the owning class layout in methods/constructors (TR-018).</summary>
         private void SeedThisLayout()
         {
+            // `string`-annotated parameters carry the runtime string layout (TR-023):
+            // length is only known at runtime, hence the unbounded capacity.
+            foreach (IrParameter parameter in function.Parameters)
+                if (parameter.Type is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.String })
+                    _slotLayouts[parameter.Slot] = new AllocLayout
+                    {
+                        IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                    };
             if (thisLayoutsByFunction.TryGetValue(function.Name, out var ownLayout))
             {
                 _slotLayouts["$this"] = ownLayout;
@@ -391,6 +414,9 @@ public sealed class WindowsX64CodeGenerator
         Add("$concatR");
         Add("$utf8Buf");
         Add("$utf8Len");
+        Add("$fsErr");
+        Add("$fsHandle");
+        Add("$fsSize");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -574,6 +600,12 @@ public sealed class WindowsX64CodeGenerator
                         case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
                             _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
                             break;
+                        case IrOpcode.Unary when instruction.Result is not null && instruction.Name == "await" && instruction.Left is not null:
+                            // await over an already-resolved value is the identity (TR-023-C).
+                            _regTypes[instruction.Result] = OperandType(instruction.Left);
+                            if (OperandLayout(instruction.Left) is { } awaitedLayout)
+                                _regLayouts[instruction.Result] = awaitedLayout;
+                            break;
                         case IrOpcode.Unary when instruction.Result is not null && instruction.Operator is { } unaryOp:
                             _regTypes[instruction.Result] = unaryOp == TokenKind.Not ? NumType.Bool : OperandType(instruction.Left);
                             break;
@@ -586,6 +618,14 @@ public sealed class WindowsX64CodeGenerator
                             if (instruction.IsNew && instruction.Arguments.Count > 0
                                 && OperandLayout(instruction.Arguments[0].Operand) is { } newLayout)
                                 _regLayouts[instruction.Result] = newLayout;
+                            // Ambient fs reads yield runtime strings of unknown length (TR-023).
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeFsReadUtf8" or "$nodeFsReadCb" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                };
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeFsExists" })
+                                _regTypes[instruction.Result] = NumType.Bool;
                             break;
                     }
                 }
@@ -1549,7 +1589,25 @@ public sealed class WindowsX64CodeGenerator
 
         private void EmitUnary(IrInstruction instruction)
         {
-            if (instruction.Result is null || instruction.Left is null || instruction.Operator is null)
+            if (instruction.Result is null || instruction.Left is null)
+                throw Unsupported(instruction);
+            if (instruction.Name == "await" && instruction.Operator is null)
+            {
+                // Await of an already-resolved value (all values here) is identity.
+                int awaitResultOffset = SlotOffset(instruction.Result);
+                if (IsFloatOperand(instruction.Left.Value))
+                {
+                    LoadFloatOperand(instruction.Left.Value, 0, OperationName(instruction));
+                    EmitMovsdMemFromXmm(awaitResultOffset, 0);
+                }
+                else
+                {
+                    LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                    EmitMovMemFromReg(awaitResultOffset, Rax);
+                }
+                return;
+            }
+            if (instruction.Operator is null)
                 throw Unsupported(instruction);
             TokenKind op = instruction.Operator.Value;
             IrOperand operand = instruction.Left.Value;
@@ -1748,11 +1806,264 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        /// <summary>Ambient fs sequences (TR-023): runtime strings are UTF-16LE with a
+        /// 16-byte header, so Win32 wide APIs take path+16 directly. Sync/promises
+        /// failures trap (ud2, the unhandled-throw equivalent); the callback read
+        /// reports failure through the $fsErr slot instead.</summary>
+        private void EmitFsCall(IrInstruction instruction, string target)
+        {
+            switch (target)
+            {
+                case "$nodeFsExists": EmitFsExists(instruction); break;
+                case "$nodeFsWrite": EmitFsWrite(instruction); break;
+                case "$nodeFsReadUtf8": EmitFsReadUtf8(instruction, callbackMode: false); break;
+                case "$nodeFsReadCb": EmitFsReadUtf8(instruction, callbackMode: true); break;
+                default: throw Unsupported(target, instruction);
+            }
+        }
+
+        private IrOperand RequireFsStringOperand(IrInstruction instruction, int argIndex)
+        {
+            IrOperand operand = instruction.Arguments[argIndex].Operand;
+            return IsStringOperand(operand)
+                ? operand
+                : throw Unsupported($"{OperationName(instruction)} argument {argIndex} (string required)", instruction);
+        }
+
+        /// <summary>trap (ud2) when rax == INVALID_HANDLE_VALUE (-1).</summary>
+        private void EmitTrapOnInvalidHandle()
+        {
+            Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+            Emit(0x0F, 0x85);             // jne ok
+            int patchPos = _code.Count;
+            EmitInt32(0);
+            Emit(0x0F, 0x0B);             // ud2
+            int rel = _code.Count - (patchPos + 4);
+            byte[] relBytes = BitConverter.GetBytes(rel);
+            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
+        }
+
+        /// <summary>CreateFileW(path+16, access, share, NULL, disposition, 0x80, NULL); result in rax.</summary>
+        private void EmitCreateFileWCall(IrOperand path, long access, long shareMode, long disposition)
+        {
+            LoadIntOperand(path, Rcx, "$nodeFs");
+            Emit(0x48, 0x83, 0xC1, 0x10); // add rcx, 16 (skip string header)
+            EmitMovRegImm64(Rdx, access);
+            if (shareMode == 0) EmitXor32(R8);
+            else EmitMovRegImm64(R8, shareMode);
+            EmitXor32(R9);
+            EmitMovRegImm64(R10, disposition);
+            EmitSubRsp(64);
+            EmitMovMemFromReg(32, R10);   // dwCreationDisposition
+            EmitMovRegImm64(R10, 0x80);
+            EmitMovMemFromReg(40, R10);   // dwFlagsAndAttributes = FILE_ATTRIBUTE_NORMAL
+            EmitXor32(Rax);
+            EmitMovMemFromReg(48, Rax);   // hTemplateFile = NULL
+            EmitBinderCall("CreateFileW");
+            EmitAddRsp(64);
+        }
+
+        private void EmitCloseFsHandle(int handleSlot)
+        {
+            EmitMovRegFromMem(Rcx, handleSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("CloseHandle");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+        }
+
+        private void EmitFsExists(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            IrOperand path = RequireFsStringOperand(instruction, 0);
+            int resultOffset = SlotOffset(instruction.Result);
+
+            LoadIntOperand(path, Rcx, "$nodeFsExists");
+            Emit(0x48, 0x83, 0xC1, 0x10); // add rcx, 16 (skip string header)
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetFileAttributesW");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitXor32(R10);               // result = 0 (before cmp: xor clobbers flags)
+            Emit(0x83, 0xF8, 0xFF);       // cmp eax, INVALID_FILE_ATTRIBUTES (-1, DWORD)
+            EmitSetcc(0x5, R10);          // setne r10b
+            EmitMovMemFromReg(resultOffset, R10);
+        }
+
+        private void EmitFsWrite(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+            IrOperand path = RequireFsStringOperand(instruction, 0);
+            IrOperand data = RequireFsStringOperand(instruction, 1);
+            int handleSlot = SlotOffset("$fsHandle");
+            int writtenSlot = SlotOffset("$utf8Len");
+
+            // handle = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0x80, NULL)
+            EmitCreateFileWCall(path, 0x40000000, shareMode: 0, disposition: 2);
+            EmitTrapOnInvalidHandle();
+            EmitMovMemFromReg(handleSlot, Rax);
+
+            // Node writes strings as UTF-8: convert WideCharToMultiByte(65001, ...)
+            int bufSlot = SlotOffset("$utf8Buf");
+            LoadIntOperand(data, Rax, "$nodeFsWrite");
+            EmitMovRegFromMemDisp(Rdx, Rax, 0); // rdx = char length
+            EmitRegReg(0x01, Rdx, Rdx);
+            EmitRegReg(0x01, Rdx, Rdx);
+            Emit(0x48, 0x83, 0xC2, 0x04); // add rdx, 4
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(bufSlot, Rax);
+
+            // bytes = WideCharToMultiByte(65001, 0, data+16, chars, buf, chars*4+4, NULL, NULL)
+            EmitMovRegImm64(Rcx, 65001);
+            EmitXor32(Rdx);
+            LoadIntOperand(data, R8, "$nodeFsWrite");
+            EmitMovRegFromMemDisp(R9, R8, 0);
+            Emit(0x49, 0x83, 0xC0, 0x10); // add r8, 16 (data)
+            EmitMovRegFromMem(Rax, bufSlot);
+            EmitRegReg(0x89, R10, R9);    // r10 = chars*4+4 (capacity)
+            EmitRegReg(0x01, R10, R10);
+            EmitRegReg(0x01, R10, R10);
+            Emit(0x49, 0x83, 0xC2, 0x04); // add r10, 4
+            EmitSubRsp(80);
+            EmitMovMemFromReg(32, Rax);
+            EmitMovMemFromReg(40, R10);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(48, Rax);
+            EmitMovMemFromReg(56, Rax);
+            EmitBinderCall("WideCharToMultiByte");
+            EmitAddRsp(80);
+            Emit(0x89, 0xC0);             // mov eax, eax (zero-extend byte count)
+
+            // WriteFile(handle, utf8Buffer, byteCount, &written, NULL)
+            EmitRegReg(0x89, R8, Rax);
+            EmitMovRegFromMem(Rdx, bufSlot);
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitLeaRegRspDisp(R9, writtenSlot);
+            EmitSubRsp(48);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(32, Rax);
+            EmitBinderCall("WriteFile");
+            EmitAddRsp(48);
+
+            EmitCloseFsHandle(handleSlot);
+
+            if (instruction.Result is not null)
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax); // writeFile returns undefined
+            }
+        }
+
+        private void EmitFsReadUtf8(IrInstruction instruction, bool callbackMode)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            IrOperand path = RequireFsStringOperand(instruction, 0);
+            int resultOffset = SlotOffset(instruction.Result);
+            int handleSlot = SlotOffset("$fsHandle");
+            int sizeSlot = SlotOffset("$fsSize");
+            int bufSlot = SlotOffset("$utf8Buf");
+            int writtenSlot = SlotOffset("$utf8Len");
+            string errorLabel = NewLocalLabel("fs-read-error");
+            string endLabel = NewLocalLabel("fs-read-end");
+
+            // handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0x80, NULL)
+            EmitCreateFileWCall(path, unchecked((long)0x80000000), shareMode: 1, disposition: 3);
+            if (callbackMode)
+            {
+                Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+                EmitJccEqualLocal(errorLabel);
+            }
+            else
+            {
+                EmitTrapOnInvalidHandle();
+            }
+            EmitMovMemFromReg(handleSlot, Rax);
+
+            // GetFileSizeEx(handle, &size)
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitLeaRegRspDisp(Rdx, sizeSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetFileSizeEx");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+
+            // utf8Buffer = VirtualAlloc(0, size + 2, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)
+            EmitMovRegFromMem(Rdx, sizeSlot);
+            Emit(0x48, 0x83, 0xC2, 0x02); // add rdx, 2
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(bufSlot, Rax);
+
+            // ReadFile(handle, utf8Buffer, (DWORD)size, &written, NULL)
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitMovRegFromMem(Rdx, bufSlot);
+            EmitMovRegFromMem(R8, sizeSlot);
+            EmitLeaRegRspDisp(R9, writtenSlot);
+            EmitSubRsp(48);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(32, Rax);
+            EmitBinderCall("ReadFile");
+            EmitAddRsp(48);
+
+            EmitCloseFsHandle(handleSlot);
+
+            // wide = VirtualAlloc(0, size*2 + 18, ...) with the runtime string header
+            EmitMovRegFromMem(Rdx, sizeSlot);
+            EmitRegReg(0x01, Rdx, Rdx);
+            Emit(0x48, 0x83, 0xC2, 0x12); // add rdx, 18 (header + null terminator)
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(resultOffset, Rax);
+
+            // chars = MultiByteToWideChar(65001, 0, utf8Buffer, size, wide+16, size)
+            EmitMovRegImm64(Rcx, 65001);
+            EmitXor32(Rdx);
+            EmitMovRegFromMem(R8, bufSlot);
+            EmitMovRegFromMem(R9, sizeSlot);
+            EmitMovRegFromMem(Rax, resultOffset);
+            Emit(0x48, 0x83, 0xC0, 0x10); // add rax, 16 (wide data)
+            EmitMovRegFromMem(R10, sizeSlot);
+            EmitSubRsp(48);
+            EmitMovMemFromReg(32, Rax);
+            EmitMovMemFromReg(40, R10);
+            EmitBinderCall("MultiByteToWideChar");
+            EmitAddRsp(48);
+            Emit(0x89, 0xC0);             // mov eax, eax (zero-extend char count)
+            EmitRegReg(0x89, Rdx, Rax);   // rdx = chars
+            EmitMovRegFromMem(Rax, resultOffset);
+            EmitMovMemDispFromReg(0, Rax, Rdx); // header[0] = char length
+            EmitRegReg(0x01, Rdx, Rdx);
+            EmitMovMemDispFromReg(8, Rax, Rdx); // header[8] = byte length
+
+            if (callbackMode)
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax); // err = null on success
+                EmitJmp(endLabel);
+                MarkLocalLabel(errorLabel);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(resultOffset, Rax);        // data = undefined on failure
+                EmitLeaString(Rax, internStringBlob(""));
+                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax); // err = sentinel error value
+                MarkLocalLabel(endLabel);
+            }
+        }
+
         private void EmitCall(IrInstruction instruction)
         {
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeConsoleLog" })
             {
                 EmitConsoleLog(instruction);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } fsTarget }
+                && fsTarget.StartsWith("$nodeFs", StringComparison.Ordinal))
+            {
+                EmitFsCall(instruction, fsTarget);
                 return;
             }
             if (instruction.MethodName is not null && !instruction.IsNew)

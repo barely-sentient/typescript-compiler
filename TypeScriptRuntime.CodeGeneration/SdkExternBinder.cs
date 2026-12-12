@@ -38,6 +38,12 @@ public sealed class SdkExternBinder
         ["WriteConsoleW"] = ("kernel32.dll", "WriteConsoleW"),
         ["WideCharToMultiByte"] = ("kernel32.dll", "WideCharToMultiByte"),
         ["WriteFile"] = ("kernel32.dll", "WriteFile"),
+        ["CreateFileW"] = ("kernel32.dll", "CreateFileW"),
+        ["ReadFile"] = ("kernel32.dll", "ReadFile"),
+        ["CloseHandle"] = ("kernel32.dll", "CloseHandle"),
+        ["GetFileSizeEx"] = ("kernel32.dll", "GetFileSizeEx"),
+        ["MultiByteToWideChar"] = ("kernel32.dll", "MultiByteToWideChar"),
+        ["GetFileAttributesW"] = ("kernel32.dll", "GetFileAttributesW"),
     };
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;

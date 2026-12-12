@@ -44,6 +44,143 @@ public class NodeApiTests
         Assert.Contains("hello-from-node", stdout);
     }
 
+    private static string TempPath(string label) =>
+        Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+
+    [Fact]
+    [SpecificationTest("TR-023-A")]
+    public void WriteThenReadSyncRoundTrips()
+    {
+        string path = TempPath("sync");
+        try
+        {
+            var image = Compile(
+                "function f() {\n" +
+                $"    fs.writeFileSync(\"{path}\", \"fs-round-trip\");\n" +
+                $"    const data = fs.readFileSync(\"{path}\", \"utf8\");\n" +
+                "    return data === \"fs-round-trip\" ? 1 : 0;\n" +
+                "}\n");
+
+            long equal = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(1, equal);
+            Assert.Equal("fs-round-trip", File.ReadAllText(path));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-023-A")]
+    public void WriteSyncInExecutableCreatesFile()
+    {
+        string path = TempPath("pe");
+        try
+        {
+            byte[] pe = new CompilerDriver().EmitExecutable(
+                new IrLoweringPipeline().Lower(AstParser.Parse($"fs.writeFileSync(\"{path}\", \"from-exe\");")),
+                "windows");
+
+            RunExecutable(pe);
+            Assert.Equal("from-exe", File.ReadAllText(path));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-023-B")]
+    public void ExistsSyncReportsBothWays()
+    {
+        string existing = TempPath("exists");
+        string missing = TempPath("missing");
+        try
+        {
+            File.WriteAllText(existing, "present");
+            var image = Compile(
+                "function f() {\n" +
+                $"    return (fs.existsSync(\"{existing}\") ? 1 : 0) * 10 + (fs.existsSync(\"{missing}\") ? 1 : 0);\n" +
+                "}\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(10, result);
+        }
+        finally { TryDelete(existing); TryDelete(missing); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-023-C")]
+    public void PromisesAwaitedRoundTrip()
+    {
+        string path = TempPath("promises");
+        try
+        {
+            var image = Compile(
+                "async function f() {\n" +
+                $"    await fs.promises.writeFile(\"{path}\", \"async-data\");\n" +
+                $"    const data = await fs.promises.readFile(\"{path}\", \"utf8\");\n" +
+                "    return data.length;\n" +
+                "}\n");
+
+            long length = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(10, length); // "async-data"
+            Assert.Equal("async-data", File.ReadAllText(path));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-023-D")]
+    public void CallbackReadFileDeliversContents()
+    {
+        string input = TempPath("callback-in");
+        string output = TempPath("callback-out");
+        try
+        {
+            File.WriteAllText(input, "callback-data");
+            var image = Compile(
+                "function cb(err, data: string) {\n" +
+                $"    if (err) {{ fs.writeFileSync(\"{output}\", \"ERROR\"); }}\n" +
+                $"    else {{ fs.writeFileSync(\"{output}\", data); }}\n" +
+                "}\n" +
+                "function f() {\n" +
+                $"    fs.readFile(\"{input}\", \"utf8\", cb);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("callback-data", File.ReadAllText(output));
+        }
+        finally { TryDelete(input); TryDelete(output); }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+    }
+
+    private static void RunExecutable(byte[] bytes)
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        string path = Path.Combine(Path.GetTempPath(), $"tsrt-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(process);
+            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            Assert.Equal(0, process.ExitCode);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
     private static string RunExecutableCapturingStdout(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());

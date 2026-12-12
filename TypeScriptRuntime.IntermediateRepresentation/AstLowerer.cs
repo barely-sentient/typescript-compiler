@@ -1623,6 +1623,16 @@ internal sealed class AstLowerer
             }
         }
 
+        // Ambient fs surface (TR-023): sync forms, fs.promises forms, callback readFile.
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } fsCallee && fsCallee.PropertyName is { } fsProp)
+        {
+            if (fsCallee.Object is MemberExpressionNode { IsComputed: false, PropertyName: "promises", Object: IdentifierNode promisesFs } promisesMember
+                && IsAmbient(promisesFs, "fs"))
+                return LowerFsPromisesCall(call, fsProp);
+            if (fsCallee.Object is IdentifierNode fsId && IsAmbient(fsId, "fs"))
+                return LowerFsCall(call, fsProp);
+        }
+
         var arguments = new List<IrArgument>();
         foreach (AstNode argument in call.Arguments)
         {
@@ -1652,6 +1662,116 @@ internal sealed class AstLowerer
         }
         _builder.Emit(instruction);
         return IrOperand.Register(instruction.Result!);
+    }
+
+    // ---------- ambient fs surface (TR-023) ----------
+
+    private IrOperand EmitFsSpecialCall(string target, params IrOperand[] arguments)
+    {
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function(target),
+            Arguments = arguments.Select(a => new IrArgument(a)).ToList(),
+        });
+        return IrOperand.Register(result);
+    }
+
+    private static void RequireArgumentCount(CallExpressionNode call, int min, int max, string api)
+    {
+        if (call.Arguments.Count < min || call.Arguments.Count > max)
+            throw new IrLoweringException(call,
+                $"{api} expects {(min == max ? min.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{min}..{max}")} argument(s) but got {call.Arguments.Count} (TR-023).");
+    }
+
+    private static void RequireUtf8Encoding(AstNode node, CallExpressionNode call, string api)
+    {
+        string? inner = node is LiteralNode { LiteralKind: LiteralKind.String } literal
+            ? (literal.Text.Length >= 2 && (literal.Text[0] is '"' or '\'') && literal.Text[^1] == literal.Text[0]
+                ? literal.Text[1..^1]
+                : literal.Text)
+            : null;
+        if (inner is null || !(string.Equals(inner, "utf8", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(inner, "utf-8", StringComparison.OrdinalIgnoreCase)))
+            throw new IrLoweringException(call,
+                $"{api} requires a string literal 'utf8' encoding argument in this runtime slice (TR-023); other encodings and Buffer results are not supported yet.");
+    }
+
+    private IrOperand LowerFsCall(CallExpressionNode call, string prop) => prop switch
+    {
+        "existsSync" => LowerFsExists(call),
+        "writeFileSync" => LowerFsWrite(call, argumentOffset: 0, "fs.writeFileSync"),
+        "readFileSync" => LowerFsReadSync(call),
+        "readFile" => LowerFsReadCallback(call),
+        _ => throw new IrLoweringException(call,
+            $"fs.{prop} is not supported in this runtime slice (TR-023 supports existsSync, writeFileSync, readFileSync and callback readFile)."),
+    };
+
+    private IrOperand LowerFsPromisesCall(CallExpressionNode call, string prop) => prop switch
+    {
+        // fs.promises operations complete synchronously here and return the
+        // already-resolved value; `await` over it is the identity (TR-023-C).
+        "writeFile" => LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile"),
+        "readFile" => LowerFsReadSync(call, "fs.promises.readFile"),
+        _ => throw new IrLoweringException(call,
+            $"fs.promises.{prop} is not supported in this runtime slice (TR-023 supports fs.promises.readFile/writeFile)."),
+    };
+
+    private IrOperand LowerFsExists(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 1, "fs.existsSync");
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        return EmitFsSpecialCall("$nodeFsExists", path);
+    }
+
+    private IrOperand LowerFsWrite(CallExpressionNode call, int argumentOffset, string api)
+    {
+        RequireArgumentCount(call, argumentOffset + 2, argumentOffset + 3, api);
+        if (call.Arguments.Count == argumentOffset + 3)
+            RequireUtf8Encoding(call.Arguments[argumentOffset + 2], call, api);
+        IrOperand path = LowerExpression(call.Arguments[argumentOffset]);
+        IrOperand data = LowerExpression(call.Arguments[argumentOffset + 1]);
+        return EmitFsSpecialCall("$nodeFsWrite", path, data);
+    }
+
+    private IrOperand LowerFsReadSync(CallExpressionNode call, string api = "fs.readFileSync")
+    {
+        RequireArgumentCount(call, 2, 2, api);
+        RequireUtf8Encoding(call.Arguments[1], call, api);
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        return EmitFsSpecialCall("$nodeFsReadUtf8", path);
+    }
+
+    private IrOperand LowerFsReadCallback(CallExpressionNode call)
+    {
+        AstNode callbackNode;
+        if (call.Arguments.Count == 2)
+        {
+            callbackNode = call.Arguments[1];
+        }
+        else if (call.Arguments.Count == 3)
+        {
+            RequireUtf8Encoding(call.Arguments[1], call, "fs.readFile");
+            callbackNode = call.Arguments[2];
+        }
+        else
+        {
+            throw new IrLoweringException(call,
+                $"fs.readFile expects (path, callback) or (path, 'utf8', callback) but got {call.Arguments.Count} argument(s) (TR-023).");
+        }
+        if (callbackNode is SpreadElementNode)
+            throw new IrLoweringException(call, "fs.readFile callback may not be a spread element (TR-023).");
+
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        IrOperand callback = LowerExpression(callbackNode);
+        IrOperand data = EmitFsSpecialCall("$nodeFsReadCb", path);
+        string callbackResult = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = callbackResult, Left = callback,
+            Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
+        });
+        return UndefinedOperand(); // fs.readFile itself returns undefined in Node
     }
 
     private IrOperand LowerCall(NewExpressionNode creation, bool isNew)
