@@ -106,12 +106,29 @@ internal sealed class AstLowerer
     private FunctionBuilder _builder = null!;
     private int _syntheticSlotCounter;
 
+    // Node builtin import bindings by local name (TR-025): (module, imported name or null for namespace/default).
+    private readonly Dictionary<string, (string Module, string? ImportedName)> _builtinImports = new(StringComparer.Ordinal);
+
     public AstLowerer(IrLoweringContext context)
     {
         _context = context;
         _scopes = context.Scopes ?? throw new InvalidOperationException("Scope resolution pass must run before AST-to-IR lowering.");
         CollectDeclarations(_scopes.GlobalScope);
+        foreach (AstNode statement in context.Program.Statements)
+        {
+            if (statement is not ImportDeclarationNode import || import.IsTypeOnly) continue;
+            string module = UnquoteModuleSpecifier(import.ModuleSpecifier.Text);
+            if (module.StartsWith("node:", StringComparison.Ordinal)) module = module[5..];
+            if (module is not ("fs" or "os" or "path" or "process" or "console")) continue;
+            if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
+            if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
+            foreach (ImportSpecifierNode specifier in import.Specifiers)
+                _builtinImports[specifier.LocalName] = (module, specifier.ImportedName);
+        }
     }
+
+    private static string UnquoteModuleSpecifier(string text) =>
+        text.Length >= 2 && (text[0] is '"' or '\'') && text[^1] == text[0] ? text[1..^1] : text;
 
     private void CollectDeclarations(LexicalScope scope)
     {
@@ -1010,7 +1027,7 @@ internal sealed class AstLowerer
 
         // Ambient process surface (TR-022): process.pid / process.platform.
         if (node is MemberExpressionNode { IsComputed: false, Object: IdentifierNode pidObject } pidMember
-            && pidMember.PropertyName is { } pidProp && IsAmbient(pidObject, "process"))
+            && pidMember.PropertyName is { } pidProp && BuiltinModuleOf(pidObject) == "process")
         {
             if (pidProp == "pid")
             {
@@ -1290,6 +1307,9 @@ internal sealed class AstLowerer
             return IrOperand.Function(ctorName);
         if (_context.FunctionNames.TryGetValue(declaration.Node, out string? variableFunction))
             return IrOperand.Function(variableFunction);
+        if (declaration.Kind == DeclarationKind.ImportBinding && _builtinImports.ContainsKey(declaration.Name))
+            throw new IrLoweringException(declaration.Node,
+                $"Builtin import binding '{declaration.Name}' has no standalone runtime value in this slice; call it directly (member or named form) (TR-025).");
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
@@ -1596,75 +1616,72 @@ internal sealed class AstLowerer
         _scopes.TryResolve(id, out var declaration) && declaration is not null
         && declaration.Node is ProgramNode && declaration.Name == name;
 
+    /// <summary>Canonical builtin module for an identifier: the ambient global name, or the
+    /// module of an import binding (namespace/default/named) (TR-025).</summary>
+    private string? BuiltinModuleOf(IdentifierNode id)
+    {
+        if (!_scopes.TryResolve(id, out var declaration) || declaration is null) return null;
+        if (declaration.Node is ProgramNode) return declaration.Name;
+        if (declaration.Node is ImportDeclarationNode or ImportSpecifierNode
+            && _builtinImports.TryGetValue(declaration.Name, out var info))
+            return info.Module;
+        return null;
+    }
+
+    private bool TryNamedBuiltinImport(IdentifierNode id, out string module, out string importedName)
+    {
+        module = "";
+        importedName = "";
+        if (!_scopes.TryResolve(id, out var declaration) || declaration is null) return false;
+        if (declaration.Node is not ImportSpecifierNode) return false;
+        if (!_builtinImports.TryGetValue(declaration.Name, out var info) || info.ImportedName is null) return false;
+        module = info.Module;
+        importedName = info.ImportedName;
+        return true;
+    }
+
     private IrOperand LowerCall(CallExpressionNode call, bool isNew)
     {
         // Ambient Node surface handled at lowering (TR-022).
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode oid } memberNode
             && memberNode.PropertyName is { } prop)
         {
-            if (IsAmbient(oid, "os") && prop == "platform")
+            if (BuiltinModuleOf(oid) == "os" && prop == "platform")
                 return EmitConstantOperand(IrConstant.String("\"win32\""));
-            if (IsAmbient(oid, "os") && prop == "arch")
+            if (BuiltinModuleOf(oid) == "os" && prop == "arch")
                 return EmitConstantOperand(IrConstant.String("\"x64\""));
-            if (IsAmbient(oid, "console") && prop == "log")
-            {
-                if (call.Arguments.Count != 1 || call.Arguments[0] is SpreadElementNode)
-                    throw new IrLoweringException(call,
-                        "console.log with a single non-spread argument is supported in this slice (TR-022)");
-                IrOperand arg = LowerExpression(call.Arguments[0]);
-                string result = _builder.NewRegister();
-                _builder.Emit(new IrInstruction
-                {
-                    Opcode = IrOpcode.Call, Result = result,
-                    Left = IrOperand.Function("$nodeConsoleLog"),
-                    Arguments = [new IrArgument(arg)],
-                });
-                return IrOperand.Register(result);
-            }
+            if (BuiltinModuleOf(oid) == "console" && prop == "log")
+                return LowerConsoleLogCall(call);
         }
 
         // Ambient fs surface (TR-023): sync forms, fs.promises forms, callback readFile.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } fsCallee && fsCallee.PropertyName is { } fsProp)
         {
             if (fsCallee.Object is MemberExpressionNode { IsComputed: false, PropertyName: "promises", Object: IdentifierNode promisesFs } promisesMember
-                && IsAmbient(promisesFs, "fs"))
+                && BuiltinModuleOf(promisesFs) == "fs")
                 return LowerFsPromisesCall(call, fsProp);
-            if (fsCallee.Object is IdentifierNode fsId && IsAmbient(fsId, "fs"))
+            if (fsCallee.Object is IdentifierNode namedPromises
+                && TryNamedBuiltinImport(namedPromises, out string promisesModule, out string promisesImported)
+                && promisesModule == "fs" && promisesImported == "promises")
+                return LowerFsPromisesCall(call, fsProp);
+            if (fsCallee.Object is IdentifierNode fsId && BuiltinModuleOf(fsId) == "fs")
                 return LowerFsCall(call, fsProp);
         }
 
         // Ambient path surface (TR-024): win32 join/dirname/basename over runtime strings.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode pathId } pathCallee
-            && pathCallee.PropertyName is { } pathProp && IsAmbient(pathId, "path"))
-        {
-            switch (pathProp)
-            {
-                case "join":
-                {
-                    var segments = new List<IrOperand>();
-                    foreach (AstNode argument in call.Arguments)
-                    {
-                        if (argument is SpreadElementNode)
-                            throw new IrLoweringException(call, "path.join spread arguments are not supported (TR-024).");
-                        segments.Add(LowerExpression(argument));
-                    }
-                    return EmitFsSpecialCall("$nodePathJoin", segments.ToArray());
-                }
-                case "dirname":
-                case "basename":
-                    RequireArgumentCount(call, 1, 1, $"path.{pathProp}");
-                    return EmitFsSpecialCall(pathProp == "dirname" ? "$nodePathDirname" : "$nodePathBasename",
-                        LowerExpression(call.Arguments[0]));
-                default:
-                    throw new IrLoweringException(call,
-                        $"path.{pathProp} is not supported in this runtime slice (TR-024 supports join, dirname and basename).");
-            }
-        }
+            && pathCallee.PropertyName is { } pathProp && BuiltinModuleOf(pathId) == "path")
+            return LowerPathCall(call, pathProp);
+
+        // Named builtin imports called directly (TR-025).
+        if (!isNew && call.Callee is IdentifierNode namedId
+            && TryNamedBuiltinImport(namedId, out string namedModule, out string namedImported))
+            return LowerNamedBuiltinCall(call, namedModule, namedImported);
 
         // Promise surface (TR-033): Promise.resolve/reject statics and then/catch/finally.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } promiseCallee && promiseCallee.PropertyName is { } promiseProp)
         {
-            if (promiseCallee.Object is IdentifierNode promiseId && IsAmbient(promiseId, "Promise"))
+            if (promiseCallee.Object is IdentifierNode promiseId && BuiltinModuleOf(promiseId) == "Promise")
             {
                 if (promiseProp is "resolve" or "reject")
                 {
@@ -1709,6 +1726,66 @@ internal sealed class AstLowerer
         _builder.Emit(instruction);
         return IrOperand.Register(instruction.Result!);
     }
+
+    // ---------- shared builtin-call helpers (TR-022..025) ----------
+
+    private IrOperand LowerConsoleLogCall(CallExpressionNode call)
+    {
+        if (call.Arguments.Count != 1 || call.Arguments[0] is SpreadElementNode)
+            throw new IrLoweringException(call,
+                "console.log with a single non-spread argument is supported in this slice (TR-022)");
+        IrOperand arg = LowerExpression(call.Arguments[0]);
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result,
+            Left = IrOperand.Function("$nodeConsoleLog"),
+            Arguments = [new IrArgument(arg)],
+        });
+        return IrOperand.Register(result);
+    }
+
+    private IrOperand LowerPathCall(CallExpressionNode call, string prop) => prop switch
+    {
+        "join" => LowerPathJoin(call),
+        "dirname" or "basename" => LowerPathUnary(call, prop),
+        _ => throw new IrLoweringException(call,
+            $"path.{prop} is not supported in this runtime slice (TR-024 supports join, dirname and basename)."),
+    };
+
+    private IrOperand LowerPathJoin(CallExpressionNode call)
+    {
+        var segments = new List<IrOperand>();
+        foreach (AstNode argument in call.Arguments)
+        {
+            if (argument is SpreadElementNode)
+                throw new IrLoweringException(call, "path.join spread arguments are not supported (TR-024).");
+            segments.Add(LowerExpression(argument));
+        }
+        return EmitFsSpecialCall("$nodePathJoin", segments.ToArray());
+    }
+
+    private IrOperand LowerPathUnary(CallExpressionNode call, string prop)
+    {
+        RequireArgumentCount(call, 1, 1, $"path.{prop}");
+        return EmitFsSpecialCall(prop == "dirname" ? "$nodePathDirname" : "$nodePathBasename",
+            LowerExpression(call.Arguments[0]));
+    }
+
+    private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported) => (module, imported) switch
+    {
+        ("fs", _) => LowerFsCall(call, imported),
+        ("os", "platform") => EmitConstantOperand(IrConstant.String("\"win32\"")),
+        ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),
+        ("os", _) => throw new IrLoweringException(call,
+            $"os.{imported} is not supported in this runtime slice (TR-022 supports platform/arch)."),
+        ("path", _) => LowerPathCall(call, imported),
+        ("console", "log") => LowerConsoleLogCall(call),
+        ("console", _) => throw new IrLoweringException(call,
+            $"console.{imported} is not supported in this runtime slice (TR-022 supports log)."),
+        _ => throw new IrLoweringException(call,
+            $"Named import '{imported}' from '{module}' is not supported in this runtime slice (TR-025)."),
+    };
 
     // ---------- ambient fs surface (TR-023) ----------
 

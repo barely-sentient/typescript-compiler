@@ -189,6 +189,67 @@ public class NodeApiTests
         Assert.Equal(11111, result);
     }
 
+    [Fact]
+    [SpecificationTest("TR-025-A")]
+    public void NamedImportsExecuteBuiltinOperations()
+    {
+        string path = TempPath("named-import");
+        try
+        {
+            var image = Compile(
+                "import { readFileSync, writeFileSync } from \"fs\";\n" +
+                "import { platform, arch } from \"os\";\n" +
+                "function f() {\n" +
+                "    writeFileSync(\"" + path + "\", \"named-data\");\n" +
+                "    return readFileSync(\"" + path + "\", \"utf8\").length + platform().length + arch().length;\n" +
+                "}\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(18, result); // "named-data"(10) + "win32"(5) + "x64"(3)
+            Assert.Equal("named-data", File.ReadAllText(path));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-025-A")]
+    public void DefaultImportExecutesBuiltinOperations()
+    {
+        string path = TempPath("default-import");
+        try
+        {
+            var image = Compile(
+                "import fs from \"fs\";\n" +
+                "function f() { fs.writeFileSync(\"" + path + "\", \"dflt\"); return fs.readFileSync(\"" + path + "\", \"utf8\").length; }\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(4, result);
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-025-B")]
+    public void NamespaceImportsExecuteBuiltinOperations()
+    {
+        string path = TempPath("namespace-import");
+        try
+        {
+            var image = Compile(
+                "import * as fsys from \"fs\";\n" +
+                "import * as p from \"node:path\";\n" +
+                "function f() {\n" +
+                "    fsys.writeFileSync(\"" + path + "\", \"ns-data\");\n" +
+                "    return fsys.readFileSync(\"" + path + "\", \"utf8\").length + p.join(\"a\", \"b\").length;\n" +
+                "}\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(10, result); // "ns-data"(7) + "a\\b"(3)
+            Assert.Equal("ns-data", File.ReadAllText(path));
+        }
+        finally { TryDelete(path); }
+    }
+
     private static void TryDelete(string path)
     {
         try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
