@@ -187,14 +187,31 @@ public sealed class WindowsX64CodeGenerator
     {
         var bindings = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
         var imports = new Dictionary<string, SdkExternInfo>(StringComparer.Ordinal);
+        void Bind(string name)
+        {
+            if (bindings.ContainsKey(name)) return;
+            bindings[name] = _binder.Resolve(name);
+            imports[name] = _binder.GetExternInfo(name);
+        }
+        bool needsConsoleLog = false;
         foreach (IrFunction function in module.Functions)
         foreach (IrInstruction instruction in function.AllInstructions)
         {
+            if (instruction.Opcode is IrOpcode.AllocateObject or IrOpcode.AllocateArray)
+                Bind("VirtualAlloc"); // EmitAllocate calls it inline (PE import sites, TR-021)
             if (instruction.Opcode != IrOpcode.Call || instruction.MethodName is not null || instruction.IsNew) continue;
             if (instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target }) continue;
-            if (functionsByName.ContainsKey(target) || bindings.ContainsKey(target)) continue;
-            bindings[target] = _binder.Resolve(target);
-            imports[target] = _binder.GetExternInfo(target);
+            if (functionsByName.ContainsKey(target)) continue;
+            if (target == "$nodeConsoleLog") { needsConsoleLog = true; continue; } // codegen-special-cased (TR-022)
+            Bind(target);
+        }
+        if (needsConsoleLog)
+        {
+            // Inline console sequence calls these by name (PE IAT sites).
+            Bind("GetStdHandle");
+            Bind("WideCharToMultiByte");
+            Bind("WriteFile");
+            Bind("VirtualAlloc");
         }
         return (bindings, imports);
     }
@@ -302,7 +319,6 @@ public sealed class WindowsX64CodeGenerator
 
         private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
-        private IntPtr? _virtualAllocAddress;
         private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, Rbp = 5, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
 
         private readonly List<byte> _code = [];
@@ -373,6 +389,8 @@ public sealed class WindowsX64CodeGenerator
             foreach (IrParameter parameter in function.Parameters) Add(parameter.Slot);
         Add("$concatL");
         Add("$concatR");
+        Add("$utf8Buf");
+        Add("$utf8Len");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -1076,13 +1094,28 @@ public sealed class WindowsX64CodeGenerator
             return layout;
         }
 
+        /// <summary>Call a bound extern by name: absolute pointer (in-process) or IAT slot (PE import mode).
+        /// Caller owns shadow-space sub/add around this helper.</summary>
+        private void EmitBinderCall(string externName)
+        {
+            if (importExternCalls)
+            {
+                Emit(0xFF, 0x15); // call qword ptr [rip + disp32]
+                ExternCallSites.Add(new ExternCallSite(externName, _code.Count));
+                EmitInt32(0);
+            }
+            else
+            {
+                EmitMovRegImm64(Rax, (long)binder.Resolve(externName));
+                Emit(0xFF, 0xD0); // call rax
+            }
+        }
+
         /// <summary>Call VirtualAlloc with rcx/rdx/r8/r9 preset; traps (ud2) on failure. Result in rax.</summary>
         private void EmitCallVirtualAllocRaw()
         {
-            _virtualAllocAddress ??= binder.Resolve("VirtualAlloc");
             Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow)
-            EmitMovRegImm64(Rax, (long)_virtualAllocAddress.Value);
-            Emit(0xFF, 0xD0);             // call rax
+            EmitBinderCall("VirtualAlloc");
             Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
             EmitRegReg(0x85, Rax, Rax);   // test rax, rax
             Emit(0x0F, 0x85);             // jne ok
@@ -1629,8 +1662,99 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        /// <summary>
+        /// console.log(string) via GetStdHandle + WideCharToMultiByte (UTF-8) +
+        /// WriteFile, then a newline — the path that works for real consoles
+        /// and redirected pipes alike (TR-022).
+        /// </summary>
+        private void EmitConsoleLog(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count != 1 || !IsStringOperand(instruction.Arguments[0].Operand))
+                throw Unsupported("$nodeConsoleLog (single string argument)", instruction);
+            IrOperand arg = instruction.Arguments[0].Operand;
+            int handleSlot = SlotOffset("$concatL");
+            int bufSlot = SlotOffset("$utf8Buf");
+            int writtenSlot = SlotOffset("$utf8Len");
+
+            // handle = GetStdHandle(STD_OUTPUT_HANDLE = -11)
+            EmitMovRegImm64(Rcx, -11);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetStdHandle");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovMemFromReg(handleSlot, Rax);
+
+            // capacity = len*4 + 4 in rdx; buffer = VirtualAlloc(0, capacity, ...)
+            LoadIntOperand(arg, Rax, "$nodeConsoleLog");
+            EmitMovRegFromMemDisp(Rdx, Rax, 0); // rdx = char length
+            EmitRegReg(0x01, Rdx, Rdx);         // rdx *= 2
+            EmitRegReg(0x01, Rdx, Rdx);         // rdx *= 4
+            Emit(0x48, 0x83, 0xC2, 0x04);       // add rdx, 4
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();          // rax = buffer
+            EmitMovMemFromReg(bufSlot, Rax);
+
+            // bytesWritten = WideCharToMultiByte(65001, 0, str+16, len, buf, capacity, NULL, NULL)
+            EmitMovRegImm64(Rcx, 65001);
+            EmitXor32(Rdx);
+            LoadIntOperand(arg, R8, "$nodeConsoleLog");
+            EmitMovRegFromMemDisp(R9, R8, 0);   // r9 = char length
+            Emit(0x49, 0x83, 0xC0, 0x10);       // add r8, 16 (data offset; REX.W+B)
+            EmitMovRegFromMem(Rax, bufSlot);    // rax = dst buffer (stack arg 5)
+            // capacity = len*4+4 recomputed into r10 from r9 before the call:
+            EmitRegReg(0x89, R10, R9);          // mov r10, r9
+            EmitRegReg(0x01, R10, R10);
+            EmitRegReg(0x01, R10, R10);
+            Emit(0x49, 0x83, 0xC2, 0x04);       // add r10, 4
+            EmitSubRsp(80);
+            EmitMovMemFromReg(32, Rax);         // stack arg5 = dst buffer
+            EmitMovMemFromReg(40, R10);         // stack arg6 = capacity
+            EmitXor32(Rax);
+            EmitMovMemFromReg(48, Rax);         // stack arg7 = NULL
+            EmitMovMemFromReg(56, Rax);         // stack arg8 = NULL
+            EmitBinderCall("WideCharToMultiByte");
+            EmitAddRsp(80);
+            // rax = byte count written (DWORD zero-extended by the callee)
+
+            // WriteFile(handle, buf, byteCount, &written, NULL)
+            EmitRegReg(0x89, R8, Rax);          // mov r8, rax (bytes to write)
+            EmitMovRegFromMem(Rdx, bufSlot);
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitLeaRegRspDisp(R9, writtenSlot);
+            EmitSubRsp(48);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(32, Rax);         // stack arg5 = overlapped NULL
+            EmitBinderCall("WriteFile");
+            EmitAddRsp(48);
+
+            // Newline: WriteFile(handle, "\n"+16, 1, &written, NULL)
+            EmitLeaString(Rax, internStringBlob(DecodeJsString("\\n")));
+            EmitRegReg(0x89, Rdx, Rax);
+            Emit(0x48, 0x83, 0xC2, 0x10);       // add rdx, 16
+            EmitMovRegImm64(R8, 1);
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitLeaRegRspDisp(R9, writtenSlot);
+            EmitSubRsp(48);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(32, Rax);
+            EmitBinderCall("WriteFile");
+            EmitAddRsp(48);
+
+            if (instruction.Result is not null)
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax); // console.log returns undefined
+            }
+        }
+
         private void EmitCall(IrInstruction instruction)
         {
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeConsoleLog" })
+            {
+                EmitConsoleLog(instruction);
+                return;
+            }
             if (instruction.MethodName is not null && !instruction.IsNew)
             {
                 EmitMethodCall(instruction);

@@ -180,4 +180,38 @@ public class ScopeResolverTests
         Assert.Equal(ScopeKind.Function, paramRef.Declaration.Scope.Kind);
         Assert.Equal(["use"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
     }
+
+    [Fact]
+    [SpecificationTest("TR-022-A")]
+    public void AmbientNodeGlobalsResolveWithoutImports()
+    {
+        var resolution = Resolve("""
+            function f() { return console.log(process.pid) + os.platform().length + missing; }
+            """);
+
+        // console/process/os resolve ambiently; only the truly unknown name diagnoses.
+        Assert.Equal(["missing"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+        Assert.All(ReferencesNamed(resolution, "console"),
+            r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
+        Assert.All(ReferencesNamed(resolution, "process"),
+            r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
+        Assert.All(ReferencesNamed(resolution, "os"),
+            r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-022-A")]
+    public void UserDeclarationShadowsAmbientNodeGlobal()
+    {
+        var resolution = Resolve("""
+            const process = { pid: 1 };
+            function f() { return process.pid; }
+            """);
+
+        var refs = ReferencesNamed(resolution, "process");
+        Assert.Single(refs);
+        Assert.Same(resolution.GlobalScope.Declarations["process"], refs[0].Declaration);
+        Assert.NotEqual(0, refs[0].Declaration.Node.Token.Start); // user declaration, not the ambient program node
+        Assert.Empty(resolution.Diagnostics);
+    }
 }

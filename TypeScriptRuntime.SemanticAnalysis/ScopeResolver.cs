@@ -30,9 +30,23 @@ public static class ScopeResolver
         private readonly List<ScopeDiagnostic> _diagnostics = [];
         private readonly Dictionary<AstNode, SymbolDeclaration> _byNode = new(ReferenceEqualityComparer.Instance);
 
+        // Ambient Node.js globals (TR-022): declared in the global scope when the
+        // program does not declare them itself (user declarations shadow them).
+        private static readonly string[] AmbientGlobals =
+        [
+            "console", "process", "os", "fs", "path", "Buffer",
+            "setTimeout", "clearTimeout", "setInterval", "clearInterval",
+            "require", "__dirname", "__filename",
+        ];
+
         public ScopeResolution Run(ProgramNode program)
         {
             Visit(program, _global);
+            foreach (string name in AmbientGlobals)
+            {
+                if (!_global.Declarations.ContainsKey(name))
+                    _global.Declare(new SymbolDeclaration(name, DeclarationKind.Variable, program, _global));
+            }
             foreach (var (node, scope) in _pending)
             {
                 SymbolDeclaration? declaration = scope.Resolve(node.Name);

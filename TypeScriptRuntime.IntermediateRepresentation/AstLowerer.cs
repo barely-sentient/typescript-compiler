@@ -1008,6 +1008,23 @@ internal sealed class AstLowerer
             if (links.Any(l => l.IsOptional)) return LowerOptionalChain(links, baseNode);
         }
 
+        // Ambient process surface (TR-022): process.pid / process.platform.
+        if (node is MemberExpressionNode { IsComputed: false, Object: IdentifierNode pidObject } pidMember
+            && pidMember.PropertyName is { } pidProp && IsAmbient(pidObject, "process"))
+        {
+            if (pidProp == "pid")
+            {
+                string result = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function("GetCurrentProcessId"),
+                });
+                return IrOperand.Register(result);
+            }
+            if (pidProp == "platform")
+                return EmitConstantOperand(IrConstant.String("\"win32\""));
+        }
+
         switch (node)
         {
             case LiteralNode literal:
@@ -1575,8 +1592,37 @@ internal sealed class AstLowerer
         return update.IsPrefix ? operand : current;
     }
 
+    private bool IsAmbient(IdentifierNode id, string name) =>
+        _scopes.TryResolve(id, out var declaration) && declaration is not null
+        && declaration.Node is ProgramNode && declaration.Name == name;
+
     private IrOperand LowerCall(CallExpressionNode call, bool isNew)
     {
+        // Ambient Node surface handled at lowering (TR-022).
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode oid } memberNode
+            && memberNode.PropertyName is { } prop)
+        {
+            if (IsAmbient(oid, "os") && prop == "platform")
+                return EmitConstantOperand(IrConstant.String("\"win32\""));
+            if (IsAmbient(oid, "os") && prop == "arch")
+                return EmitConstantOperand(IrConstant.String("\"x64\""));
+            if (IsAmbient(oid, "console") && prop == "log")
+            {
+                if (call.Arguments.Count != 1 || call.Arguments[0] is SpreadElementNode)
+                    throw new IrLoweringException(call,
+                        "console.log with a single non-spread argument is supported in this slice (TR-022)");
+                IrOperand arg = LowerExpression(call.Arguments[0]);
+                string result = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.Call, Result = result,
+                    Left = IrOperand.Function("$nodeConsoleLog"),
+                    Arguments = [new IrArgument(arg)],
+                });
+                return IrOperand.Register(result);
+            }
+        }
+
         var arguments = new List<IrArgument>();
         foreach (AstNode argument in call.Arguments)
         {
