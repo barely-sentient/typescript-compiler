@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 51,
-  "updatedAt": "2026-12-12T22:32:13.9806908+00:00",
+  "revision": 52,
+  "updatedAt": "2026-12-12T23:48:28.1625136+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -952,6 +952,10 @@
             {
               "id": "TR-039-C",
               "description": "for-of iterates array elements and string characters in order when executed"
+            },
+            {
+              "id": "TR-039-D",
+              "description": "shift/unshift, forEach/find/some/every, includes/indexOf and array spread behave as in Node when executed"
             }
           ],
           "verificationMode": "automated",

@@ -1259,10 +1259,13 @@ internal sealed class AstLowerer
         _builder.Start(bodyBlock);
         _loops.Add(new LoopContext(label, endBlock.Label, incrBlock.Label));
         string elementRegister = _builder.NewRegister();
+        // For-of elements (TR-039): strings yield 1-char strings, arrays their
+        // element; the index travels as the sole argument.
         _builder.Emit(new IrInstruction
         {
-            Opcode = IrOpcode.LoadIndex, Result = elementRegister,
-            Left = iterable, Right = IrOperand.Register(indexRegister),
+            Opcode = IrOpcode.Unary, Result = elementRegister,
+            Left = iterable, Name = "element",
+            Arguments = [new IrArgument(IrOperand.Register(indexRegister))],
         });
         AssignToTarget(left, IrOperand.Register(elementRegister));
         LowerStatement(body);
@@ -1716,17 +1719,57 @@ internal sealed class AstLowerer
                 string arr = _builder.NewRegister();
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = arr, ElementCount = array.Elements.Count });
                 var target = IrOperand.Register(arr);
+                // After the first spread the running index is dynamic (TR-039):
+                // a counter slot tracks target length across spreads and stores.
+                string? spreadCounterSlot = null;
                 for (int i = 0; i < array.Elements.Count; i++)
                 {
                     AstNode? element = array.Elements[i];
                     if (element is null) continue;
                     if (element is SpreadElementNode spread)
                     {
+                        if (spreadCounterSlot is null)
+                        {
+                            spreadCounterSlot = NewSyntheticSlot("arrIndex");
+                            _builder.Emit(new IrInstruction
+                            {
+                                Opcode = IrOpcode.StoreVariable, Name = spreadCounterSlot,
+                                Left = EmitConstantOperand(IrConstant.Numeric(i.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                            });
+                        }
                         _builder.Emit(new IrInstruction
                         {
                             Opcode = IrOpcode.AssignSpread, Left = target,
                             Right = LowerExpression(spread.Argument),
-                            Name = $"index:{i.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+                            Name = $"slot:{spreadCounterSlot}",
+                        });
+                    }
+                    else if (spreadCounterSlot is not null)
+                    {
+                        IrOperand value = LowerExpression(element);
+                        string indexRegister = _builder.NewRegister();
+                        _builder.Emit(new IrInstruction
+                        {
+                            Opcode = IrOpcode.LoadVariable, Result = indexRegister, Name = spreadCounterSlot,
+                        });
+                        _builder.Emit(new IrInstruction
+                        {
+                            Opcode = IrOpcode.StoreIndex, Left = target,
+                            Right = IrOperand.Register(indexRegister),
+                            Arguments = [new(value)],
+                        });
+                        string nextRegister = _builder.NewRegister();
+                        _builder.Emit(new IrInstruction
+                        {
+                            Opcode = IrOpcode.Binary, Result = nextRegister,
+                            Left = IrOperand.Register(indexRegister),
+                            Right = EmitConstantOperand(IrConstant.Numeric("1")),
+                            Operator = TokenKind.Plus,
+                        });
+                        _builder.Emit(new IrInstruction
+                        {
+                            Opcode = IrOpcode.StoreVariable, Name = spreadCounterSlot,
+                            Left = IrOperand.Register(nextRegister),
                         });
                     }
                     else
