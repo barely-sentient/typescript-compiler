@@ -12,7 +12,8 @@ namespace TypeScriptRuntime.IntermediateRepresentation;
 /// stores/declarations to slots that are never loaded. Side-effecting
 /// instructions are always retained (TR-011-B): calls, member/index stores,
 /// spread-assign, member deletes, member/index loads (which may trap or
-/// invoke getters), throw/yield, and all terminators. Removal cascades:
+/// invoke getters), throw/yield, await (may throw the rejection reason and
+/// drains microtasks, TR-034), and all terminators. Removal cascades:
 /// freeing a store can orphan the pure instructions that fed it.
 /// </summary>
 public sealed class DeadCodeEliminationPass : ILoweringPass
@@ -151,6 +152,7 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
         HashSet<string> activeSlots)
     {
         if (instruction.IsTerminator) return true;
+        if (instruction.Opcode == IrOpcode.Unary && instruction.Name == "await") return true;
         return instruction.Opcode switch
         {
             // Side-effecting: always retained (TR-011-B).

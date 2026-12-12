@@ -105,6 +105,10 @@ internal sealed class AstLowerer
     private readonly List<TryContextState> _tryStack = [];
     private FunctionBuilder _builder = null!;
     private int _syntheticSlotCounter;
+    private string? _asyncPromiseSlot;
+    private string? _asyncHandlerSlot;
+    // Promise executor resolve/reject parameter pattern nodes -> isResolve (TR-034).
+    private readonly Dictionary<AstNode, bool> _executorParams = new(ReferenceEqualityComparer.Instance);
 
     // Node builtin import bindings by local name (TR-025): (module, imported name or null for namespace/default).
     private readonly Dictionary<string, (string Module, string? ImportedName)> _builtinImports = new(StringComparer.Ordinal);
@@ -125,6 +129,46 @@ internal sealed class AstLowerer
             foreach (ImportSpecifierNode specifier in import.Specifiers)
                 _builtinImports[specifier.LocalName] = (module, specifier.ImportedName);
         }
+        CollectExecutorParams(context.Program);
+    }
+
+    /// <summary>Pre-scan for `new Promise(executor)` sites so executor bodies know
+    /// their resolve/reject parameters regardless of lowering order (TR-034).</summary>
+    private void CollectExecutorParams(AstNode node)
+    {
+        if (node is NewExpressionNode creation
+            && creation.Callee is IdentifierNode promiseId
+            && BuiltinModuleOf(promiseId) == "Promise"
+            && creation.Arguments.Count == 1
+            && ExecutorParameterIds(creation) is { } ids)
+        {
+            _executorParams[ids.Resolve] = true;
+            _executorParams[ids.Reject] = false;
+        }
+        foreach (AstNode child in node.Children) CollectExecutorParams(child);
+    }
+
+    private (IdentifierNode Resolve, IdentifierNode Reject)? ExecutorParameterIds(NewExpressionNode creation)
+    {
+        AstNode? executorNode = creation.Arguments[0] switch
+        {
+            FunctionExpressionNode function => function,
+            ArrowFunctionExpressionNode arrow => arrow,
+            IdentifierNode id when _scopes.TryResolve(id, out var decl) && decl is not null
+                && decl.Node is FunctionDeclarationNode => decl.Node,
+            _ => null,
+        };
+        IReadOnlyList<ParameterNode>? parameters = executorNode switch
+        {
+            FunctionExpressionNode function => function.Parameters,
+            ArrowFunctionExpressionNode arrow => arrow.Parameters,
+            FunctionDeclarationNode function => function.Parameters,
+            _ => null,
+        };
+        if (parameters is null || parameters.Count < 2) return null;
+        return parameters[0].Name is IdentifierNode resolve && parameters[1].Name is IdentifierNode reject
+            ? (resolve, reject)
+            : null;
     }
 
     private static string UnquoteModuleSpecifier(string text) =>
@@ -181,34 +225,37 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
                 _builder.InitCurrent();
                 SetupParameters(function.Parameters);
-                LowerBody(function.Body);
+                LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
                 break;
             case FunctionExpressionNode function:
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
                 _builder.InitCurrent();
                 SetupParameters(function.Parameters);
-                LowerBody(function.Body);
+                LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
                 break;
             case ArrowFunctionExpressionNode arrow:
                 _builder = new FunctionBuilder(name, SafeConvert(arrow.ReturnType));
                 _builder.InitCurrent();
                 SetupParameters(arrow.Parameters);
-                if (arrow.Body is BlockNode blockBody) LowerBody(blockBody);
-                else EmitReturn(LowerExpression(arrow.Body));
+                LowerFunctionBody(arrow.IsAsync, () =>
+                {
+                    if (arrow.Body is BlockNode blockBody) LowerBody(blockBody);
+                    else EmitReturn(LowerExpression(arrow.Body));
+                }, arrow);
                 break;
             case MethodDefinitionNode method:
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(method.Parameters);
-                LowerBody(method.Body);
+                LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method);
                 break;
             case MethodPropertyNode method:
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(method.Parameters);
-                LowerBody(method.Body);
+                LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method);
                 break;
             case ConstructorDefinitionNode ctor:
                 _builder = new FunctionBuilder(name, returnType: null);
@@ -227,6 +274,47 @@ internal sealed class AstLowerer
     {
         if (body is null) return;
         foreach (AstNode statement in body.Statements) LowerStatement(statement);
+    }
+
+    /// <summary>Async function wrapping (TR-034): allocate the result promise up
+    /// front, resolve it on every return (see EmitReturn), and reject it from a
+    /// dispatch block when the body throws.</summary>
+    private void LowerFunctionBody(bool isAsync, Action lowerBody, AstNode node)
+    {
+        if (!isAsync)
+        {
+            lowerBody();
+            return;
+        }
+        if (node is FunctionDeclarationNode { IsGenerator: true } or FunctionExpressionNode { IsGenerator: true })
+            throw new IrLoweringException(node, "Async generators are not supported in this slice (TR-034).");
+
+        string promiseSlot = NewSyntheticSlot("asyncPromise");
+        string exceptionSlot = NewSyntheticSlot("asyncException");
+        string handlerSlot = NewSyntheticSlot("asyncHandler");
+        string? prevPromiseSlot = _asyncPromiseSlot;
+        string? prevHandlerSlot = _asyncHandlerSlot;
+        _asyncPromiseSlot = promiseSlot;
+        _asyncHandlerSlot = handlerSlot;
+
+        IrOperand promise = EmitFsSpecialCall("$promiseNew");
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = promiseSlot, Left = promise });
+        var catchBlock = _builder.NewBlock("async-catch");
+        EmitPushHandlerCore(exceptionSlot, handlerSlot, catchBlock.Label);
+        string? prevLabel = _builder.CurrentExceptionLabel;
+        _builder.CurrentExceptionLabel = catchBlock.Label;
+        lowerBody();
+        _builder.CurrentExceptionLabel = prevLabel;
+        if (!_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
+
+        _builder.Start(catchBlock);
+        EmitPopHandler(handlerSlot);
+        EmitFsSpecialCall("$promiseSettleReject",
+            EmitLoadSlotOperand(promiseSlot), EmitLoadSlotOperand(exceptionSlot));
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = EmitLoadSlotOperand(promiseSlot) });
+
+        _asyncPromiseSlot = prevPromiseSlot;
+        _asyncHandlerSlot = prevHandlerSlot;
     }
 
     private void SetupParameters(IReadOnlyList<ParameterNode> parameters)
@@ -290,8 +378,25 @@ internal sealed class AstLowerer
 
     private string EmitReturn(IrOperand? value)
     {
-        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = value ?? UndefinedOperand() });
+        IrOperand operand = value ?? UndefinedOperand();
+        if (_asyncPromiseSlot is not null && _asyncHandlerSlot is not null)
+        {
+            // Async functions resolve their promise (adopting returned promises)
+            // and return the promise object itself (TR-034).
+            EmitFsSpecialCall("$promiseSettleResolve", EmitLoadSlotOperand(_asyncPromiseSlot), operand);
+            EmitPopHandler(_asyncHandlerSlot);
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = EmitLoadSlotOperand(_asyncPromiseSlot) });
+            return "";
+        }
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = operand });
         return "";
+    }
+
+    private IrOperand EmitLoadSlotOperand(string slot)
+    {
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = result, Name = slot });
+        return IrOperand.Register(result);
     }
 
     private IrOperand EmitConstantOperand(IrConstant constant)
@@ -438,14 +543,17 @@ internal sealed class AstLowerer
         }
     }
 
-    private void EmitPushHandler(TryContextState ctx, string dispatchLabel, string handlerSlot)
+    private void EmitPushHandler(TryContextState ctx, string dispatchLabel, string handlerSlot) =>
+        EmitPushHandlerCore(ctx.ExceptionSlot, handlerSlot, dispatchLabel);
+
+    private void EmitPushHandlerCore(string exceptionSlot, string handlerSlot, string dispatchLabel)
     {
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.PushExceptionHandler,
             Name = handlerSlot,
             TargetBlock = dispatchLabel,
-            Left = IrOperand.Variable(ctx.ExceptionSlot),
+            Left = IrOperand.Variable(exceptionSlot),
         });
     }
 
@@ -1704,6 +1812,17 @@ internal sealed class AstLowerer
             && TryNamedBuiltinImport(namedId, out string namedModule, out string namedImported))
             return LowerNamedBuiltinCall(call, namedModule, namedImported);
 
+        // Promise executor resolve/reject calls (TR-034).
+        if (!isNew && call.Callee is IdentifierNode settleId
+            && _scopes.TryResolve(settleId, out var settleDecl) && settleDecl is not null
+            && _executorParams.TryGetValue(settleDecl.Node, out bool isResolve))
+        {
+            RequireArgumentCount(call, 0, 1, isResolve ? "resolve" : "reject");
+            IrOperand bound = LowerExpression(settleId);
+            IrOperand value = call.Arguments.Count == 1 ? LowerExpression(call.Arguments[0]) : UndefinedOperand();
+            return EmitFsSpecialCall("$promiseSettleBound", bound, value);
+        }
+
         // Promise surface (TR-033): Promise.resolve/reject statics and then/catch/finally.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } promiseCallee && promiseCallee.PropertyName is { } promiseProp)
         {
@@ -1826,6 +1945,13 @@ internal sealed class AstLowerer
         return IrOperand.Register(result);
     }
 
+    private static void RequireArgumentCount(NewExpressionNode creation, int min, int max, string api)
+    {
+        if (creation.Arguments.Count < min || creation.Arguments.Count > max)
+            throw new IrLoweringException(creation,
+                $"{api} expects {(min == max ? min.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{min}..{max}")} argument(s) but got {creation.Arguments.Count} (TR-034).");
+    }
+
     private static void RequireArgumentCount(CallExpressionNode call, int min, int max, string api)
     {
         if (call.Arguments.Count < min || call.Arguments.Count > max)
@@ -1858,13 +1984,19 @@ internal sealed class AstLowerer
 
     private IrOperand LowerFsPromisesCall(CallExpressionNode call, string prop) => prop switch
     {
-        // fs.promises operations complete synchronously here and return the
-        // already-resolved value; `await` over it is the identity (TR-023-C).
-        "writeFile" => LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile"),
-        "readFile" => LowerFsReadSync(call, "fs.promises.readFile"),
+        // fs.promises operations return real fulfilled promises (TR-034).
+        "writeFile" => EmitFulfilledPromise(LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile")),
+        "readFile" => EmitFulfilledPromise(LowerFsReadSync(call, "fs.promises.readFile")),
         _ => throw new IrLoweringException(call,
             $"fs.promises.{prop} is not supported in this runtime slice (TR-023 supports fs.promises.readFile/writeFile)."),
     };
+
+    private IrOperand EmitFulfilledPromise(IrOperand value)
+    {
+        IrOperand promise = EmitFsSpecialCall("$promiseNew");
+        EmitFsSpecialCall("$promiseSettleResolve", promise, value);
+        return promise;
+    }
 
     private IrOperand LowerFsExists(CallExpressionNode call)
     {
@@ -1961,8 +2093,65 @@ internal sealed class AstLowerer
         return child;
     }
 
+    /// <summary>`new Promise(executor)` (TR-034): allocate the promise, hand the
+    /// executor bound resolve/reject objects, and reject if the executor throws.</summary>
+    private IrOperand LowerPromiseExecutor(NewExpressionNode creation)
+    {
+        RequireArgumentCount(creation, 1, 1, "Promise constructor");
+        if (ExecutorParameterIds(creation) is not { } ids)
+            throw new IrLoweringException(creation,
+                "Promise executor must be an inline function or named function declaration with plain resolve/reject identifier parameters (TR-034).");
+        _executorParams[ids.Resolve] = true;
+        _executorParams[ids.Reject] = false;
+
+        IrOperand executor = LowerExpression(creation.Arguments[0]);
+        IrOperand promise = EmitFsSpecialCall("$promiseNew");
+        IrOperand resolveObject = EmitBoundSettler(promise, fulfilled: true);
+        IrOperand rejectObject = EmitBoundSettler(promise, fulfilled: false);
+
+        string exceptionSlot = NewSyntheticSlot("promiseExc");
+        string handlerSlot = NewSyntheticSlot("promiseHandler");
+        var catchBlock = _builder.NewBlock("promise-executor-catch");
+        var afterBlock = _builder.NewBlock("promise-executor-after");
+        EmitPushHandlerCore(exceptionSlot, handlerSlot, catchBlock.Label);
+        string executorResult = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = executorResult, Left = executor,
+            Arguments = [new IrArgument(resolveObject), new IrArgument(rejectObject)],
+        });
+        EmitPopHandler(handlerSlot);
+        EmitBranch(afterBlock.Label);
+
+        _builder.Start(catchBlock);
+        EmitPopHandler(handlerSlot);
+        EmitFsSpecialCall("$promiseSettleReject", promise, EmitLoadSlotOperand(exceptionSlot));
+        EmitBranch(afterBlock.Label);
+
+        _builder.Start(afterBlock);
+        return promise;
+    }
+
+    private IrOperand EmitBoundSettler(IrOperand promise, bool fulfilled)
+    {
+        string bound = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.AllocateObject, Result = bound, FieldNames = ["promise", "fulfilled"],
+        });
+        var target = IrOperand.Register(bound);
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = target, Right = promise, Name = "promise" });
+        IrOperand flag = EmitConstantOperand(IrConstant.Numeric(fulfilled ? "1" : "0"));
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = target, Right = flag, Name = "fulfilled" });
+        return target;
+    }
+
     private IrOperand LowerCall(NewExpressionNode creation, bool isNew)
     {
+        // new Promise(executor) (TR-034).
+        if (creation.Callee is IdentifierNode promiseId && BuiltinModuleOf(promiseId) == "Promise")
+            return LowerPromiseExecutor(creation);
+
         // Evaluation order: callee, allocate `this`, then arguments, then construct.
         IrOperand callee = LowerExpression(creation.Callee);
 

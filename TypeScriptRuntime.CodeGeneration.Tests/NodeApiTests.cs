@@ -112,18 +112,23 @@ public class NodeApiTests
         string path = TempPath("promises");
         try
         {
+            // Async functions return promises (TR-034); capture the awaited
+            // round-trip result through .then.
             var image = Compile(
                 "async function f() {\n" +
                 $"    await fs.promises.writeFile(\"{path}\", \"async-data\");\n" +
                 $"    const data = await fs.promises.readFile(\"{path}\", \"utf8\");\n" +
-                "    return data.length;\n" +
-                "}\n");
+                "    return data;\n" +
+                "}\n" +
+                "function done(v: string) { fs.writeFileSync(\"" + path + ".out\", v); }\n" +
+                "function run() { f().then(done); return 1; }\n");
 
-            long length = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
-            Assert.Equal(10, length); // "async-data"
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
             Assert.Equal("async-data", File.ReadAllText(path));
+            Assert.Equal("async-data", File.ReadAllText(path + ".out"));
         }
-        finally { TryDelete(path); }
+        finally { TryDelete(path); TryDelete(path + ".out"); }
     }
 
     [Fact]

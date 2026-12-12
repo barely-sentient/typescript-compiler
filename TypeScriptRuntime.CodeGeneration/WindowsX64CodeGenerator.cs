@@ -685,10 +685,20 @@ public sealed class WindowsX64CodeGenerator
                             }
                             break;
                         case IrOpcode.Unary when instruction.Result is not null && instruction.Name == "await" && instruction.Left is not null:
-                            // await over an already-resolved value is the identity (TR-023-C).
-                            _regTypes[instruction.Result] = OperandType(instruction.Left);
+                            // Await unwraps the promise value type (TR-034).
+                            _regTypes[instruction.Result] = floatDemanded.Contains(instruction.Result)
+                                ? NumType.Float
+                                : OperandType(instruction.Left);
                             if (OperandLayout(instruction.Left) is { } awaitedLayout)
-                                _regLayouts[instruction.Result] = awaitedLayout;
+                            {
+                                if (awaitedLayout.ClassName == "$PromiseString")
+                                    _regLayouts[instruction.Result] = new AllocLayout
+                                    {
+                                        IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                    };
+                                else if (awaitedLayout.ClassName != "$Promise")
+                                    _regLayouts[instruction.Result] = awaitedLayout;
+                            }
                             break;
                         case IrOpcode.Unary when instruction.Result is not null && instruction.Operator is { } unaryOp:
                             _regTypes[instruction.Result] = unaryOp == TokenKind.Not ? NumType.Bool : OperandType(instruction.Left);
@@ -727,14 +737,33 @@ public sealed class WindowsX64CodeGenerator
                                 {
                                     IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
                                 };
+                            // Settling a promise with a string value marks it string-valued
+                            // (fs.promises readFile, TR-034) so await restores string layout.
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$promiseSettleResolve" }
+                                && instruction.Arguments.Count == 2
+                                && instruction.Arguments[0].Operand is { Kind: IrOperandKind.Register, Name: { } promiseReg }
+                                && IsStringOperand(instruction.Arguments[1].Operand))
+                                _regLayouts[promiseReg] = new AllocLayout
+                                {
+                                    IsArray = false,
+                                    Fields = ["state", "value", "head", "tail"],
+                                    Capacity = 4,
+                                    ClassName = "$PromiseString",
+                                };
                             // Promise-producing specials share the promise object layout (TR-033).
+                            // A string-valued Promise.resolve keeps a string marker so await
+                            // unwrapping restores the string layout (TR-034).
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$promiseNew" or "$promiseResolveStatic" or "$promiseRejectStatic" or "$promiseThen" })
                                 _regLayouts[instruction.Result] = new AllocLayout
                                 {
                                     IsArray = false,
                                     Fields = ["state", "value", "head", "tail"],
                                     Capacity = 4,
-                                    ClassName = "$Promise",
+                                    ClassName = instruction.Left is { Name: "$promiseResolveStatic" }
+                                        && instruction.Arguments.Count == 1
+                                        && IsStringOperand(instruction.Arguments[0].Operand)
+                                            ? "$PromiseString"
+                                            : "$Promise",
                                 };
                             break;
                     }
@@ -1574,11 +1603,37 @@ public sealed class WindowsX64CodeGenerator
 
         private void EmitPopHandlerInstruction(IrInstruction instruction)
         {
+            // Unlink this specific record wherever it sits in the chain (not just
+            // the head): async-function handlers pop on return while user try
+            // handlers may still be active above them (TR-034).
+            if (instruction.Name is null) throw Unsupported(instruction);
+            int recordSlot = SlotOffset(instruction.Name);
+            string loopLabel = NewLocalLabel("pop-loop");
+            string unlinkLabel = NewLocalLabel("pop-unlink");
+            string doneLabel = NewLocalLabel("pop-done");
+            string setHeadLabel = NewLocalLabel("pop-set-head");
+            EmitLeaRegRspDisp(Rdx, recordSlot);          // rdx = this record
             EmitLeaString(Rax, 0);
-            EmitMovRegFromMemDisp(Rax, Rax, 0);   // rax = head record
-            EmitMovRegFromMemDisp(Rcx, Rax, 0);   // rcx = record.prev
-            EmitLeaString(Rdx, 0);
-            EmitMovMemDispFromReg(0, Rdx, Rcx);   // head = prev
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);          // rcx = head
+            EmitXor32(R8);                               // r8 = previous record (null)
+            MarkLocalLabel(loopLabel);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, doneLabel);                // je done (not found)
+            EmitRegReg(0x39, Rcx, Rdx);                  // cmp rcx, rdx
+            EmitJccLocal(0x4, unlinkLabel);              // je unlink
+            EmitRegReg(0x89, R8, Rcx);                   // mov r8, rcx
+            EmitMovRegFromMemDisp(Rcx, Rcx, 0);          // rcx = rcx.prev
+            EmitJmp(loopLabel);
+            MarkLocalLabel(unlinkLabel);
+            EmitMovRegFromMemDisp(R9, Rcx, 0);           // r9 = record.prev
+            EmitRegReg(0x85, R8, R8);
+            EmitJccLocal(0x4, setHeadLabel);             // je setHead
+            EmitMovMemDispFromReg(0, R8, R9);            // prevRecord.nextOwner.prev = record.prev
+            EmitJmp(doneLabel);
+            MarkLocalLabel(setHeadLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(0, Rax, R9);           // head = record.prev
+            MarkLocalLabel(doneLabel);
         }
 
         private void EmitThrowUnwind(IrInstruction instruction)
@@ -1742,24 +1797,70 @@ public sealed class WindowsX64CodeGenerator
             EmitMovsdMemFromXmm(resultOffset, 0);
         }
 
+        /// <summary>Await unwrapping (TR-034): non-promises pass through, fulfilled
+        /// promises yield their value, rejected promises throw their reason into
+        /// the handler chain, pending promises drain the microtask queue until
+        /// they settle (trapping if the queue empties first).</summary>
+        private void EmitAwaitUnwrap(IrInstruction instruction)
+        {
+            IrOperand operand = instruction.Left!.Value;
+            int resultOffset = SlotOffset(instruction.Result!);
+            string loopLabel = NewLocalLabel("await-loop");
+            string fulfilledLabel = NewLocalLabel("await-fulfilled");
+            string rejectedLabel = NewLocalLabel("await-rejected");
+            string notPromiseLabel = NewLocalLabel("await-not-promise");
+            string trapLabel = NewLocalLabel("await-deadlock");
+            string doneLabel = NewLocalLabel("await-done");
+
+            MarkLocalLabel(loopLabel);
+            LoadIntOperand(operand, Rax, OperationName(instruction));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, notPromiseLabel);        // je notPromise (null/undefined)
+            EmitJumpIfNotPromiseLike(notPromiseLabel);
+            EmitCmpPromiseMagic(Rax);
+            EmitJccLocal(0x5, notPromiseLabel);        // jne notPromise
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);       // state
+            EmitMovRegImm64(Rdx, 1);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x4, fulfilledLabel);         // je fulfilled
+            EmitMovRegImm64(Rdx, 2);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x4, rejectedLabel);          // je rejected
+            // Pending: drain microtasks until settled; empty queue = deadlock trap.
+            EmitLeaString(Rcx, 0);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 16);       // mt head
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, trapLabel);              // je trap (queue empty, still pending)
+            EmitDrainMicrotasks();
+            EmitJmp(loopLabel);
+
+            MarkLocalLabel(fulfilledLabel);
+            EmitMovRegFromMemDisp(Rax, Rax, 24);       // value (rax still holds the promise)
+            EmitMovMemFromReg(resultOffset, Rax);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(rejectedLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);       // reason
+            EmitMovMemFromReg(resultOffset, Rcx);
+            EmitThrowUnwind(new IrInstruction { Opcode = IrOpcode.Throw, Left = IrOperand.Register(instruction.Result!) });
+            // Reached only if a handler caught and returned here (never in practice:
+            // the unwind jumps straight to the dispatch block).
+            EmitJmp(doneLabel);
+            MarkLocalLabel(notPromiseLabel);
+            EmitMovMemFromReg(resultOffset, Rax);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(trapLabel);
+            Emit(0x0F, 0x0B);                          // ud2: awaited promise can never settle
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
         private void EmitUnary(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null)
                 throw Unsupported(instruction);
             if (instruction.Name == "await" && instruction.Operator is null)
             {
-                // Await of an already-resolved value (all values here) is identity.
-                int awaitResultOffset = SlotOffset(instruction.Result);
-                if (IsFloatOperand(instruction.Left.Value))
-                {
-                    LoadFloatOperand(instruction.Left.Value, 0, OperationName(instruction));
-                    EmitMovsdMemFromXmm(awaitResultOffset, 0);
-                }
-                else
-                {
-                    LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
-                    EmitMovMemFromReg(awaitResultOffset, Rax);
-                }
+                EmitAwaitUnwrap(instruction);
                 return;
             }
             if (instruction.Operator is null)
@@ -2934,6 +3035,19 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(slot, Rax);
         }
 
+        /// <summary>Jump to notPromiseLabel unless rax could be a heap promise pointer.
+        /// Values are untagged, so small/unaligned integers must never be dereferenced
+        /// as promise objects during adoption/await checks (TR-034).</summary>
+        private void EmitJumpIfNotPromiseLike(string notPromiseLabel)
+        {
+            EmitRegReg(0x89, Rcx, Rax);              // mov rcx, rax
+            Emit(0x48, 0x83, 0xE1, 0x07);            // and rcx, 7
+            EmitJccLocal(0x5, notPromiseLabel);      // jne notPromise (unaligned)
+            EmitMovRegImm64(Rdx, 0x10000);
+            EmitRegReg(0x39, Rax, Rdx);              // cmp rax, rdx
+            EmitJccLocal(0x2, notPromiseLabel);      // jb notPromise (below heap range)
+        }
+
         /// <summary>cmp [ptrReg+8] against the promise magic (flags set; ptrReg not rcx/rdx).</summary>
         private void EmitCmpPromiseMagic(int ptrReg)
         {
@@ -3042,6 +3156,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMem(Rax, PromValueSlot);
             EmitRegReg(0x85, Rax, Rax);
             EmitJccEqualLocal(plainLabel);
+            EmitJumpIfNotPromiseLike(plainLabel);
             EmitCmpPromiseMagic(Rax);
             EmitJccNotEqual(plainLabel);
             // Adopt: register a kind=1 handler on the value promise.
@@ -3098,6 +3213,51 @@ public sealed class WindowsX64CodeGenerator
                     break;
                 }
                 case "$promiseThen": EmitPromiseThen(instruction); break;
+                case "$promiseSettleResolve":
+                {
+                    if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+                    LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseSettleResolve");
+                    EmitMovMemFromReg(PromPtrSlot, Rax);
+                    LoadIntOperand(instruction.Arguments[1].Operand, Rax, "$promiseSettleResolve");
+                    EmitMovMemFromReg(PromValueSlot, Rax);
+                    EmitResolvePromise();
+                    break;
+                }
+                case "$promiseSettleReject":
+                {
+                    if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+                    LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseSettleReject");
+                    EmitMovMemFromReg(PromPtrSlot, Rax);
+                    LoadIntOperand(instruction.Arguments[1].Operand, Rax, "$promiseSettleReject");
+                    EmitMovMemFromReg(PromValueSlot, Rax);
+                    EmitSettlePromise(2);
+                    break;
+                }
+                case "$promiseSettleBound":
+                {
+                    // Bound resolve/reject object {promise(+16), fulfilled(+24)} (TR-034).
+                    if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+                    string resolveLabel = NewLocalLabel("prom-bound-resolve");
+                    string doneLabel = NewLocalLabel("prom-bound-done");
+                    LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseSettleBound");
+                    EmitMovMemFromReg(PromParentSlot, Rax);
+                    EmitMovRegFromMemDisp(Rcx, Rax, 16);
+                    EmitMovMemFromReg(PromPtrSlot, Rcx);
+                    EmitMovRegFromMemDisp(Rcx, Rax, 24);
+                    EmitMovMemFromReg(PromStateSlot, Rcx);
+                    LoadIntOperand(instruction.Arguments[1].Operand, Rax, "$promiseSettleBound");
+                    EmitMovMemFromReg(PromValueSlot, Rax);
+                    EmitMovRegFromMem(Rax, PromStateSlot);
+                    EmitMovRegImm64(Rdx, 1);
+                    EmitRegReg(0x39, Rax, Rdx);
+                    EmitJccLocal(0x4, resolveLabel);   // je resolve
+                    EmitSettlePromise(2);
+                    EmitJmp(doneLabel);
+                    MarkLocalLabel(resolveLabel);
+                    EmitResolvePromise();
+                    MarkLocalLabel(doneLabel);
+                    break;
+                }
                 default: throw Unsupported(target, instruction);
             }
         }
@@ -3263,6 +3423,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMem(Rax, MtCbResultSlot);
             EmitRegReg(0x85, Rax, Rax);
             EmitJccEqualLocal(finallyPassLabel);
+            EmitJumpIfNotPromiseLike(finallyPassLabel);
             EmitCmpPromiseMagic(Rax);
             EmitJccNotEqual(finallyPassLabel);
             EmitMovRegFromMemDisp(Rcx, Rax, 16);   // result promise state

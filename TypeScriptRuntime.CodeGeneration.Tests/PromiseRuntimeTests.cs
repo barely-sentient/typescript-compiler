@@ -121,6 +121,125 @@ public class PromiseRuntimeTests
         finally { TryDelete(output); TryDelete(finOutput); }
     }
 
+    [Fact]
+    [SpecificationTest("TR-034-A")]
+    public void AsyncFunctionReturnsPromiseOfReturnValue()
+    {
+        string output = TempPath("async-return");
+        try
+        {
+            var image = Compile(
+                "async function f() { return \"async-value\"; }\n" +
+                "function done(v: string) { fs.writeFileSync(\"" + output + "\", v); }\n" +
+                "function run() { f().then(done); return 1; }\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("async-value", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-B")]
+    public void AwaitUnwrapsFulfilledPromiseInsideAsyncFunction()
+    {
+        string output = TempPath("await-fulfilled");
+        try
+        {
+            var image = Compile(
+                "async function f() { const v = await Promise.resolve(\"xy\"); return v + \"z\"; }\n" +
+                "function done(v: string) { fs.writeFileSync(\"" + output + "\", v); }\n" +
+                "function run() { f().then(done); return 1; }\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("xyz", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-C")]
+    public void AwaitRejectedDeliversReasonToCatchBlock()
+    {
+        string output = TempPath("await-rejected");
+        try
+        {
+            var image = Compile(
+                "async function f() { try { await Promise.reject(\"bad\"); return \"no\"; } catch (e) { return \"caught\"; } }\n" +
+                "function done(v: string) { fs.writeFileSync(\"" + output + "\", v); }\n" +
+                "function run() { f().then(done); return 1; }\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("caught", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-D")]
+    public void ExecutorResolveFulfilsPromise()
+    {
+        string output = TempPath("executor-resolve");
+        try
+        {
+            var image = Compile(
+                "function done(v: string) { fs.writeFileSync(\"" + output + "\", v); }\n" +
+                "function run() {\n" +
+                "    new Promise(function (resolve, reject) { resolve(\"made\"); }).then(done);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("made", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-D")]
+    public void ExecutorThrowRejectsPromise()
+    {
+        string output = TempPath("executor-throw");
+        try
+        {
+            var image = Compile(
+                "function onR(r: string) { fs.writeFileSync(\"" + output + "\", r); }\n" +
+                "function run() {\n" +
+                "    new Promise(function (resolve, reject) { throw \"oops\"; }).catch(onR);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("oops", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-E")]
+    public void FsPromisesReadFileReturnsRealPromise()
+    {
+        string input = TempPath("fs-promises-in");
+        string output = TempPath("fs-promises-out");
+        try
+        {
+            File.WriteAllText(input, "promised-data");
+            var image = Compile(
+                "function done(v: string) { fs.writeFileSync(\"" + output + "\", v); }\n" +
+                "function run() { fs.promises.readFile(\"" + input + "\", \"utf8\").then(done); return 1; }\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("promised-data", File.ReadAllText(output));
+        }
+        finally { TryDelete(input); TryDelete(output); }
+    }
+
     private static void RunExecutable(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());
