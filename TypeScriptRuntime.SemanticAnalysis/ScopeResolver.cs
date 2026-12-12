@@ -29,6 +29,8 @@ public static class ScopeResolver
         private readonly List<ResolvedIdentifier> _references = [];
         private readonly List<ScopeDiagnostic> _diagnostics = [];
         private readonly Dictionary<AstNode, SymbolDeclaration> _byNode = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<SymbolDeclaration> _temporalDecls = [];
+        private readonly HashSet<IdentifierNode> _selfInitializerRefs = [];
 
         // Ambient Node.js globals (TR-022): declared in the global scope when the
         // program does not declare them itself (user declarations shadow them).
@@ -54,6 +56,16 @@ public static class ScopeResolver
                 {
                     _references.Add(new ResolvedIdentifier(node, scope, declaration));
                     _byNode[node] = declaration;
+                    // Temporal dead zone (TR-031-B): a let/const reference lexically
+                    // before its declaration in the same scope chain (not deferred
+                    // inside a nested function) is an error.
+                    if (_temporalDecls.Contains(declaration)
+                        && !CrossesFunctionBoundary(scope, declaration.Scope)
+                        && (node.Token.Start < declaration.Node.Token.Start || _selfInitializerRefs.Contains(node)))
+                    {
+                        _diagnostics.Add(new ScopeDiagnostic(node,
+                            $"Cannot access '{node.Name}' before its declaration (temporal dead zone) at line {node.Token.Line}, column {node.Token.Column} (offset {node.Token.Start})."));
+                    }
                 }
                 else
                 {
@@ -66,8 +78,39 @@ public static class ScopeResolver
 
         private void Record(IdentifierNode node, LexicalScope scope) => _pending.Add((node, scope));
 
-        private static void Declare(LexicalScope scope, string name, DeclarationKind kind, AstNode node) =>
-            scope.Declare(new SymbolDeclaration(name, kind, node, scope));
+        private SymbolDeclaration Declare(LexicalScope scope, string name, DeclarationKind kind, AstNode node, bool isTemporal = false)
+        {
+            var declaration = new SymbolDeclaration(name, kind, node, scope);
+            if (scope.Declarations.TryGetValue(name, out var existing))
+            {
+                // Redeclaration (TR-031-A). First declaration wins for resolution.
+                if (IsRedeclaration(existing, kind, isTemporal) && node is IdentifierNode identifier)
+                {
+                    _diagnostics.Add(new ScopeDiagnostic(identifier,
+                        $"Cannot redeclare '{name}' in this scope (previous declaration at line {existing.Node.Token.Line}, column {existing.Node.Token.Column})."));
+                }
+                return existing;
+            }
+            scope.Declare(declaration);
+            if (isTemporal) _temporalDecls.Add(declaration);
+            return declaration;
+        }
+
+        private bool IsRedeclaration(SymbolDeclaration existing, DeclarationKind kind, bool isTemporal)
+        {
+            if (isTemporal || _temporalDecls.Contains(existing)) return true;
+            if (kind is DeclarationKind.Class or DeclarationKind.ImportBinding) return true;
+            if (existing.Kind is DeclarationKind.Class or DeclarationKind.ImportBinding) return true;
+            if (kind == DeclarationKind.Parameter && existing.Kind == DeclarationKind.Parameter) return true;
+            return false;
+        }
+
+        private static bool CrossesFunctionBoundary(LexicalScope from, LexicalScope to)
+        {
+            for (LexicalScope? current = from; current is not null && current != to; current = current.Parent)
+                if (current.Kind == ScopeKind.Function) return true;
+            return false;
+        }
 
         private LexicalScope NearestFunctionScope(LexicalScope scope)
         {
@@ -244,23 +287,42 @@ public static class ScopeResolver
 
         private void VisitVariableDeclaration(VariableDeclarationNode declaration, LexicalScope scope)
         {
-            LexicalScope declarationScope = declaration.DeclarationKind == TokenKind.KeywordVar
-                ? NearestFunctionScope(scope)
-                : scope;
+            bool isVar = declaration.DeclarationKind == TokenKind.KeywordVar;
+            LexicalScope declarationScope = isVar ? NearestFunctionScope(scope) : scope;
             foreach (VariableDeclaratorNode declarator in declaration.Declarations)
             {
-                DeclarePattern(declarator.Name, declarationScope, DeclarationKind.Variable, scope);
+                var patternIds = new HashSet<IdentifierNode>();
+                CollectIdentifiers(declarator.Name, patternIds);
+                DeclarePattern(declarator.Name, declarationScope, DeclarationKind.Variable, scope, isTemporal: !isVar);
                 if (declarator.Type is not null) VisitType(declarator.Type, scope);
-                if (declarator.Initializer is not null) Visit(declarator.Initializer, scope);
+                if (declarator.Initializer is not null)
+                {
+                    int before = _pending.Count;
+                    Visit(declarator.Initializer, scope);
+                    // References to the just-declared names from their own
+                    // initializer are TDZ violations regardless of offset (TR-031-B).
+                    for (int i = before; i < _pending.Count; i++)
+                    {
+                        var (refNode, refScope) = _pending[i];
+                        if (refScope.Resolve(refNode.Name) is { Node: IdentifierNode declId } && patternIds.Contains(declId))
+                            _selfInitializerRefs.Add(refNode);
+                    }
+                }
             }
         }
 
-        private void DeclarePattern(AstNode pattern, LexicalScope declarationScope, DeclarationKind kind, LexicalScope visitScope)
+        private static void CollectIdentifiers(AstNode node, HashSet<IdentifierNode> into)
+        {
+            if (node is IdentifierNode identifier) into.Add(identifier);
+            foreach (AstNode child in node.Children) CollectIdentifiers(child, into);
+        }
+
+        private void DeclarePattern(AstNode pattern, LexicalScope declarationScope, DeclarationKind kind, LexicalScope visitScope, bool isTemporal = false)
         {
             switch (pattern)
             {
                 case IdentifierNode identifier:
-                    Declare(declarationScope, identifier.Name, kind, identifier);
+                    Declare(declarationScope, identifier.Name, kind, identifier, isTemporal);
                     break;
                 case ObjectPatternNode objectPattern:
                     foreach (AstNode property in objectPattern.Properties)
@@ -269,25 +331,25 @@ public static class ScopeResolver
                         {
                             case BindingPropertyNode binding:
                                 if (binding.Key is not null) Visit(binding.Key, visitScope);
-                                DeclarePattern(binding.Value, declarationScope, kind, visitScope);
+                                DeclarePattern(binding.Value, declarationScope, kind, visitScope, isTemporal);
                                 if (binding.Initializer is not null) Visit(binding.Initializer, visitScope);
                                 break;
                             case RestElementNode rest:
-                                DeclarePattern(rest.Argument, declarationScope, kind, visitScope);
+                                DeclarePattern(rest.Argument, declarationScope, kind, visitScope, isTemporal);
                                 break;
                         }
                     }
                     break;
                 case ArrayPatternNode arrayPattern:
                     foreach (AstNode? element in arrayPattern.Elements)
-                        if (element is not null) DeclarePattern(element, declarationScope, kind, visitScope);
+                        if (element is not null) DeclarePattern(element, declarationScope, kind, visitScope, isTemporal);
                     break;
                 case AssignmentPatternNode assignment:
-                    DeclarePattern(assignment.Left, declarationScope, kind, visitScope);
+                    DeclarePattern(assignment.Left, declarationScope, kind, visitScope, isTemporal);
                     Visit(assignment.Right, visitScope);
                     break;
                 case RestElementNode rest:
-                    DeclarePattern(rest.Argument, declarationScope, kind, visitScope);
+                    DeclarePattern(rest.Argument, declarationScope, kind, visitScope, isTemporal);
                     break;
             }
         }

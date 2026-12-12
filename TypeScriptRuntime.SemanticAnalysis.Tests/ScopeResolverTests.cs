@@ -214,4 +214,76 @@ public class ScopeResolverTests
         Assert.NotEqual(0, refs[0].Declaration.Node.Token.Start); // user declaration, not the ambient program node
         Assert.Empty(resolution.Diagnostics);
     }
+
+    [Fact]
+    [SpecificationTest("TR-031-A")]
+    public void RedeclaringLetConstInSameScopeDiagnoses()
+    {
+        var resolution = Resolve("""
+            let x = 1;
+            let x = 2;
+            const y = 1;
+            var y = 2;
+            """);
+
+        Assert.Equal(2, resolution.Diagnostics.Count);
+        Assert.All(resolution.Diagnostics, d => Assert.Contains("Cannot redeclare", d.Message));
+        Assert.Equal(["x", "y"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+    }
+
+    [Fact]
+    [SpecificationTest("TR-031-A")]
+    public void VarAndFunctionRedeclarationsStayLegal()
+    {
+        var resolution = Resolve("""
+            var a = 1;
+            var a = 2;
+            function f() { return 1; }
+            function f() { return 2; }
+            { let b = 1; }
+            { let b = 2; }
+            """);
+
+        Assert.Empty(resolution.Diagnostics);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-031-B")]
+    public void ReferencingLetConstBeforeDeclarationDiagnoses()
+    {
+        var resolution = Resolve("""
+            const r = later;
+            const later = 1;
+            let s = t;
+            let t = 2;
+            """);
+
+        Assert.Equal(2, resolution.Diagnostics.Count);
+        Assert.All(resolution.Diagnostics, d => Assert.Contains("temporal dead zone", d.Message));
+        Assert.Equal(["later", "t"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+    }
+
+    [Fact]
+    [SpecificationTest("TR-031-B")]
+    public void SelfInitializerReferenceDiagnoses()
+    {
+        var resolution = Resolve("let x = x;");
+
+        var diagnostic = Assert.Single(resolution.Diagnostics);
+        Assert.Contains("temporal dead zone", diagnostic.Message);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-031-B")]
+    public void DeferredAndVarReferencesBeforeDeclarationStayLegal()
+    {
+        var resolution = Resolve("""
+            function f() { return later; }
+            const r = v;
+            const later = 1;
+            var v = 2;
+            """);
+
+        Assert.Empty(resolution.Diagnostics);
+    }
 }
