@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 32,
-  "updatedAt": "2026-12-12T21:49:29.1280875+00:00",
+  "revision": 36,
+  "updatedAt": "2026-12-12T21:58:55.307889+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -786,6 +786,89 @@
       ],
       "id": "grp-2f7abfb5",
       "title": "Semantic Completion"
+    },
+    {
+      "type": "group",
+      "description": "Mirrors Node.js promise behaviour on the native backend: real promise objects (pending/fulfilled/rejected) with then/catch/finally chaining and adoption, Promise.resolve/reject/all/race, executor construction, async functions returning promises, await unwrapping (including throwing on rejection), and a microtask queue drained when the generated call stack empties. fs.promises (TR-023) returns real promises from this runtime. It deliberately does not own semantic checking of await/Promise types (TR-032, Semantic Completion).",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "Promise.resolve/reject produce real promise objects; .then/.catch/.finally register handlers that run as microtasks when the generated stack empties, propagate values/rejections through chains, and adopt returned promises.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-033-A",
+              "description": "A then callback on Promise.resolve receives the resolved value and runs after the synchronous code that follows registration"
+            },
+            {
+              "id": "TR-033-B",
+              "description": "Chained then callbacks transform and adopt values across the chain when executed"
+            },
+            {
+              "id": "TR-033-C",
+              "description": "A rejection skips onFulfilled handlers and reaches catch with the rejection reason when executed"
+            },
+            {
+              "id": "TR-033-D",
+              "description": "finally runs on fulfilment and the original value still reaches the downstream then when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-033",
+          "title": "Promise objects with then/catch/finally, adoption and microtask scheduling"
+        },
+        {
+          "type": "requirement",
+          "description": "Async functions return promises resolved with their return value (or rejected on throw); await unwraps fulfilled promises, throws the reason for rejected promises (catchable), and suspends on pending promises until microtasks settle them; new Promise(executor) settles via resolve/reject and rejects when the executor throws; fs.promises operations return real promises.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-034-A",
+              "description": "An async function call returns a promise whose then callback receives the async return value when executed"
+            },
+            {
+              "id": "TR-034-B",
+              "description": "Awaiting a fulfilled promise inside an async function yields the resolved value when executed"
+            },
+            {
+              "id": "TR-034-C",
+              "description": "Awaiting a rejected promise inside try/catch delivers the reason to the catch block when executed"
+            },
+            {
+              "id": "TR-034-D",
+              "description": "new Promise with an executor calling resolve fulfils with the resolved value when executed"
+            },
+            {
+              "id": "TR-034-E",
+              "description": "fs.promises readFile returns a promise whose then callback receives the file contents when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-034",
+          "title": "Async functions, await unwrapping and the Promise executor"
+        },
+        {
+          "type": "requirement",
+          "description": "Promise.all fulfils with all values in input order (rejecting on the first rejection) and Promise.race settles with the first settlement, over arrays of promises/values.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-035-A",
+              "description": "Promise.all over fulfilled promises resolves with the values in input order when executed"
+            },
+            {
+              "id": "TR-035-B",
+              "description": "Promise.all rejects with the first rejection reason when executed"
+            },
+            {
+              "id": "TR-035-C",
+              "description": "Promise.race settles with the earliest settlement when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-035",
+          "title": "Promise.all and Promise.race combinators"
+        }
+      ],
+      "id": "grp-55fe19f9",
+      "title": "Promise Runtime"
     }
   ]
 }
