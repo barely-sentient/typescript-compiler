@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 9,
-  "updatedAt": "2026-12-12T19:58:35.3771431+00:00",
+  "revision": 18,
+  "updatedAt": "2026-12-12T21:22:50.7949571+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -426,6 +426,139 @@
       ],
       "id": "grp-6c88dc5b",
       "title": "Windows Native Code Generation and SDK"
+    },
+    {
+      "type": "group",
+      "description": "Owns the runtime representation and code generation for heap objects/arrays, method/constructor/indirect invocation, string values, stack-passed arguments, and exception unwinding in generated machine code (in-process and PE). It deliberately does not own type evaluation and semantic completeness (mapped/conditional types, overloads, argument checking, redeclaration/TDZ, await) \u00D4\u00C7\u00F6 proposed as the following Semantic Completion module \u00D4\u00C7\u00F6 nor tokenisation/parsing, except where a requirement explicitly extends IR instruction metadata.",
+      "children": [
+        {
+          "type": "group",
+          "description": "Heap allocation layout and member/index access for objects and arrays in generated machine code.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Generated code allocates header-layout objects/arrays (via VirtualAlloc) and loads/stores members/elements by static layout, executing under dotnet-testing.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-017-A",
+                  "description": "An object literal allocated in generated code stores and loads members by name with the expected values when executed"
+                },
+                {
+                  "id": "TR-017-B",
+                  "description": "An array literal allocated in generated code stores and loads elements by index with the expected values when executed"
+                },
+                {
+                  "id": "TR-017-C",
+                  "description": "Accessing a member outside an object\u0027s allocated layout fails compilation with a diagnostic naming the operation"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-017",
+              "title": "Allocate objects and arrays and access their members in generated code"
+            }
+          ],
+          "id": "grp-44facf73",
+          "title": "Object and Array Runtime"
+        },
+        {
+          "type": "group",
+          "description": "Method, constructor, indirect and stack-passed argument invocation in generated machine code.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Generated code calls methods with the receiver bound, constructs objects through constructors, and calls function values indirectly, all executing under dotnet-testing.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-018-A",
+                  "description": "A method call on an object executes with the receiver bound as the first argument"
+                },
+                {
+                  "id": "TR-018-B",
+                  "description": "A new expression executes the constructor and yields the constructed object when executed"
+                },
+                {
+                  "id": "TR-018-C",
+                  "description": "An indirect call through a function-valued variable executes the target function when executed"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-018",
+              "title": "Invoke methods, constructors and indirect function values from generated code"
+            },
+            {
+              "type": "requirement",
+              "description": "Generated calls pass five or more arguments following the Windows x64 ABI (register classes first, remaining arguments on the stack at ABI offsets), executing under dotnet-testing.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-020-A",
+                  "description": "A call with at least five integer arguments delivers every argument correctly when executed"
+                },
+                {
+                  "id": "TR-020-B",
+                  "description": "A call mixing integer and floating arguments beyond four registers delivers every argument correctly when executed"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-020",
+              "title": "Pass stack arguments beyond four register arguments in generated calls"
+            }
+          ],
+          "id": "grp-3d1d6cd8",
+          "title": "Invocation Runtime"
+        },
+        {
+          "type": "group",
+          "description": "String materialisation/operations and exception unwinding through generated frames.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Generated code materialises string literals with a defined header layout and operates on them (length, concatenation, equality) when executed.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-019-A",
+                  "description": "A string literal materialises in generated code and its length is readable at runtime when executed"
+                },
+                {
+                  "id": "TR-019-B",
+                  "description": "String concatenation in generated code produces the combined string when executed"
+                },
+                {
+                  "id": "TR-019-C",
+                  "description": "String equality comparison in generated code yields the expected boolean when executed"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-019",
+              "title": "Materialise and operate on strings in generated code"
+            },
+            {
+              "type": "requirement",
+              "description": "Generated code propagates thrown values through frames (unwind metadata / handler routing) to catch blocks, runs finally blocks on exception paths, and terminates on unhandled throws instead of continuing.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-021-A",
+                  "description": "A throw in a callee is caught by the caller\u0027s catch block when executed"
+                },
+                {
+                  "id": "TR-021-B",
+                  "description": "Finally blocks on the exception path across frames execute when executed"
+                },
+                {
+                  "id": "TR-021-C",
+                  "description": "An unhandled throw in generated code terminates execution instead of continuing past the throw"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-021",
+              "title": "Unwind exceptions through generated frames to catch and finally blocks"
+            }
+          ],
+          "id": "grp-335ebcb1",
+          "title": "Strings and Exception Runtime"
+        }
+      ],
+      "id": "grp-0ae4f1c9",
+      "title": "Runtime Objects, Strings and Calls"
     }
   ]
 }

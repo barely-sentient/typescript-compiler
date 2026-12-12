@@ -1,0 +1,504 @@
+{
+  "schemaVersion": 1,
+  "id": "typescript-runtime",
+  "title": "TypeScript Runtime",
+  "description": "",
+  "revision": 15,
+  "updatedAt": "2026-12-12T21:22:50.7711246+00:00",
+  "projectRules": {
+    "runtimes": [
+      ".NET 10 (SDK 10.0.302)",
+      "Windows win-x64"
+    ],
+    "libraries": [
+      "Specman.Testing 1.2.0",
+      "xUnit"
+    ],
+    "tools": [
+      "Specman 1.2.0 (MCP \u002B CLI)",
+      "Savo",
+      "OpenCode"
+    ],
+    "skills": [
+      "dotnet-performance",
+      "dotnet-data",
+      "dotnet-architecture",
+      "cli",
+      "specman",
+      "dotnet-testing",
+      "dotnet-operations"
+    ],
+    "notes": "Spec in .specman/ is source of truth; amend only via Specman tools. Modules in order: TR-001..005 tokenisation/parsing, TR-006..011 type/IR, TR-012..016 Windows codegen/SDK. Each slice: tagged tests \u002B verify_target gate."
+  },
+  "nodes": [
+    {
+      "type": "group",
+      "description": "Owns the declarative tokeniser for every legal TypeScript token including JSX, int-interned token values and low-allocation parsing of token arrays into a valid AST, applying dotnet-performance and validated against the TypeScript grammar with ecma-testing. It deliberately does not own type checking, IR generation or optimisation, or native code emission, which live in the downstream type/IR and code-generation modules.",
+      "children": [
+        {
+          "type": "group",
+          "description": "Declaratively tokenises all legal TypeScript source including JSX into int-interned tokens.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "The tokeniser yields the correct token kind sequence for every legal TypeScript and JSX source construct.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-001-A",
+                  "description": "TypeScript grammar corpus cases tokenise to the expected token kind sequences"
+                },
+                {
+                  "id": "TR-001-B",
+                  "description": "JSX grammar corpus cases tokenise to the expected JSX token kind sequences"
+                },
+                {
+                  "id": "TR-001-C",
+                  "description": "An illegal character yields a tokenisation error naming its source position"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-001",
+              "title": "Tokenise every legal TypeScript token including JSX"
+            },
+            {
+              "type": "requirement",
+              "description": "Each distinct token text is stored once and referenced by a single integer ID.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-002-A",
+                  "description": "Repeated identical token text yields the same integer ID"
+                },
+                {
+                  "id": "TR-002-B",
+                  "description": "Distinct token text yields a distinct integer ID"
+                },
+                {
+                  "id": "TR-002-C",
+                  "description": "The intern table contains exactly one entry per distinct token text in a test corpus"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-002",
+              "title": "Intern token values as integers"
+            },
+            {
+              "type": "requirement",
+              "description": "Token kinds and matching patterns are declared in a single declarative registry consumed by the scanner.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-003-A",
+                  "description": "Every supported token kind is enumerated in the declarative registry"
+                },
+                {
+                  "id": "TR-003-B",
+                  "description": "Registering a new declarative token pattern enables its tokenisation without modifying scanner logic"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-003",
+              "title": "Drive tokenisation from declarative definitions"
+            }
+          ],
+          "id": "grp-f0971d52",
+          "title": "Declarative Tokenisation and Int Interning"
+        },
+        {
+          "type": "group",
+          "description": "Parses int-interned token arrays into a valid AST with minimal managed allocations.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "The parser builds a grammar-conforming AST from a token array.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-004-A",
+                  "description": "Valid TypeScript corpus programs parse to ASTs with the expected node kinds and nesting"
+                },
+                {
+                  "id": "TR-004-B",
+                  "description": "Valid JSX corpus programs parse to ASTs with the expected JSX node nesting"
+                },
+                {
+                  "id": "TR-004-C",
+                  "description": "Syntactically invalid input yields a parse diagnostic at the offending token position"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-004",
+              "title": "Parse token arrays into a valid AST"
+            },
+            {
+              "type": "requirement",
+              "description": "Parsing reuses buffers to minimise managed allocations on the hot path.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-005-A",
+                  "description": "Parsing the benchmark corpus allocates at or below the recorded GC allocation baseline"
+                },
+                {
+                  "id": "TR-005-B",
+                  "description": "Successive parses reuse preallocated buffers instead of allocating new token arrays per parse"
+                },
+                {
+                  "id": "TR-005-C",
+                  "description": "Profiling shows no per-token string allocation on the parsing hot path"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-005",
+              "title": "Parse with minimal allocations"
+            }
+          ],
+          "id": "grp-0e92ef43",
+          "title": "Low-Allocation AST Parsing"
+        }
+      ],
+      "id": "grp-1429e95c",
+      "title": "TypeScript Tokenisation and Parsing"
+    },
+    {
+      "type": "group",
+      "description": "Owns the runtime-usable TypeScript type system, face-value semantic analysis by AST visitors rather than JavaScript runtime semantics, and pass-based lowering to intermediate representation and its further optimisation following dotnet-architecture. It deliberately does not own tokenisation or parsing, which live in the TypeScript Tokenisation and Parsing module, or machine-code emission, which lives in the Windows code-generation module.",
+      "children": [
+        {
+          "type": "group",
+          "description": "Face-value AST visitor analysis using a runtime-usable type system, consuming the AST from TypeScript Tokenisation and Parsing.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "The type system assigns each TypeScript type a runtime-usable size and layout representation.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-006-A",
+                  "description": "Each primitive type has a defined runtime size."
+                },
+                {
+                  "id": "TR-006-B",
+                  "description": "Each object type has defined offsets for its fields."
+                },
+                {
+                  "id": "TR-006-C",
+                  "description": "Each composite type records its constituent types."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-006",
+              "title": "Represent types for runtime use"
+            },
+            {
+              "type": "requirement",
+              "description": "Semantic visitors resolve identifiers to declarations in their enclosing scopes.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-007-A",
+                  "description": "An identifier resolves to the nearest enclosing declaration."
+                },
+                {
+                  "id": "TR-007-B",
+                  "description": "An unresolved identifier produces a diagnostic."
+                },
+                {
+                  "id": "TR-007-C",
+                  "description": "A shadowed name resolves to the inner-scope declaration."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-007",
+              "title": "Resolve identifiers by lexical scope"
+            },
+            {
+              "type": "requirement",
+              "description": "Semantic visitors validate expressions against declared types at face value, without JavaScript coercion semantics.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-008-A",
+                  "description": "Assigning a value of a different type than declared produces a diagnostic."
+                },
+                {
+                  "id": "TR-008-B",
+                  "description": "Returning a value of a different type than declared produces a diagnostic."
+                },
+                {
+                  "id": "TR-008-C",
+                  "description": "A value matching its declared type produces no diagnostic."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-008",
+              "title": "Check type compatibility without coercion"
+            }
+          ],
+          "id": "grp-e90b0c50",
+          "title": "Type Checking and Semantic Analysis"
+        },
+        {
+          "type": "group",
+          "description": "Pass-based lowering of the checked AST to intermediate representation and further optimisation of that IR for handoff to Windows Native Code Generation and SDK.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Lowering transforms the checked AST into intermediate representation through discrete dotnet-architecture passes.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-009-A",
+                  "description": "Each supported statement node produces corresponding IR instructions."
+                },
+                {
+                  "id": "TR-009-B",
+                  "description": "Each supported expression node produces corresponding IR instructions."
+                },
+                {
+                  "id": "TR-009-C",
+                  "description": "Lowering passes execute in a defined order."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-009",
+              "title": "Lower checked AST to IR"
+            },
+            {
+              "type": "requirement",
+              "description": "An optimisation pass replaces constant IR operations with their results.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-010-A",
+                  "description": "A constant arithmetic operation is replaced by its computed value."
+                },
+                {
+                  "id": "TR-010-B",
+                  "description": "A non-constant operation is left unchanged by the constant-folding pass."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-010",
+              "title": "Fold constant IR operations"
+            },
+            {
+              "type": "requirement",
+              "description": "An optimisation pass removes IR instructions that have no observable effect.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-011-A",
+                  "description": "An unused pure instruction is removed from the IR."
+                },
+                {
+                  "id": "TR-011-B",
+                  "description": "An instruction with side effects is retained in the IR."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-011",
+              "title": "Eliminate dead IR instructions"
+            }
+          ],
+          "id": "grp-7d482aee",
+          "title": "IR Lowering and Optimisation"
+        }
+      ],
+      "id": "grp-d70a6129",
+      "title": "Type Checking and IR Optimisation"
+    },
+    {
+      "type": "group",
+      "description": "Owns compilation of optimised IR to legal Windows machine code, standalone executable emission through the cli compiler driver, multi-target abstraction starting with Windows, and the standard SDK extern bindings to real function pointers, with emitted executables verified using dotnet-testing. It deliberately does not own tokenisation, parsing, type checking, or IR optimisation, which live in the upstream front-end and type/IR modules.",
+      "children": [
+        {
+          "type": "group",
+          "description": "Optimised IR from Type Checking and IR Optimisation is compiled to legal Windows machine code and emitted as a standalone executable through the CLI compiler driver.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "The compiler translates each supported optimised IR operation into legal machine code for the selected Windows target.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-012-A",
+                  "description": "Machine code generated from valid optimised IR executes under dotnet-testing with the expected result."
+                },
+                {
+                  "id": "TR-012-B",
+                  "description": "An unsupported optimised IR operation fails compilation with a diagnostic naming that operation."
+                },
+                {
+                  "id": "TR-012-C",
+                  "description": "Generated machine-code bytes decode as valid instructions for the selected Windows target."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-012",
+              "title": "Lower optimised IR to Windows machine code"
+            },
+            {
+              "type": "requirement",
+              "description": "The compiler resolves a named compilation target to its backend, starting with Windows.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-013-A",
+                  "description": "Selecting the Windows target invokes the Windows code-generation backend."
+                },
+                {
+                  "id": "TR-013-B",
+                  "description": "Selecting an unregistered target produces an error naming that target."
+                },
+                {
+                  "id": "TR-013-C",
+                  "description": "Registering a new backend makes its target selectable through the CLI compiler driver."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-013",
+              "title": "Select target through multi-target abstraction"
+            },
+            {
+              "type": "requirement",
+              "description": "The CLI compiler driver emits a standalone Windows PE executable whose entry point starts the generated machine code.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-014-A",
+                  "description": "A successful compilation produces a PE file with a valid header."
+                },
+                {
+                  "id": "TR-014-B",
+                  "description": "The emitted executable runs on Windows without a JavaScript runtime."
+                },
+                {
+                  "id": "TR-014-C",
+                  "description": "The emitted executable exits with the expected result code under dotnet-testing."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-014",
+              "title": "Emit standalone Windows executable"
+            }
+          ],
+          "id": "grp-761a7eed",
+          "title": "Windows Native Code Generation and Executable Emission"
+        },
+        {
+          "type": "group",
+          "description": "Standard SDK externs referenced by optimised IR are bound to real native function pointers in generated Windows code.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Each referenced standard SDK extern is resolved to a real native function pointer during compilation.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-015-A",
+                  "description": "A known SDK extern referenced by generated code resolves to that function\u0027s native address."
+                },
+                {
+                  "id": "TR-015-B",
+                  "description": "An unknown SDK extern produces an emission error naming the missing symbol."
+                },
+                {
+                  "id": "TR-015-C",
+                  "description": "Repeated references to one SDK extern resolve to the same native function pointer."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-015",
+              "title": "Bind SDK externs to native function pointers"
+            },
+            {
+              "type": "requirement",
+              "description": "Generated machine code calls bound SDK externs through the Windows calling convention.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-016-A",
+                  "description": "Native SDK functions receive the arguments supplied at the generated call site."
+                },
+                {
+                  "id": "TR-016-B",
+                  "description": "Generated code receives the return value of a called SDK extern under dotnet-testing."
+                },
+                {
+                  "id": "TR-016-C",
+                  "description": "Execution continues in generated code after a called SDK extern returns."
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-016",
+              "title": "Invoke bound SDK externs from generated code"
+            }
+          ],
+          "id": "grp-b7ad2366",
+          "title": "Standard SDK Extern Bindings"
+        }
+      ],
+      "id": "grp-6c88dc5b",
+      "title": "Windows Native Code Generation and SDK"
+    },
+    {
+      "type": "group",
+      "description": "Owns the runtime representation and code generation for heap objects/arrays, method/constructor/indirect invocation, string values, stack-passed arguments, and exception unwinding in generated machine code (in-process and PE). It deliberately does not own type evaluation and semantic completeness (mapped/conditional types, overloads, argument checking, redeclaration/TDZ, await) \u00D4\u00C7\u00F6 proposed as the following Semantic Completion module \u00D4\u00C7\u00F6 nor tokenisation/parsing, except where a requirement explicitly extends IR instruction metadata.",
+      "children": [
+        {
+          "type": "group",
+          "description": "Heap allocation layout and member/index access for objects and arrays in generated machine code.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Generated code allocates header-layout objects/arrays (via VirtualAlloc) and loads/stores members/elements by static layout, executing under dotnet-testing.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-017-A",
+                  "description": "An object literal allocated in generated code stores and loads members by name with the expected values when executed"
+                },
+                {
+                  "id": "TR-017-B",
+                  "description": "An array literal allocated in generated code stores and loads elements by index with the expected values when executed"
+                },
+                {
+                  "id": "TR-017-C",
+                  "description": "Accessing a member outside an object\u0027s allocated layout fails compilation with a diagnostic naming the operation"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-017",
+              "title": "Allocate objects and arrays and access their members in generated code"
+            }
+          ],
+          "id": "grp-44facf73",
+          "title": "Object and Array Runtime"
+        },
+        {
+          "type": "group",
+          "description": "Method, constructor, indirect and stack-passed argument invocation in generated machine code.",
+          "children": [
+            {
+              "type": "requirement",
+              "description": "Generated code calls methods with the receiver bound, constructs objects through constructors, and calls function values indirectly, all executing under dotnet-testing.",
+              "acceptanceCriteria": [
+                {
+                  "id": "TR-018-A",
+                  "description": "A method call on an object executes with the receiver bound as the first argument"
+                },
+                {
+                  "id": "TR-018-B",
+                  "description": "A new expression executes the constructor and yields the constructed object when executed"
+                },
+                {
+                  "id": "TR-018-C",
+                  "description": "An indirect call through a function-valued variable executes the target function when executed"
+                }
+              ],
+              "verificationMode": "automated",
+              "id": "TR-018",
+              "title": "Invoke methods, constructors and indirect function values from generated code"
+            }
+          ],
+          "id": "grp-3d1d6cd8",
+          "title": "Invocation Runtime"
+        },
+        {
+          "type": "group",
+          "description": "String materialisation/operations and exception unwinding through generated frames.",
+          "children": [],
+          "id": "grp-335ebcb1",
+          "title": "Strings and Exception Runtime"
+        }
+      ],
+      "id": "grp-0ae4f1c9",
+      "title": "Runtime Objects, Strings and Calls"
+    }
+  ]
+}
