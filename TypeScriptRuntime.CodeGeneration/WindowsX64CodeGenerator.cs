@@ -109,14 +109,20 @@ public sealed class WindowsX64CodeGenerator
                         ClassName = instr.ObjectTypeName,
                     };
                     localLayouts[instr.Result] = layout;
-                    if (instr.ObjectTypeName is { } className && !classLayouts.ContainsKey(className))
+                    // Field-less allocations with a Name are prototype objects (TR-037),
+                    // not instance layouts for $this seeding.
+                    if (instr.ObjectTypeName is { } className && !classLayouts.ContainsKey(className)
+                        && !(instr.Name is not null && instr.FieldNames.Count == 0))
                         classLayouts[className] = layout;
                 }
                 // Object-literal methods: the stored function value's $this is this allocation.
+                // Field-less prototype allocations (TR-037) are excluded: their method
+                // stores must not seed $this with the empty prototype layout.
                 if (instr.Opcode == IrOpcode.StoreMember
                     && instr.Right is { Kind: IrOperandKind.FunctionReference, Name: { } methodName }
                     && instr.Left is { Kind: IrOperandKind.Register, Name: { } targetReg }
-                    && localLayouts.TryGetValue(targetReg, out var methodLayout))
+                    && localLayouts.TryGetValue(targetReg, out var methodLayout)
+                    && methodLayout.Fields.Count > 0)
                     thisLayoutsByFunction[methodName] = methodLayout;
             }
         }
@@ -154,6 +160,13 @@ public sealed class WindowsX64CodeGenerator
                 envFieldSet.Add(memberName);
         }
         string[] envFields = envFieldSet.ToArray();
+        // Class name -> heap slot holding its prototype object (TR-037), from
+        // instance allocations that recorded the class cell slot in Name.
+        var protoSlotByClass = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (IrInstruction instruction in module.Functions.SelectMany(f => f.AllInstructions))
+            if (instruction.Opcode == IrOpcode.AllocateObject && instruction.Name is { } protoSlot
+                && instruction.ObjectTypeName is { } className)
+                protoSlotByClass[className] = protoSlot;
         // Cell value types by slot name, from parameter/declaration annotations
         // anywhere in the module (TR-036): lets nested functions load captured
         // variables with the right numeric class.
@@ -171,7 +184,7 @@ public sealed class WindowsX64CodeGenerator
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString, moduleUsesPromises, envFields, envValueTypes);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString, moduleUsesPromises, envFields, envValueTypes, protoSlotByClass);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls, compiler.StringFixups));
@@ -385,7 +398,8 @@ public sealed class WindowsX64CodeGenerator
         Func<string, int> internStringBlob,
         bool emitMicrotaskDrain,
         IReadOnlyList<string> envFields,
-        IReadOnlyDictionary<string, NumType> envValueTypes)
+        IReadOnlyDictionary<string, NumType> envValueTypes,
+        IReadOnlyDictionary<string, string> protoSlotByClass)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
 
@@ -535,6 +549,10 @@ public sealed class WindowsX64CodeGenerator
         Add("$allResults");
         Add("$allIndex");
         Add("$allElem");
+        Add("$dynObj");
+        Add("$dynKey");
+        Add("$dynNode");
+        Add("$dynValue");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -1357,7 +1375,9 @@ public sealed class WindowsX64CodeGenerator
             AllocLayout layout = _regLayouts.GetValueOrDefault(instruction.Result)
                 ?? throw Unsupported(instruction);
             int headerCount = layout.IsArray ? instruction.ElementCount : layout.Fields.Count;
-            int totalSize = 16 + layout.Capacity * 8;
+            // Objects carry two extra trailing slots after the declared fields:
+            // dynamic-property map head and prototype pointer (TR-037).
+            int totalSize = 16 + layout.Capacity * 8 + (layout.IsArray ? 0 : 16);
 
             EmitXor32(Rcx);                                                              // rcx = 0 (lpAddress)
             EmitMovRegImm64(Rdx, totalSize);                                           // rdx = size
@@ -1367,7 +1387,28 @@ public sealed class WindowsX64CodeGenerator
 
             Emit(0x48, 0xC7, 0x00); EmitInt32(headerCount);                            // mov qword [rax], count
             Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32(layout.Capacity);                  // mov qword [rax+8], capacity
+            // Class instances: proto slot = prototype object from the class cell.
+            if (!layout.IsArray && instruction.Name is { } protoSlotName
+                && _slotOffsets.TryGetValue("$envSelf", out int protoEnvOff)
+                && EnvFieldIndex(protoSlotName) >= 0)
+            {
+                string skipLabel = NewLocalLabel("proto-skip");
+                EmitMovRegFromMem(Rcx, protoEnvOff);
+                EmitMovRegFromMemDisp(Rcx, Rcx, 16 + EnvFieldIndex(protoSlotName) * 8); // cell
+                EmitRegReg(0x85, Rcx, Rcx);
+                EmitJccLocal(0x4, skipLabel);                                          // je skip (no cell yet)
+                EmitMovRegFromMemDisp(Rdx, Rcx, 16);                                   // proto object
+                EmitMovMemDispFromReg(16 + (layout.Capacity + 1) * 8, Rax, Rdx);
+                MarkLocalLabel(skipLabel);
+            }
             EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+        }
+
+        private int EnvFieldIndex(string name)
+        {
+            for (int i = 0; i < envFields.Count; i++)
+                if (envFields[i] == name) return i;
+            return -1;
         }
 
         private static int FieldIndex(AllocLayout layout, string name)
@@ -1420,6 +1461,200 @@ public sealed class WindowsX64CodeGenerator
             for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
         }
 
+        // ---------- dynamic objects & prototypes (TR-037) ----------
+        // Every heap object carries two trailing slots after its declared
+        // fields: dynamic-map head at 16+count*8, prototype at 16+(count+1)*8
+        // (count = header[0]). Map nodes are {key(+16), value(+24), next(+32)}.
+
+        private int DynObjSlot => SlotOffset("$dynObj");
+        private int DynKeySlot => SlotOffset("$dynKey");
+        private int DynNodeSlot => SlotOffset("$dynNode");
+        private int DynValueSlot => SlotOffset("$dynValue");
+
+        /// <summary>rax = prototype object for a class slot name (0 when unset).</summary>
+        private void EmitLoadProtoObject(string slotName)
+        {
+            string skipLabel = NewLocalLabel("proto-obj-skip");
+            EmitMovRegFromMem(Rax, SlotOffset("$envSelf"));
+            EmitMovRegFromMemDisp(Rax, Rax, 16 + EnvFieldIndex(slotName) * 8); // cell
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, skipLabel);              // je skip (cell null)
+            EmitMovRegFromMemDisp(Rax, Rax, 16);       // cell.value = prototype object
+            MarkLocalLabel(skipLabel);
+        }
+
+        /// <summary>Resolve an object operand into $dynObj: class references resolve
+        /// to their prototype object, everything else loads the value.</summary>
+        private void EmitResolveDynObject(IrOperand operand, string operation)
+        {
+            if (operand.Kind == IrOperandKind.FunctionReference
+                && protoSlotByClass.TryGetValue(operand.Name!, out string? slotName))
+                EmitLoadProtoObject(slotName);
+            else
+                LoadIntOperand(operand, Rax, operation);
+            EmitMovMemFromReg(DynObjSlot, Rax);
+        }
+
+        /// <summary>rcx = qword index of the dyn-map slot (headerCount+2) or proto
+        /// slot (headerCount+3) for scale-8 addressing; rax = object (preserved).</summary>
+        private void EmitRuntimeDynDisp(bool proto)
+        {
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            Emit(0x48, 0x83, 0xC1, proto ? (byte)3 : (byte)2); // add rcx, 2 or 3
+        }
+
+        /// <summary>Branch to eqLabel when $dynNode's key string-equals $dynKey, else neLabel.</summary>
+        private void EmitDynKeyEquals(string eqLabel, string neLabel)
+        {
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 16);       // node key
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);        // lenA
+            EmitMovRegFromMem(Rdx, DynKeySlot);
+            EmitMovRegFromMemDisp(R8, Rdx, 0);         // lenB
+            EmitRegReg(0x39, Rcx, R8);                 // cmp rcx, r8
+            EmitJccLocal(0x5, neLabel);                // jne ne
+            EmitRegReg(0x01, Rcx, Rcx);                // byte count
+            EmitRegReg(0x89, Rsi, Rax);
+            Emit(0x48, 0x83, 0xC6, 0x10);              // add rsi, 16
+            EmitRegReg(0x89, Rdi, Rdx);
+            Emit(0x48, 0x83, 0xC7, 0x10);              // add rdi, 16
+            Emit(0xF3, 0xA6);                          // repe cmpsb
+            EmitJccLocal(0x4, eqLabel);                // je eq
+            EmitJmp(neLabel);
+        }
+
+        /// <summary>Branch to eqLabel when $dynKey string-equals the given literal.</summary>
+        private void EmitKeyEqualsLiteral(string literal, string eqLabel, string neLabel)
+        {
+            EmitMovRegFromMem(Rax, DynKeySlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovRegImm64(Rdx, literal.Length);
+            EmitRegReg(0x39, Rcx, Rdx);                // cmp rcx, rdx
+            EmitJccLocal(0x5, neLabel);                // jne ne
+            EmitRegReg(0x01, Rcx, Rcx);
+            EmitRegReg(0x89, Rsi, Rax);
+            Emit(0x48, 0x83, 0xC6, 0x10);              // add rsi, 16
+            EmitLeaString(Rdi, internStringBlob(literal));
+            Emit(0x48, 0x83, 0xC7, 0x10);              // add rdi, 16
+            Emit(0xF3, 0xA6);                          // repe cmpsb
+            EmitJccLocal(0x4, eqLabel);                // je eq
+            EmitJmp(neLabel);
+        }
+
+        /// <summary>Search $dynObj's dynamic map, then its prototype chain.
+        /// $dynNode = found node or 0. $dynObj ends at the last object searched.</summary>
+        private void EmitDynFindChain()
+        {
+            string objLoop = NewLocalLabel("dyn-obj-loop");
+            string nodeLoop = NewLocalLabel("dyn-node-loop");
+            string nextNode = NewLocalLabel("dyn-next-node");
+            string nextObj = NewLocalLabel("dyn-next-obj");
+            string found = NewLocalLabel("dyn-found");
+            string done = NewLocalLabel("dyn-done");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(DynNodeSlot, Rax);
+            MarkLocalLabel(objLoop);
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, done);                   // je done (null object; node==0)
+            EmitRuntimeDynDisp(false);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
+            EmitMovMemFromReg(DynNodeSlot, Rdx);
+            MarkLocalLabel(nodeLoop);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, nextObj);                // je nextObj (map exhausted)
+            EmitDynKeyEquals(found, nextNode);
+            MarkLocalLabel(nextNode);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitMovMemFromReg(DynNodeSlot, Rcx);
+            EmitJmp(nodeLoop);
+            MarkLocalLabel(nextObj);
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRuntimeDynDisp(true);                     // prototype slot disp
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
+            EmitMovMemFromReg(DynObjSlot, Rdx);
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccLocal(0x5, objLoop);                // jne objLoop (more prototype)
+            EmitJmp(done);
+            MarkLocalLabel(found);
+            MarkLocalLabel(done);
+        }
+
+        /// <summary>Search only $dynObj's own dynamic map (no prototype walk).</summary>
+        private void EmitDynFindOwn()
+        {
+            string nodeLoop = NewLocalLabel("dyn-own-loop");
+            string nextNode = NewLocalLabel("dyn-own-next");
+            string found = NewLocalLabel("dyn-own-found");
+            string done = NewLocalLabel("dyn-own-done");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(DynNodeSlot, Rax);
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRuntimeDynDisp(false);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
+            EmitMovMemFromReg(DynNodeSlot, Rdx);
+            MarkLocalLabel(nodeLoop);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, done);                   // je done (miss; node==0)
+            EmitDynKeyEquals(found, nextNode);
+            MarkLocalLabel(nextNode);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitMovMemFromReg(DynNodeSlot, Rcx);
+            EmitJmp(nodeLoop);
+            MarkLocalLabel(found);
+            MarkLocalLabel(done);
+        }
+
+        /// <summary>Store $dynValue under $dynKey in $dynObj's own map (allocating a node on miss).</summary>
+        private void EmitDynStore()
+        {
+            string allocLabel = NewLocalLabel("dyn-store-alloc");
+            string done = NewLocalLabel("dyn-store-done");
+            EmitDynFindOwn();
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, allocLabel);             // je alloc (miss)
+            EmitMovRegFromMem(Rcx, DynValueSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);       // existing node.value = $dynValue
+            EmitJmp(done);
+            MarkLocalLabel(allocLabel);
+            EmitAllocRaw(3, 3, 40);
+            EmitMovMemFromReg(DynNodeSlot, Rax);
+            EmitMovRegFromMem(Rcx, DynKeySlot);
+            EmitMovMemDispFromReg(16, Rax, Rcx);       // node.key
+            EmitMovRegFromMem(Rcx, DynValueSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);       // node.value
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRuntimeDynDisp(false);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);     // old head
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovMemDispFromReg(32, Rax, Rdx);       // node.next = old head
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRuntimeDynDisp(false);
+            EmitMovRegFromMem(Rdx, DynNodeSlot);
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);  // obj.dynHead = node
+            MarkLocalLabel(done);
+        }
+
+        /// <summary>Load a value's bits into $dynValue (floats travel as bit patterns).</summary>
+        private void EmitStoreDynValue(IrOperand value, string operation)
+        {
+            if (IsFloatOperand(value))
+            {
+                LoadFloatOperand(value, 0, operation);
+                Emit(0x66, Rex(w: true), 0x0F, 0x7E, ModRm(3, 0, Rax)); // movq rax, xmm0
+            }
+            else
+            {
+                LoadIntOperand(value, Rax, operation);
+            }
+            EmitMovMemFromReg(DynValueSlot, Rax);
+        }
+
         private void EmitLoadMember(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null || instruction.Name is null) throw Unsupported(instruction);
@@ -1432,25 +1667,68 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
-            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: false, instruction.Name);
-            int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
-            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
-            EmitMovRegFromMemDisp(Rax, Rax, disp);
-            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            AllocLayout? layout = OperandLayout(instruction.Left.Value);
+            if (layout is { IsArray: true })
+                throw Unsupported($"LoadMember '{instruction.Name}' on an array value", instruction);
+            if (layout is not null && layout.Fields.Contains(instruction.Name))
+            {
+                int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitMovRegFromMemDisp(Rax, Rax, disp);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                return;
+            }
+            // Dynamic path (TR-037): computed/unknown fields via the dyn map + prototype chain.
+            if (instruction.Name == "prototype"
+                && instruction.Left.Value.Kind == IrOperandKind.FunctionReference
+                && protoSlotByClass.TryGetValue(instruction.Left.Value.Name!, out string? protoSlotName))
+            {
+                EmitLoadProtoObject(protoSlotName);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                return;
+            }
+            int resultSlot = SlotOffset(instruction.Result);
+            string missLabel = NewLocalLabel("dyn-load-miss");
+            string doneLabel = NewLocalLabel("dyn-load-done");
+            EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
+            EmitLeaString(Rax, internStringBlob(instruction.Name));
+            EmitMovMemFromReg(DynKeySlot, Rax);
+            EmitDynFindChain();
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, missLabel);              // je miss (undefined)
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            EmitMovMemFromReg(resultSlot, Rcx);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(missLabel);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(resultSlot, Rax);
+            MarkLocalLabel(doneLabel);
         }
 
         private void EmitStoreMember(IrInstruction instruction)
         {
             if (instruction.Left is null || instruction.Right is null || instruction.Name is null) throw Unsupported(instruction);
-            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: false, instruction.Name);
-            int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
-            IrOperand value = instruction.Right.Value;
-            bool isFloat = IsFloatOperand(value);
-            if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
-            else LoadIntOperand(value, Rdx, OperationName(instruction));
-            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
-            if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
-            else EmitMovMemDispFromReg(disp, Rax, Rdx);
+            AllocLayout? layout = OperandLayout(instruction.Left.Value);
+            if (layout is { IsArray: true })
+                throw Unsupported($"StoreMember '{instruction.Name}' on an array value", instruction);
+            if (layout is not null && layout.Fields.Contains(instruction.Name))
+            {
+                int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
+                IrOperand value = instruction.Right.Value;
+                bool isFloat = IsFloatOperand(value);
+                if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
+                else LoadIntOperand(value, Rdx, OperationName(instruction));
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
+                else EmitMovMemDispFromReg(disp, Rax, Rdx);
+                return;
+            }
+            EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
+            EmitLeaString(Rax, internStringBlob(instruction.Name));
+            EmitMovMemFromReg(DynKeySlot, Rax);
+            EmitStoreDynValue(instruction.Right.Value, OperationName(instruction));
+            EmitDynStore();
         }
 
         private bool TryStaticIndex(IrOperand index, out int staticIndex)
@@ -1486,47 +1764,120 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
-            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: true, fieldName: "");
-            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
-            if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
+            AllocLayout? layout = OperandLayout(instruction.Left.Value);
+            if (layout is { IsArray: true })
             {
-                if (staticIndex >= layout.Capacity)
-                    throw Unsupported($"LoadIndex {staticIndex} outside array capacity {layout.Capacity}", instruction);
-                EmitMovRegFromMemDisp(Rax, Rax, 16 + staticIndex * 8);
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
+                {
+                    if (staticIndex >= layout.Capacity)
+                        throw Unsupported($"LoadIndex {staticIndex} outside array capacity {layout.Capacity}", instruction);
+                    EmitMovRegFromMemDisp(Rax, Rax, 16 + staticIndex * 8);
+                }
+                else
+                {
+                    LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
+                    EmitTrapIfIndexOutOfRange(Rax, Rcx);
+                    EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                }
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                return;
             }
-            else
+            // Computed property access on an object (TR-037): fixed fields match
+            // by runtime key first, then the dynamic map + prototype chain.
+            int dynResultSlot = SlotOffset(instruction.Result);
+            string dynDone = NewLocalLabel("dyn-index-load-done");
+            string dynMiss = NewLocalLabel("dyn-index-load-miss");
+            EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
+            LoadIntOperand(instruction.Right.Value, Rax, OperationName(instruction));
+            EmitMovMemFromReg(DynKeySlot, Rax);
+            if (layout is { IsArray: false })
             {
-                LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
-                EmitTrapIfIndexOutOfRange(Rax, Rcx);
-                EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                for (int fi = 0; fi < layout.Fields.Count; fi++)
+                {
+                    string fieldName = layout.Fields[fi];
+                    string foundLabel = NewLocalLabel("dyn-fixed-found");
+                    string nextLabel = NewLocalLabel("dyn-fixed-next");
+                    EmitKeyEqualsLiteral(fieldName, foundLabel, nextLabel);
+                    MarkLocalLabel(foundLabel);
+                    EmitMovRegFromMem(Rax, DynObjSlot);
+                    EmitMovRegFromMemDisp(Rcx, Rax, 16 + fi * 8);
+                    EmitMovMemFromReg(dynResultSlot, Rcx);
+                    EmitJmp(dynDone);
+                    MarkLocalLabel(nextLabel);
+                }
             }
-            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            EmitDynFindChain();
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, dynMiss);                // je miss (undefined)
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            EmitMovMemFromReg(dynResultSlot, Rcx);
+            EmitJmp(dynDone);
+            MarkLocalLabel(dynMiss);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(dynResultSlot, Rax);
+            MarkLocalLabel(dynDone);
         }
 
         private void EmitStoreIndex(IrInstruction instruction)
         {
             if (instruction.Left is null || instruction.Right is null || instruction.Arguments.Count == 0) throw Unsupported(instruction);
-            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: true, fieldName: "");
             IrOperand value = instruction.Arguments[0].Operand;
-            bool isFloat = IsFloatOperand(value);
-            if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
-            else LoadIntOperand(value, Rdx, OperationName(instruction));
-            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
-            if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
+            AllocLayout? layout = OperandLayout(instruction.Left.Value);
+            if (layout is { IsString: true })
+                throw Unsupported("StoreIndex on a string value", instruction);
+            if (layout is { IsArray: true })
             {
-                if (staticIndex >= layout.Capacity)
-                    throw Unsupported($"StoreIndex {staticIndex} outside array capacity {layout.Capacity}", instruction);
-                int disp = 16 + staticIndex * 8;
-                if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
-                else EmitMovMemDispFromReg(disp, Rax, Rdx);
+                bool isFloat = IsFloatOperand(value);
+                if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
+                else LoadIntOperand(value, Rdx, OperationName(instruction));
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
+                {
+                    if (staticIndex >= layout.Capacity)
+                        throw Unsupported($"StoreIndex {staticIndex} outside array capacity {layout.Capacity}", instruction);
+                    int disp = 16 + staticIndex * 8;
+                    if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
+                    else EmitMovMemDispFromReg(disp, Rax, Rdx);
+                }
+                else
+                {
+                    LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
+                    EmitTrapIfIndexOutOfRange(Rax, Rcx);
+                    if (isFloat) EmitMovsdMemIndexFromXmm(Rax, Rcx, 1, 16);
+                    else EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                }
+                return;
             }
-            else
+            // Computed property store on an object (TR-037).
+            string dynDone = NewLocalLabel("dyn-index-store-done");
+            EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
+            LoadIntOperand(instruction.Right.Value, Rax, OperationName(instruction));
+            EmitMovMemFromReg(DynKeySlot, Rax);
+            EmitStoreDynValue(value, OperationName(instruction));
+            if (layout is { IsArray: false })
             {
-                LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
-                EmitTrapIfIndexOutOfRange(Rax, Rcx);
-                if (isFloat) EmitMovsdMemIndexFromXmm(Rax, Rcx, 1, 16);
-                else EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                for (int fi = 0; fi < layout.Fields.Count; fi++)
+                {
+                    string fieldName = layout.Fields[fi];
+                    string foundLabel = NewLocalLabel("dyn-store-fixed-found");
+                    string nextLabel = NewLocalLabel("dyn-store-fixed-next");
+                    EmitKeyEqualsLiteral(fieldName, foundLabel, nextLabel);
+                    MarkLocalLabel(foundLabel);
+                    int disp = 16 + fi * 8;
+                    bool isFloat = IsFloatOperand(value);
+                    if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
+                    else LoadIntOperand(value, Rdx, OperationName(instruction));
+                    EmitMovRegFromMem(Rax, DynObjSlot);
+                    if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
+                    else EmitMovMemDispFromReg(disp, Rax, Rdx);
+                    EmitJmp(dynDone);
+                    MarkLocalLabel(nextLabel);
+                }
             }
+            EmitDynStore();
+            MarkLocalLabel(dynDone);
         }
 
         // ---------- strings (TR-019) ----------
@@ -1770,6 +2121,40 @@ public sealed class WindowsX64CodeGenerator
             EmitJmp(instruction.ElseBlock);
         }
 
+        /// <summary><c>left instanceof Class</c>: walk the prototype chain looking
+        /// for the class's prototype object (TR-037).</summary>
+        private void EmitInstanceOf(IrInstruction instruction, IrOperand left, IrOperand right, int resultOffset)
+        {
+            if (right.Kind != IrOperandKind.FunctionReference
+                || !protoSlotByClass.TryGetValue(right.Name!, out string? protoSlotName))
+                throw Unsupported("instanceof with a non-class right operand", instruction);
+            string loopLabel = NewLocalLabel("instanceof-loop");
+            string trueLabel = NewLocalLabel("instanceof-true");
+            string doneLabel = NewLocalLabel("instanceof-done");
+            EmitLoadProtoObject(protoSlotName);
+            EmitMovMemFromReg(SlotOffset("$concatL"), Rax);   // expected prototype
+            EmitXor32(Rax);
+            EmitMovMemFromReg(resultOffset, Rax);             // result = false
+            LoadIntOperand(left, Rax, OperationName(instruction));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, doneLabel);                     // je done (null)
+            EmitJumpIfNotPromiseLike(doneLabel);
+            MarkLocalLabel(loopLabel);
+            EmitRuntimeDynDisp(true);                            // rcx = proto slot disp
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);            // rdx = proto
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccLocal(0x4, doneLabel);                     // je done (chain ended)
+            EmitMovRegFromMem(Rcx, SlotOffset("$concatL"));
+            EmitRegReg(0x39, Rdx, Rcx);                       // cmp rdx, rcx
+            EmitJccLocal(0x4, trueLabel);                     // je true
+            EmitRegReg(0x89, Rax, Rdx);                       // rax = proto
+            EmitJmp(loopLabel);
+            MarkLocalLabel(trueLabel);
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(resultOffset, Rax);
+            MarkLocalLabel(doneLabel);
+        }
+
         private void EmitBinary(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null || instruction.Right is null || instruction.Operator is null)
@@ -1778,6 +2163,12 @@ public sealed class WindowsX64CodeGenerator
             IrOperand left = instruction.Left.Value;
             IrOperand right = instruction.Right.Value;
             int resultOffset = SlotOffset(instruction.Result);
+
+            if (op == TokenKind.KeywordInstanceOf)
+            {
+                EmitInstanceOf(instruction, left, right, resultOffset);
+                return;
+            }
 
             if (IsStringOperand(left) || IsStringOperand(right))
             {
@@ -3981,20 +4372,54 @@ public sealed class WindowsX64CodeGenerator
             int subAmount = CallFrameSubAmount(plans);
             EmitStackArguments(instruction, plans, subAmount);
 
+            // Method activations receive the caller's environment in r10 (TR-036);
+            // a closure found dynamically overrides it with its own env below.
+            if (_slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
+                EmitMovRegFromMem(R10, methodEnvOff);
+
             if (directName is null)
             {
                 // Load the function-valued field into rax BEFORE adjusting rsp
                 // (slot offsets are relative to the pre-shadow rsp).
-                if (layout is null || !layout.Fields.Contains(instruction.MethodName))
-                    throw Unsupported($"{OperationName(instruction)} on a value without a known method layout", instruction);
-                int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
-                LoadIntOperand(objOperand, Rax, OperationName(instruction));
-                EmitMovRegFromMemDisp(Rax, Rax, disp);
+                if (layout is not null && layout.Fields.Contains(instruction.MethodName))
+                {
+                    int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
+                    LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                    EmitMovRegFromMemDisp(Rax, Rax, disp);
+                }
+                else
+                {
+                    // Dynamic/prototype method lookup (TR-037): find the callable
+                    // in the dyn map chain; closures unwrap to {code, env}.
+                    string legacyLabel = NewLocalLabel("dyn-method-legacy");
+                    string readyLabel = NewLocalLabel("dyn-method-ready");
+                    string trapLabel = NewLocalLabel("dyn-method-trap");
+                    LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                    EmitMovMemFromReg(DynObjSlot, Rax);
+                    EmitLeaString(Rax, internStringBlob(instruction.MethodName));
+                    EmitMovMemFromReg(DynKeySlot, Rax);
+                    EmitDynFindChain();
+                    EmitMovRegFromMem(Rax, DynNodeSlot);
+                    EmitRegReg(0x85, Rax, Rax);
+                    EmitJccLocal(0x4, trapLabel);          // je trap (undefined method)
+                    EmitMovRegFromMemDisp(Rax, Rax, 24);   // value
+                    EmitMovRegFromMemDisp(Rcx, Rax, 0);
+                    EmitMovRegImm64(Rdx, 2);
+                    EmitRegReg(0x39, Rcx, Rdx);            // cmp rcx, rdx (closure header count)
+                    EmitJccLocal(0x5, legacyLabel);        // jne legacy
+                    EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                    EmitRegReg(0x39, Rcx, Rdx);            // cmp rcx, rdx (capacity 2)
+                    EmitJccLocal(0x5, legacyLabel);        // jne legacy
+                    EmitMovRegFromMemDisp(R10, Rax, 24);   // closure env
+                    EmitMovRegFromMemDisp(Rax, Rax, 16);   // closure code
+                    EmitJmp(readyLabel);
+                    MarkLocalLabel(legacyLabel);
+                    EmitJmp(readyLabel);
+                    MarkLocalLabel(trapLabel);
+                    Emit(0x0F, 0x0B);                      // ud2: calling an undefined method
+                    MarkLocalLabel(readyLabel);
+                }
             }
-
-            // Method activations receive the caller's environment in r10 (TR-036).
-            if (_slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
-                EmitMovRegFromMem(R10, methodEnvOff);
             EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
             if (directName is not null)
             {

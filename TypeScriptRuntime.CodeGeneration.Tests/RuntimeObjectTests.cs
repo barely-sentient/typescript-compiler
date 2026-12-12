@@ -50,11 +50,13 @@ public class RuntimeObjectTests
     [SpecificationTest("TR-017-C")]
     public void MemberOutsideAllocatedLayoutFailsNamingTheOperation()
     {
+        // Object fields outside the layout became dynamic in TR-037; named
+        // members on arrays remain diagnosed by name.
         var ex = Assert.Throws<MachineCodeException>(() => Compile("""
-            function f() { const o = { a: 1 }; o.b = 2; return o.a; }
+            function f() { const a = [1, 2]; return a.foo; }
             """));
 
-        Assert.Contains("StoreMember", ex.Message);
-        Assert.Contains("'b'", ex.Message);
+        Assert.Contains("LoadMember", ex.Message);
+        Assert.Contains("'foo'", ex.Message);
     }
 }

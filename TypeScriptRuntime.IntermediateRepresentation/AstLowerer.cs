@@ -191,6 +191,8 @@ internal sealed class AstLowerer
             }
             if (node is IdentifierNode && _declByNode.ContainsKey(node))
                 enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
+            if (node is ClassDeclarationNode or ClassExpressionNode)
+                enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
             foreach (AstNode child in node.Children) Walk(child);
             if (isFunctionLike) stack.RemoveAt(stack.Count - 1);
         }
@@ -206,6 +208,12 @@ internal sealed class AstLowerer
                 || InnermostFunctionOrGlobal(reference.Scope) != declFunc)
                 _heapDecls.Add(declaration);
         }
+
+        // Class declarations are heap-backed so their prototype objects have a
+        // well-known cell reachable from any function (TR-037).
+        foreach (SymbolDeclaration declaration in _declByNode.Values)
+            if (declaration.Kind == DeclarationKind.Class)
+                _heapDecls.Add(declaration);
 
         foreach (SymbolDeclaration declaration in _heapDecls)
         {
@@ -576,10 +584,10 @@ internal sealed class AstLowerer
     private string SlotForDecl(SymbolDeclaration declaration)
     {
         if (_slots.TryGetValue(declaration, out string? existing)) return existing;
-        string baseName = $"{declaration.Name}@{declaration.Node.Token.Start}";
-        int count = _slotNameCounts.GetValueOrDefault(baseName) + 1;
-        _slotNameCounts[baseName] = count;
-        string slot = count == 1 ? baseName : $"{baseName}${count}";
+        // Purely name@offset: the same declaration site reached via different
+        // SymbolDeclaration instances (e.g. a class also declared in its own
+        // class scope) must map to the same heap cell (TR-037).
+        string slot = $"{declaration.Name}@{declaration.Node.Token.Start}";
         _slots[declaration] = slot;
         return slot;
     }
@@ -968,18 +976,41 @@ internal sealed class AstLowerer
 
     private void LowerClassStatement(AstNode classNode, string? name)
     {
+        var members = classNode is ClassDeclarationNode c ? c.Members : ((ClassExpressionNode)classNode).Members;
         if (name is not null
             && _declByNode.TryGetValue(classNode, out var declaration)
             && _context.FunctionNames.TryGetValue(classNode, out string? ctorName))
         {
+            // Prototype object (TR-037): plain methods stored as dynamic entries
+            // on an initially field-less object, published into the class cell.
+            // (Constructor references still resolve via the Function operand, so
+            // `new C()` and direct calls are unaffected.)
+            string protoReg = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.AllocateObject, Result = protoReg, FieldNames = [],
+                ObjectTypeName = name, Name = SlotForDecl(declaration),
+            });
+            var proto = IrOperand.Register(protoReg);
+            foreach (AstNode member in members)
+            {
+                if (member is not MethodDefinitionNode method) continue;
+                if (method.Accessor is TokenKind.KeywordGet or TokenKind.KeywordSet) continue;
+                if (method.Modifiers.Contains(TokenKind.KeywordStatic)) continue;
+                string fullName = _context.FunctionNames.GetValueOrDefault(member, $"{name}.{method.Name}");
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreMember, Left = proto,
+                    Right = IrOperand.Function(fullName), Name = method.Name,
+                });
+            }
             _builder.Emit(new IrInstruction
             {
                 Opcode = IrOpcode.StoreVariable,
                 Name = SlotForDecl(declaration),
-                Left = IrOperand.Function(ctorName),
+                Left = proto,
             });
         }
-        var members = classNode is ClassDeclarationNode c ? c.Members : ((ClassExpressionNode)classNode).Members;
         foreach (AstNode member in members)
             if (member is StaticBlockNode staticBlock) LowerStatement(staticBlock.Body);
     }
@@ -2429,6 +2460,7 @@ internal sealed class AstLowerer
         IrOperand callee = LowerExpression(creation.Callee);
 
         string? className = null;
+        string? classSlotName = null;
         string[] fieldNames = [];
         if (creation.Callee is IdentifierNode id
             && _context.Scopes!.TryResolve(id, out var declaration) && declaration is not null
@@ -2436,13 +2468,14 @@ internal sealed class AstLowerer
         {
             className = declaration.Name;
             fieldNames = CollectClassFieldNames(declaration.Node);
+            classSlotName = SlotForDecl(declaration);
         }
 
         string thisRegister = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.AllocateObject, Result = thisRegister,
-            FieldNames = fieldNames, ObjectTypeName = className,
+            FieldNames = fieldNames, ObjectTypeName = className, Name = classSlotName,
         });
 
         var arguments = new List<IrArgument> { new(IrOperand.Register(thisRegister)) };

@@ -97,9 +97,16 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
         var activeSlots = new HashSet<string>(StringComparer.Ordinal);
         foreach (IrBasicBlock block in blocks)
         foreach (IrInstruction instruction in block.Instructions)
+        {
             if (instruction.Opcode == IrOpcode.LoadVariable && instruction.Name is not null)
                 activeSlots.Add(instruction.Name);
+            // The environment slot is also read by generated code that IR
+            // liveness cannot see (prototype loads, closure env capture) (TR-037).
+            if (instruction.Opcode == IrOpcode.StoreVariable && instruction.Name == "$envSelf")
+                activeSlots.Add("$envSelf");
+        }
 
+        bool envPinned = activeSlots.Contains("$envSelf");
         HashSet<IrInstruction> live;
         while (true)
         {
@@ -108,6 +115,7 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
             foreach (IrInstruction instruction in live)
                 if (instruction.Opcode == IrOpcode.LoadVariable && instruction.Name is not null)
                     loadedNow.Add(instruction.Name);
+            if (envPinned) loadedNow.Add("$envSelf");
             if (loadedNow.SetEquals(activeSlots)) break;
             activeSlots = loadedNow;
         }
