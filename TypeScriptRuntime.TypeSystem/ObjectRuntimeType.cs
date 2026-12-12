@@ -1,7 +1,8 @@
 namespace TypeScriptRuntime.TypeSystem;
 
-/// <summary>One laid-out object field: name, type, byte offset, and field size (TR-006-B).</summary>
-public sealed record FieldLayout(string Name, RuntimeType Type, int Offset)
+/// <summary>One laid-out object field: name, type, byte offset, and field size (TR-006-B).
+/// Readonly/optional modifiers are retained from signatures and mapped types (TR-027-B).</summary>
+public sealed record FieldLayout(string Name, RuntimeType Type, int Offset, bool IsReadonly = false, bool IsOptional = false)
 {
     public int Size => Type.Size;
 }
@@ -17,6 +18,11 @@ public sealed class ObjectRuntimeType : RuntimeType
     private readonly Dictionary<string, FieldLayout> _byName;
 
     public ObjectRuntimeType(IReadOnlyList<(string Name, RuntimeType Type)> fields)
+        : this(fields.Select(f => (f.Name, f.Type, false, false)).ToArray())
+    {
+    }
+
+    public ObjectRuntimeType(IReadOnlyList<(string Name, RuntimeType Type, bool IsReadonly, bool IsOptional)> fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
         var types = fields.Select(f => f.Type).ToArray();
@@ -25,7 +31,7 @@ public sealed class ObjectRuntimeType : RuntimeType
         _byName = new Dictionary<string, FieldLayout>(StringComparer.Ordinal);
         for (int i = 0; i < fields.Count; i++)
         {
-            var layout = new FieldLayout(fields[i].Name, fields[i].Type, offsets[i]);
+            var layout = new FieldLayout(fields[i].Name, fields[i].Type, offsets[i], fields[i].IsReadonly, fields[i].IsOptional);
             if (!_byName.TryAdd(fields[i].Name, layout))
                 throw new ArgumentException($"Duplicate field name '{fields[i].Name}' in object type.", nameof(fields));
             layouts[i] = layout;

@@ -24,7 +24,7 @@ public enum AstKind
     ArrayLiteral, AsExpression, NonNullExpression, ImportExpression, SequenceExpression,
     TypeReference, PrimitiveType, LiteralType, UnionType, IntersectionType, ArrayType,
     IndexedAccessType, TupleType, FunctionType, TypeQuery, ConditionalType, OperatorType,
-    ObjectType, PropertySignature, MethodSignature, CallSignature, RestType, OptionalType,
+    ObjectType, PropertySignature, MethodSignature, CallSignature, RestType, OptionalType, MappedType,
     NonNullType, TypeParameterDeclaration, TemplateLiteralType,
     JsxElement, JsxFragment, JsxAttribute, JsxSpreadAttribute, JsxExpressionContainer, JsxText,
 }
@@ -376,6 +376,23 @@ public sealed class IndexSignatureNode(Token token, ParameterNode parameter, Typ
     public override AstKind Kind => AstKind.IndexSignature;
     public ParameterNode Parameter { get; } = parameter;
     public TypeNode Type { get; } = type;
+}
+
+/// <summary>Mapped type: <c>{ [K in Keys as Remap]?: Value }</c> with optional
+/// readonly modifier. Modifiers are null when unspecified, true for
+/// <c>+</c>/bare form, false for <c>-</c> form (TR-027).</summary>
+public sealed class MappedTypeNode(
+    Token token, string keyParameterName, TypeNode keyType, TypeNode? keyRemapType,
+    TypeNode valueType, bool? readonlyModifier, bool? optionalModifier)
+    : AstNode(token, keyRemapType is null ? [keyType, valueType] : [keyType, keyRemapType, valueType])
+{
+    public override AstKind Kind => AstKind.MappedType;
+    public string KeyParameterName { get; } = keyParameterName;
+    public TypeNode KeyType { get; } = keyType;
+    public TypeNode? KeyRemapType { get; } = keyRemapType;
+    public TypeNode ValueType { get; } = valueType;
+    public bool? ReadonlyModifier { get; } = readonlyModifier;
+    public bool? OptionalModifier { get; } = optionalModifier;
 }
 
 public sealed class StaticBlockNode(Token token, BlockNode body) : AstNode(token, [body])

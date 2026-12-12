@@ -83,7 +83,7 @@ public sealed class IntersectionRuntimeType : RuntimeType
             foreach (var objectType in constituents.Cast<ObjectRuntimeType>())
             foreach (var field in objectType.Fields)
                 if (seen.Add(field.Name)) merged.Add(field);
-            MergedObject = new ObjectRuntimeType(merged.Select(f => (f.Name, f.Type)).ToArray());
+            MergedObject = new ObjectRuntimeType(merged.Select(f => (f.Name, f.Type, f.IsReadonly, f.IsOptional)).ToArray());
             Size = MergedObject.Size;
             Alignment = MergedObject.Alignment;
         }

@@ -798,20 +798,42 @@ public sealed class Parser
         while (!Is(TokenKind.RightBrace) && !Eof)
         {
             if (Match(TokenKind.Semicolon) || Match(TokenKind.Comma)) continue;
-            bool isReadonly = Match(TokenKind.KeywordReadonly);
+            bool? mappedReadonly = null;
+            if (Is(TokenKind.Plus) && PeekAt(1).Kind == TokenKind.KeywordReadonly) { Advance(); Advance(); mappedReadonly = true; }
+            else if (Is(TokenKind.Minus) && PeekAt(1).Kind == TokenKind.KeywordReadonly) { Advance(); Advance(); mappedReadonly = false; }
+            bool isReadonly = mappedReadonly == true || Match(TokenKind.KeywordReadonly);
+            if (mappedReadonly is null && isReadonly) mappedReadonly = true;
             Token memberToken = Current;
 
             if (Is(TokenKind.LeftBracket))
             {
                 Advance();
                 AstNode paramName = ParseName();
-                Expect(TokenKind.Colon, "index signature parameter");
-                TypeNode paramType = ParseType();
-                Expect(TokenKind.RightBracket, "index signature");
-                Expect(TokenKind.Colon, "index signature type");
-                var param = new ParameterNode(paramName.Token, paramName, paramType, null, false, false, [], []);
-                var indexSig = new IndexSignatureNode(memberToken, param, ParseType());
-                members.Add(indexSig);
+                if (Is(TokenKind.KeywordIn))
+                {
+                    Advance();
+                    TypeNode keyType = ParseType();
+                    TypeNode? keyRemap = null;
+                    if (Match(TokenKind.KeywordAs)) keyRemap = ParseType();
+                    Expect(TokenKind.RightBracket, "mapped type");
+                    bool? optionalModifier = null;
+                    if (Match(TokenKind.Plus)) { Expect(TokenKind.Question, "mapped type optional modifier"); optionalModifier = true; }
+                    else if (Match(TokenKind.Minus)) { Expect(TokenKind.Question, "mapped type optional modifier"); optionalModifier = false; }
+                    else if (Match(TokenKind.Question)) optionalModifier = true;
+                    Expect(TokenKind.Colon, "mapped type value");
+                    string keyName = paramName is IdentifierNode identifierName ? identifierName.Name : paramName.Token.Text;
+                    members.Add(new MappedTypeNode(memberToken, keyName, keyType, keyRemap, ParseType(), mappedReadonly, optionalModifier));
+                }
+                else
+                {
+                    Expect(TokenKind.Colon, "index signature parameter");
+                    TypeNode paramType = ParseType();
+                    Expect(TokenKind.RightBracket, "index signature");
+                    Expect(TokenKind.Colon, "index signature type");
+                    var param = new ParameterNode(paramName.Token, paramName, paramType, null, false, false, [], []);
+                    var indexSig = new IndexSignatureNode(memberToken, param, ParseType());
+                    members.Add(indexSig);
+                }
             }
             else if (Is(TokenKind.KeywordNew) && PeekAt(1).Kind == TokenKind.LeftParen)
             {

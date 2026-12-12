@@ -184,4 +184,60 @@ public class RuntimeTypeTests
         var converter = new ParsedTypeConverter(name => name == "Shape" ? shape : null);
         Assert.Same(shape, ConvertAlias("type S = Shape;", converter));
     }
+
+    [Fact]
+    [SpecificationTest("TR-027-A")]
+    public void MappedTypeOverConcreteUnionConvertsToObjectWithMappedFields()
+    {
+        var converted = ConvertAlias("type M = { [K in \"a\" | \"bb\"]: number };");
+
+        var obj = Assert.IsType<ObjectRuntimeType>(converted);
+        Assert.Equal(["a", "bb"], obj.Fields.Select(f => f.Name).ToArray());
+        Assert.All(obj.Fields, f => Assert.Same(PrimitiveTypes.Number, f.Type));
+        Assert.Equal(16, obj.Size); // two number fields at offsets 0 and 8
+    }
+
+    [Fact]
+    [SpecificationTest("TR-027-A")]
+    public void MappedTypeSubstitutesKeyParameterInValueType()
+    {
+        var program = AstParser.Parse("""
+            type Shape = { width: number; height: string };
+            type M = { [K in "width" | "height"]: Shape[K] };
+            """);
+        var alias = Assert.IsType<TypeAliasDeclarationNode>(program.Statements[^1]);
+        var converted = new ParsedTypeConverter(name => name == "Shape"
+            ? new ObjectRuntimeType([("width", PrimitiveTypes.Number), ("height", PrimitiveTypes.String)])
+            : null).Convert(alias.Type);
+
+        var obj = Assert.IsType<ObjectRuntimeType>(converted);
+        Assert.Equal(["width", "height"], obj.Fields.Select(f => f.Name).ToArray());
+        Assert.Same(PrimitiveTypes.Number, obj.GetField("width")!.Type);
+        Assert.Same(PrimitiveTypes.String, obj.GetField("height")!.Type);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-027-B")]
+    public void MappedTypeModifiersAreRetainedOnConvertedFields()
+    {
+        var converted = ConvertAlias("type M = { +readonly [K in \"x\"]?: boolean; -readonly [J in \"y\"]: string };");
+
+        var obj = Assert.IsType<ObjectRuntimeType>(converted);
+        var x = obj.GetField("x");
+        Assert.NotNull(x);
+        Assert.True(x.IsReadonly);
+        Assert.True(x.IsOptional);
+        var y = obj.GetField("y");
+        Assert.NotNull(y);
+        Assert.False(y.IsReadonly);
+        Assert.False(y.IsOptional);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-027-A")]
+    public void MappedTypeWithoutConcreteKeysFailsLoudly()
+    {
+        var ex = Assert.Throws<NotSupportedException>(() => ConvertAlias("type M = { [K in string]: number };"));
+        Assert.Contains("Mapped type", ex.Message);
+    }
 }
