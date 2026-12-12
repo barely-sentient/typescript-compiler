@@ -32,6 +32,27 @@ public class CodeGenerationTests
 
     [Fact]
     [SpecificationTest("TR-012-A")]
+    public void AnnotatedNumberLoopVariableUsedAsIndexExecutes()
+    {
+        var image = Compile("""
+            function run(): number {
+                const a = [10, 20, 30, 40];
+                let s = 0;
+                for (let i: number = 0; i < 4; i++) { s += a[i]; }
+                let t = 0;
+                for (let i: number = 0; i < 3; i++) {
+                    for (let j: number = 0; j < 3; j++) { t += i * 10 + j; }
+                }
+                return s + t;
+            }
+            """);
+
+        double result = NativeExecution.Execute<FloatFunc, double>(image, "run", f => f());
+        Assert.Equal(199.0, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-012-A")]
     public void DirectCallBetweenFunctionsExecutes()
     {
         var image = Compile("""

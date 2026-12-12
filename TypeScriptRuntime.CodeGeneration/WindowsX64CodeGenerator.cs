@@ -1346,10 +1346,47 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        /// <summary>Load an operand as int64, converting float-typed operands via
+        /// cvttsd2si (mixed int/float arithmetic coherence, residual cleanup).</summary>
+        private void LoadIntConverted(IrOperand operand, int reg, string operation)
+        {
+            if (IsFloatOperand(operand))
+            {
+                LoadFloatOperand(operand, 0, operation);
+                Emit(0xF2, Rex(w: true, b: reg >= 8), 0x0F, 0x2C, ModRm(3, 0, reg)); // cvttsd2si reg, xmm0
+            }
+            else LoadIntOperand(operand, reg, operation);
+        }
+
+        /// <summary>Load an operand as double in xmm, converting int-typed operands
+        /// via cvtsi2sd (mixed int/float arithmetic coherence).</summary>
+        private void LoadFloatConverted(IrOperand operand, int xmm, string operation)
+        {
+            if (IsFloatOperand(operand)) LoadFloatOperand(operand, xmm, operation);
+            else
+            {
+                LoadIntOperand(operand, Rax, operation);
+                Emit(0xF2, 0x48, 0x0F, 0x2A, ModRm(3, xmm, Rax)); // cvtsi2sd xmmN, rax
+            }
+        }
+
         private void StoreOperandToSlot(string slot, IrOperand operand, string operation)
         {
             int offset = SlotOffset(slot);
-            if (IsFloatOperand(operand))
+            bool valueIsFloat = IsFloatOperand(operand);
+            NumType slotType = _slotTypes.GetValueOrDefault(slot);
+            bool slotIsFloat = slotType == NumType.Float;
+            if (valueIsFloat && slotType == NumType.Int)
+            {
+                LoadIntConverted(operand, Rax, operation);
+                EmitMovMemFromReg(offset, Rax);
+            }
+            else if (slotIsFloat && !valueIsFloat)
+            {
+                LoadFloatConverted(operand, 0, operation);
+                EmitMovsdMemFromXmm(offset, 0);
+            }
+            else if (valueIsFloat)
             {
                 LoadFloatOperand(operand, 0, operation);
                 EmitMovsdMemFromXmm(offset, 0);
@@ -1500,9 +1537,9 @@ public sealed class WindowsX64CodeGenerator
                 {
                     if (instruction.Left is null) throw Unsupported(instruction);
                     if (TypeOfRuntime(function.ReturnType) == NumType.Float)
-                        LoadFloatOperand(instruction.Left.Value, 0, "Return");
+                        LoadFloatConverted(instruction.Left.Value, 0, "Return");
                     else
-                        LoadIntOperand(instruction.Left.Value, Rax, "Return");
+                        LoadIntConverted(instruction.Left.Value, Rax, "Return");
                     EmitEpilogue();
                     break;
                 }
@@ -2563,8 +2600,9 @@ public sealed class WindowsX64CodeGenerator
                 return;
             }
 
-            LoadIntOperand(left, Rax, OperationName(instruction));
-            LoadIntOperand(right, Rcx, OperationName(instruction));
+            // Right first: float→int conversion of a constant clobbers rax.
+            LoadIntConverted(right, Rcx, OperationName(instruction));
+            LoadIntConverted(left, Rax, OperationName(instruction));
             switch (op)
             {
                 case TokenKind.Plus: EmitRegReg(0x01, Rax, Rcx); break;
@@ -2612,8 +2650,8 @@ public sealed class WindowsX64CodeGenerator
             bool isComparison = IsComparison(op);
             if (!isComparison && op is not (TokenKind.Plus or TokenKind.Minus or TokenKind.Star or TokenKind.Slash))
                 throw Unsupported(instruction);
-            LoadFloatOperand(left, 0, OperationName(instruction));
-            LoadFloatOperand(right, 1, OperationName(instruction));
+            LoadFloatConverted(left, 0, OperationName(instruction));
+            LoadFloatConverted(right, 1, OperationName(instruction));
             if (isComparison)
             {
                 Emit(0x31, 0xC0);             // xor eax, eax (before comisd: xor would clobber its flags)
