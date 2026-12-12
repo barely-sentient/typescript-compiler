@@ -28,14 +28,17 @@ public class LoweringTests
             """);
 
         var main = Function(module, "$main");
-        // 1 + 2 folds to a Constant (TR-010) and its orphaned operand constants are
-        // eliminated (TR-011); x += 3 stays Binary (x is a variable load);
-        // y's DeclareVariable is dead (never loaded) and eliminated (TR-011).
-        Assert.Equal(
-            [IrOpcode.Constant, IrOpcode.StoreVariable,
-             IrOpcode.LoadVariable, IrOpcode.Constant, IrOpcode.Binary, IrOpcode.StoreVariable,
-             IrOpcode.Return],
-            main.AllInstructions.Select(i => i.Opcode).ToArray());
+        // Globals live in heap cells (TR-036): $main opens with the global-env
+        // init, x's declaration stores through its cell, and x += 3 loads/stores
+        // the cell around the Binary. 1 + 2 folds to a Constant (TR-010).
+        var instructions = main.AllInstructions.ToArray();
+        Assert.Equal(IrOpcode.Call, instructions[0].Opcode); // $envGlobal
+        Assert.Equal(IrOpcode.StoreVariable, instructions[1].Opcode); // $envSelf
+        Assert.Contains(instructions, i => i.Opcode == IrOpcode.Constant);
+        Assert.Contains(instructions, i => i.Opcode == IrOpcode.StoreMember && i.Name == "value");
+        Assert.DoesNotContain(instructions, i => i.Opcode == IrOpcode.LoadVariable
+            && i.Name is not null && i.Name.StartsWith("x@", StringComparison.Ordinal));
+        Assert.Contains(instructions, i => i.Opcode == IrOpcode.Return);
         var binary = main.AllInstructions.First(i => i.Opcode == IrOpcode.Binary);
         Assert.Equal(TokenKind.Plus, binary.Operator);
     }
@@ -127,9 +130,10 @@ public class LoweringTests
         Assert.Contains(add.AllInstructions, i => i.Opcode == IrOpcode.Return);
 
         var main = Function(module, "$main");
-        var call = Assert.Single(main.AllInstructions, i => i.Opcode == IrOpcode.Call);
-        Assert.Equal(IrOperandKind.FunctionReference, call.Left!.Value.Kind);
-        Assert.Equal("add", call.Left!.Value.Name);
+        // The only user call is to the add closure loaded from its variable cell
+        // (the $envGlobal init call is excluded); env travels in r10, not IR args.
+        var call = Assert.Single(main.AllInstructions, i => i.Opcode == IrOpcode.Call
+            && i.Left is { Kind: IrOperandKind.Register });
         Assert.Equal(2, call.Arguments.Count);
     }
 

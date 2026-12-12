@@ -130,6 +130,95 @@ internal sealed class AstLowerer
                 _builtinImports[specifier.LocalName] = (module, specifier.ImportedName);
         }
         CollectExecutorParams(context.Program);
+        ComputeCaptureUniverse(context.Program);
+        _needsClosures = _envFields.Length > 0 || AstUsesPromises(context.Program);
+    }
+
+    /// <summary>Closures/env-init are only needed when the module captures or
+    /// shares variables, or uses promises/async (whose callbacks the drain
+    /// invokes as closures); otherwise lowering keeps the legacy shape
+    /// bit-for-bit (TR-036).</summary>
+    private bool _needsClosures;
+
+    private bool AstUsesPromises(AstNode node)
+    {
+        bool found = node switch
+        {
+            AwaitExpressionNode => true,
+            FunctionDeclarationNode f => f.IsAsync,
+            FunctionExpressionNode f => f.IsAsync,
+            ArrowFunctionExpressionNode a => a.IsAsync,
+            MethodDefinitionNode m => m.IsAsync,
+            MethodPropertyNode m => m.IsAsync,
+            MemberExpressionNode { PropertyName: "then" or "catch" or "finally" } => true,
+            IdentifierNode id => BuiltinModuleOf(id) == "Promise",
+            _ => false,
+        };
+        return found || node.Children.Any(AstUsesPromises);
+    }
+
+    // ---------- heap-environment capture analysis (TR-036) ----------
+
+    private readonly HashSet<SymbolDeclaration> _heapDecls = [];
+    private readonly HashSet<string> _heapSlots = new(StringComparer.Ordinal);
+    private string[] _envFields = [];
+    private readonly Dictionary<AstNode, int> _functionDepth = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<AstNode, List<SymbolDeclaration>> _ownCapturedByFunction = new(ReferenceEqualityComparer.Instance);
+    private int _entrySkipCount;
+
+    private static LexicalScope InnermostFunctionOrGlobal(LexicalScope scope)
+    {
+        for (LexicalScope? current = scope; current is not null; current = current.Parent)
+            if (current.Kind is ScopeKind.Function or ScopeKind.Global)
+                return current;
+        return scope;
+    }
+
+    private void ComputeCaptureUniverse(ProgramNode program)
+    {
+        // AST walk: function nesting depth per function-like node, and the
+        // enclosing function-like node for every declaration pattern node.
+        var enclosingByDeclNode = new Dictionary<AstNode, AstNode?>(ReferenceEqualityComparer.Instance);
+        var stack = new List<AstNode>();
+        void Walk(AstNode node)
+        {
+            bool isFunctionLike = node is FunctionDeclarationNode or FunctionExpressionNode
+                or ArrowFunctionExpressionNode or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode;
+            if (isFunctionLike)
+            {
+                _functionDepth[node] = stack.Count;
+                stack.Add(node);
+            }
+            if (node is IdentifierNode && _declByNode.ContainsKey(node))
+                enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
+            foreach (AstNode child in node.Children) Walk(child);
+            if (isFunctionLike) stack.RemoveAt(stack.Count - 1);
+        }
+        Walk(program);
+
+        foreach (ResolvedIdentifier reference in _scopes.References)
+        {
+            SymbolDeclaration declaration = reference.Declaration;
+            if (declaration.Node is ProgramNode) continue; // ambient globals are not variables
+            if (declaration.Kind is DeclarationKind.Function or DeclarationKind.Class or DeclarationKind.ImportBinding) continue;
+            LexicalScope declFunc = InnermostFunctionOrGlobal(declaration.Scope);
+            if (declFunc.Kind == ScopeKind.Global
+                || InnermostFunctionOrGlobal(reference.Scope) != declFunc)
+                _heapDecls.Add(declaration);
+        }
+
+        foreach (SymbolDeclaration declaration in _heapDecls)
+        {
+            _heapSlots.Add(SlotForDecl(declaration));
+            if (InnermostFunctionOrGlobal(declaration.Scope).Kind == ScopeKind.Global) continue;
+            if (enclosingByDeclNode.TryGetValue(declaration.Node, out var owner) && owner is not null)
+            {
+                if (!_ownCapturedByFunction.TryGetValue(owner, out var list))
+                    _ownCapturedByFunction[owner] = list = [];
+                list.Add(declaration);
+            }
+        }
+        _envFields = _heapSlots.OrderBy(s => s, StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>Pre-scan for `new Promise(executor)` sites so executor bodies know
@@ -207,12 +296,15 @@ internal sealed class AstLowerer
     {
         _builder = new FunctionBuilder("$main", returnType: null);
         _builder.InitCurrent();
+        _entrySkipCount = 0;
+        EmitEnvironmentInit(_context.Program, isMain: true);
         foreach (AstNode statement in _context.Program.Statements) LowerStatement(statement);
         FinishFunction();
     }
 
     private void FinishFunction()
     {
+        TransformHeapAccesses();
         if (!_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
         _functions.Add(_builder.Build());
     }
@@ -224,18 +316,24 @@ internal sealed class AstLowerer
             case FunctionDeclarationNode function:
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
                 _builder.InitCurrent();
+                _entrySkipCount = 0;
+                EmitEnvironmentInit(function, isMain: false);
                 SetupParameters(function.Parameters);
                 LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
                 break;
             case FunctionExpressionNode function:
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
                 _builder.InitCurrent();
+                _entrySkipCount = 0;
+                EmitEnvironmentInit(function, isMain: false);
                 SetupParameters(function.Parameters);
                 LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
                 break;
             case ArrowFunctionExpressionNode arrow:
                 _builder = new FunctionBuilder(name, SafeConvert(arrow.ReturnType));
                 _builder.InitCurrent();
+                _entrySkipCount = 0;
+                EmitEnvironmentInit(arrow, isMain: false);
                 SetupParameters(arrow.Parameters);
                 LowerFunctionBody(arrow.IsAsync, () =>
                 {
@@ -247,6 +345,8 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
+                _entrySkipCount = 0;
+                EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
                 LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method);
                 break;
@@ -254,6 +354,8 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
+                _entrySkipCount = 0;
+                EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
                 LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method);
                 break;
@@ -261,6 +363,8 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, returnType: null);
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
+                _entrySkipCount = 0;
+                EmitEnvironmentInit(ctor, isMain: false);
                 SetupParameters(ctor.Parameters);
                 LowerBody(ctor.Body);
                 break;
@@ -274,6 +378,127 @@ internal sealed class AstLowerer
     {
         if (body is null) return;
         foreach (AstNode statement in body.Statements) LowerStatement(statement);
+    }
+
+    private static IReadOnlyList<ParameterNode> ParametersOf(AstNode node) => node switch
+    {
+        FunctionDeclarationNode function => function.Parameters,
+        FunctionExpressionNode function => function.Parameters,
+        ArrowFunctionExpressionNode arrow => arrow.Parameters,
+        MethodDefinitionNode method => method.Parameters,
+        MethodPropertyNode method => method.Parameters,
+        ConstructorDefinitionNode ctor => ctor.Parameters,
+        _ => [],
+    };
+
+    /// <summary>Heap-environment activation (TR-036): build this activation's env
+    /// object by copying cell pointers from the incoming env (r10-stored $envSelf
+    /// for nested functions, the cached global env for top-level ones), allocate
+    /// cells for declarations captured by nested functions, and seed captured
+    /// parameters from their frame slots. $main adopts the global env directly.</summary>
+    private void EmitEnvironmentInit(AstNode node, bool isMain)
+    {
+        if (!_needsClosures)
+        {
+            _entrySkipCount = _builder.Current.Instructions.Count;
+            return;
+        }
+        // Emitted whenever closures are in play (even with an empty field
+        // universe) so $envSelf exists and function values are uniformly
+        // closures the drain can call (TR-036).
+        if (isMain)
+        {
+            IrOperand globalEnv = EmitFsSpecialCall("$envGlobal");
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$envSelf", Left = globalEnv });
+            _entrySkipCount = _builder.Current.Instructions.Count;
+            return;
+        }
+
+        bool topLevel = !_functionDepth.TryGetValue(node, out int depth) || depth == 0;
+        IrOperand incoming = topLevel
+            ? EmitFsSpecialCall("$envGlobal")
+            : EmitLoadSlotOperand("$envSelf");
+
+        string envReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = envReg, FieldNames = _envFields });
+        var envOperand = IrOperand.Register(envReg);
+        foreach (string field in _envFields)
+        {
+            string tmp = _builder.NewRegister();
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = tmp, Left = incoming, Name = field });
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = envOperand, Right = IrOperand.Register(tmp), Name = field });
+        }
+
+        if (_ownCapturedByFunction.TryGetValue(node, out var own))
+        {
+            var paramSlots = new Dictionary<AstNode, string>(ReferenceEqualityComparer.Instance);
+            foreach (ParameterNode parameter in ParametersOf(node))
+                if (parameter.Name is IdentifierNode pattern)
+                    paramSlots[pattern] = SlotForPattern(pattern);
+            foreach (SymbolDeclaration declaration in own)
+            {
+                string cell = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = cell, FieldNames = ["value"] });
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreMember, Left = envOperand,
+                    Right = IrOperand.Register(cell), Name = SlotForDecl(declaration),
+                });
+                if (paramSlots.TryGetValue(declaration.Node, out string? paramSlot))
+                {
+                    string value = _builder.NewRegister();
+                    _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = value, Name = paramSlot });
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(cell),
+                        Right = IrOperand.Register(value), Name = "value",
+                    });
+                }
+            }
+        }
+
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$envSelf", Left = envOperand });
+        _entrySkipCount = _builder.Current.Instructions.Count;
+    }
+
+    /// <summary>Rewrite loads/stores of heap-backed declarations (globals and
+    /// cross-function captures) into cell accesses through $envSelf (TR-036).
+    /// The entry prefix (environment init) is exempt so parameter seeding reads
+    /// frame slots directly.</summary>
+    private void TransformHeapAccesses()
+    {
+        if (_heapSlots.Count == 0) return;
+        for (int b = 0; b < _builder.Blocks.Count; b++)
+        {
+            BlockBuilder block = _builder.Blocks[b];
+            var rebuilt = new List<IrInstruction>(block.Instructions.Count);
+            for (int i = 0; i < block.Instructions.Count; i++)
+            {
+                IrInstruction instruction = block.Instructions[i];
+                bool skip = b == 0 && i < _entrySkipCount;
+                if (!skip && instruction.Opcode == IrOpcode.LoadVariable
+                    && instruction.Name is { } loadSlot && _heapSlots.Contains(loadSlot) && instruction.Result is not null)
+                {
+                    string envReg = _builder.NewRegister();
+                    string cellReg = _builder.NewRegister();
+                    rebuilt.Add(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = envReg, Name = "$envSelf" });
+                    rebuilt.Add(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = cellReg, Left = IrOperand.Register(envReg), Name = loadSlot });
+                    rebuilt.Add(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = instruction.Result, Left = IrOperand.Register(cellReg), Name = "value" });
+                }
+                else if (!skip && instruction.Opcode == IrOpcode.StoreVariable
+                    && instruction.Name is { } storeSlot && _heapSlots.Contains(storeSlot) && instruction.Left is not null)
+                {
+                    string envReg = _builder.NewRegister();
+                    string cellReg = _builder.NewRegister();
+                    rebuilt.Add(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = envReg, Name = "$envSelf" });
+                    rebuilt.Add(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = cellReg, Left = IrOperand.Register(envReg), Name = storeSlot });
+                    rebuilt.Add(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(cellReg), Right = instruction.Left, Name = "value" });
+                }
+                else rebuilt.Add(instruction);
+            }
+            block.Instructions.Clear();
+            block.Instructions.AddRange(rebuilt);
+        }
     }
 
     /// <summary>Async function wrapping (TR-034): allocate the result promise up
@@ -1255,7 +1480,7 @@ internal sealed class AstLowerer
                 string result = _builder.NewRegister();
                 _builder.Emit(new IrInstruction
                 {
-                    Opcode = IrOpcode.Call, Result = result, Left = tag, Arguments = arguments, IsOptional = tagged.IsOptional,
+                    Opcode = IrOpcode.Call, Result = result, Left = tag, Arguments = arguments, IsOptional = tagged.IsOptional, CalleeIsClosure = _needsClosures,
                 });
                 return IrOperand.Register(result);
             }
@@ -1356,7 +1581,10 @@ internal sealed class AstLowerer
                 return target;
             }
             case FunctionExpressionNode or ArrowFunctionExpressionNode:
-                return IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
+            {
+                var codeOperand = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
+                return _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+            }
             case ClassExpressionNode:
                 return IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
             case AsExpressionNode asExpression:
@@ -1420,19 +1648,39 @@ internal sealed class AstLowerer
 
     private IrOperand LowerIdentifier(IdentifierNode identifier) => LowerIdentifierFromDecl(ResolveDecl(identifier));
 
+    /// <summary>Materialize a function value as a closure object {code, env}
+    /// capturing the current environment (TR-036).</summary>
+    private IrOperand EmitClosureValue(IrOperand codeOperand)
+    {
+        string closureReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.AllocateObject, Result = closureReg, FieldNames = ["code", "env"],
+        });
+        var target = IrOperand.Register(closureReg);
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = target, Right = codeOperand, Name = "code" });
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.StoreMember, Left = target,
+            Right = EmitLoadSlotOperand("$envSelf"), Name = "env",
+        });
+        return target;
+    }
+
     private IrOperand LowerIdentifierFromDecl(SymbolDeclaration declaration)
     {
         if (declaration.Kind == DeclarationKind.Function
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? functionName))
-            return IrOperand.Function(functionName);
+        {
+            var codeOperand = IrOperand.Function(functionName);
+            return _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+        }
         if (declaration.Kind == DeclarationKind.Function
             && declaration.Node is FunctionDeclarationNode { Body: null })
             return IrOperand.Function(declaration.Name); // declare/extern: bound at codegen (TR-015)
         if (declaration.Kind == DeclarationKind.Class
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? ctorName))
             return IrOperand.Function(ctorName);
-        if (_context.FunctionNames.TryGetValue(declaration.Node, out string? variableFunction))
-            return IrOperand.Function(variableFunction);
         if (declaration.Kind == DeclarationKind.ImportBinding && _builtinImports.ContainsKey(declaration.Name))
             throw new IrLoweringException(declaration.Node,
                 $"Builtin import binding '{declaration.Name}' has no standalone runtime value in this slice; call it directly (member or named form) (TR-025).");
@@ -1603,7 +1851,7 @@ internal sealed class AstLowerer
             string taggedResult = _builder.NewRegister();
             _builder.Emit(new IrInstruction
             {
-                Opcode = IrOpcode.Call, Result = taggedResult, Left = current,
+                Opcode = IrOpcode.Call, Result = taggedResult, Left = current, CalleeIsClosure = _needsClosures,
                 Arguments = taggedArgs, IsOptional = link.Tagged.IsOptional,
             });
             return IrOperand.Register(taggedResult);
@@ -1624,7 +1872,7 @@ internal sealed class AstLowerer
             string result = _builder.NewRegister();
             _builder.Emit(new IrInstruction
             {
-                Opcode = IrOpcode.Call, Result = result, Left = calleeOperand,
+                Opcode = IrOpcode.Call, Result = result, Left = calleeOperand, CalleeIsClosure = _needsClosures,
                 Arguments = arguments, IsOptional = link.Call.IsOptional,
             });
             return IrOperand.Register(result);
@@ -1875,11 +2123,22 @@ internal sealed class AstLowerer
         }
         else
         {
-            IrOperand callee = LowerExpression(call.Callee);
+            // Direct calls to known function declarations stay direct (float-demand
+            // inference keys off the callee name); the environment still travels
+            // in r10 (TR-036). Everything else evaluates to a closure value.
+            IrOperand callee;
+            if (call.Callee is IdentifierNode directId
+                && _scopes.TryResolve(directId, out var directDecl) && directDecl is not null
+                && directDecl.Node is FunctionDeclarationNode or FunctionExpressionNode
+                && _context.FunctionNames.TryGetValue(directDecl.Node, out var directName))
+                callee = IrOperand.Function(directName);
+            else
+                callee = LowerExpression(call.Callee);
             instruction = new IrInstruction
             {
                 Opcode = IrOpcode.Call, Result = _builder.NewRegister(), Left = callee,
                 Arguments = arguments, IsNew = isNew, IsOptional = call.IsOptional,
+                CalleeIsClosure = _needsClosures && callee.Kind != IrOperandKind.FunctionReference,
             };
         }
         _builder.Emit(instruction);
@@ -2063,7 +2322,7 @@ internal sealed class AstLowerer
         string callbackResult = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
-            Opcode = IrOpcode.Call, Result = callbackResult, Left = callback,
+            Opcode = IrOpcode.Call, Result = callbackResult, Left = callback, CalleeIsClosure = _needsClosures,
             Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
         });
         return UndefinedOperand(); // fs.readFile itself returns undefined in Node
@@ -2131,7 +2390,7 @@ internal sealed class AstLowerer
         string executorResult = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
-            Opcode = IrOpcode.Call, Result = executorResult, Left = executor,
+            Opcode = IrOpcode.Call, Result = executorResult, Left = executor, CalleeIsClosure = _needsClosures,
             Arguments = [new IrArgument(resolveObject), new IrArgument(rejectObject)],
         });
         EmitPopHandler(handlerSlot);
@@ -2196,7 +2455,7 @@ internal sealed class AstLowerer
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
-            Opcode = IrOpcode.Call, Result = result, Left = callee, Arguments = arguments, IsNew = true,
+            Opcode = IrOpcode.Call, Result = result, Left = callee, Arguments = arguments, IsNew = true, CalleeIsClosure = _needsClosures,
         });
         return IrOperand.Register(result);
     }
@@ -2355,6 +2614,7 @@ internal sealed class AstLowerer
             Opcode = IrOpcode.Call, Result = result,
             Left = calleeOperand,
             Arguments = arguments,
+            CalleeIsClosure = _needsClosures && calleeOperand.Kind != IrOperandKind.FunctionReference,
         });
         return IrOperand.Register(result);
     }

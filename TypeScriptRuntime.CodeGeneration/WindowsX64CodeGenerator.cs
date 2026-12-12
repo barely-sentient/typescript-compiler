@@ -67,8 +67,9 @@ public sealed class MachineCodeImage(
 public sealed class WindowsX64CodeGenerator
 {
     /// <summary>Size of the trailing state blob: handler head, thrown value, microtask
-    /// queue head/tail, call depth, draining flag, cached argv array (TR-026).</summary>
-    public const int HandlerBlobSize = 56;
+    /// queue head/tail, call depth, draining flag, cached argv array, global
+    /// environment pointer (TR-026/TR-036).</summary>
+    public const int HandlerBlobSize = 64;
 
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
@@ -140,12 +141,37 @@ public sealed class WindowsX64CodeGenerator
             .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: { } n }
                 && n.StartsWith("$promise", StringComparison.Ordinal)
                 || i.Opcode == IrOpcode.Unary && i.Name == "await");
+        // Canonical heap-environment field list (TR-036): every captured/global
+        // slot name appearing in member accesses or env allocations, sorted.
+        var envFieldSet = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (IrInstruction instruction in module.Functions.SelectMany(f => f.AllInstructions))
+        {
+            if (instruction.Opcode == IrOpcode.AllocateObject)
+                foreach (string field in instruction.FieldNames)
+                    if (field.Contains('@')) envFieldSet.Add(field);
+            if (instruction.Opcode is IrOpcode.LoadMember or IrOpcode.StoreMember
+                && instruction.Name is { } memberName && memberName.Contains('@'))
+                envFieldSet.Add(memberName);
+        }
+        string[] envFields = envFieldSet.ToArray();
+        // Cell value types by slot name, from parameter/declaration annotations
+        // anywhere in the module (TR-036): lets nested functions load captured
+        // variables with the right numeric class.
+        var envValueTypes = new Dictionary<string, NumType>(StringComparer.Ordinal);
+        foreach (IrFunction f in module.Functions)
+        {
+            foreach (IrParameter p in f.Parameters)
+                if (p.Type is not null) envValueTypes[p.Slot] = TypeOfRuntime(p.Type);
+            foreach (IrInstruction instruction in f.AllInstructions)
+                if (instruction.Opcode == IrOpcode.DeclareVariable && instruction.Name is not null && instruction.Type is not null)
+                    envValueTypes[instruction.Name] = TypeOfRuntime(instruction.Type);
+        }
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls, List<(int DispPos, int BlobIndex)> StringFixups)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString, moduleUsesPromises);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString, moduleUsesPromises, envFields, envValueTypes);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls, compiler.StringFixups));
@@ -218,6 +244,7 @@ public sealed class WindowsX64CodeGenerator
             if (target == "$nodeConsoleLog") { needsConsoleLog = true; continue; } // codegen-special-cased (TR-022)
             if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
             if (target.StartsWith("$promise", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // promise allocations (TR-033)
+            if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
             if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
             if (target.StartsWith("$nodeProcess", StringComparison.Ordinal) || target.StartsWith("$nodeEnv", StringComparison.Ordinal))
             {
@@ -251,6 +278,16 @@ public sealed class WindowsX64CodeGenerator
     }
 
     private enum NumType { Unknown, Int, Float, Bool }
+
+    private static NumType TypeOfRuntime(RuntimeType? type) => type switch
+    {
+        PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Number } => NumType.Float,
+        PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Boolean } => NumType.Bool,
+        PrimitiveRuntimeType => NumType.Int,
+        LiteralRuntimeType { Underlying.PrimitiveKind: PrimitiveKind.Number } => NumType.Float,
+        LiteralRuntimeType { Underlying.PrimitiveKind: PrimitiveKind.Boolean } => NumType.Bool,
+        _ => NumType.Unknown,
+    };
 
     private sealed class AllocLayout
     {
@@ -346,7 +383,9 @@ public sealed class WindowsX64CodeGenerator
         Dictionary<string, AllocLayout> classLayouts,
         Dictionary<string, AllocLayout> thisLayoutsByFunction,
         Func<string, int> internStringBlob,
-        bool emitMicrotaskDrain)
+        bool emitMicrotaskDrain,
+        IReadOnlyList<string> envFields,
+        IReadOnlyDictionary<string, NumType> envValueTypes)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
 
@@ -388,6 +427,12 @@ public sealed class WindowsX64CodeGenerator
         /// <summary>Bind the $this slot to the owning class layout in methods/constructors (TR-018).</summary>
         private void SeedThisLayout()
         {
+            // Every env object shares the canonical field list (TR-036).
+            if (envFields.Count > 0)
+                _slotLayouts["$envSelf"] = new AllocLayout
+                {
+                    IsArray = false, Fields = envFields, Capacity = envFields.Count,
+                };
             // `string`-annotated parameters carry the runtime string layout (TR-023):
             // length is only known at runtime, hence the unbounded capacity.
             foreach (IrParameter parameter in function.Parameters)
@@ -678,6 +723,17 @@ public sealed class WindowsX64CodeGenerator
                                 _regTypes[instruction.Result] = fieldType;
                             if (OperandLayout(instruction.Left) is { IsString: true } && instruction.Name == "length")
                                 _regTypes[instruction.Result] = NumType.Int;
+                            // Env field loads yield cells {value} (TR-036).
+                            if (envFields.Contains(instruction.Name))
+                            {
+                                var cellLayout = new AllocLayout
+                                {
+                                    IsArray = false, Fields = ["value"], Capacity = 1,
+                                };
+                                if (envValueTypes.TryGetValue(instruction.Name, out var cellValueType))
+                                    cellLayout.FieldTypes["value"] = cellValueType;
+                                _regLayouts[instruction.Result] = cellLayout;
+                            }
                             break;
                         case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
                             _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
@@ -731,6 +787,11 @@ public sealed class WindowsX64CodeGenerator
                                 };
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeFsExists" })
                                 _regTypes[instruction.Result] = NumType.Bool;
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$envGlobal" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = envFields, Capacity = envFields.Count,
+                                };
                             // process.argv is a runtime array; env reads yield runtime strings (TR-026).
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeProcessArgv" })
                                 _regLayouts[instruction.Result] = new AllocLayout
@@ -1114,6 +1175,10 @@ public sealed class WindowsX64CodeGenerator
             Emit(0x48, 0x89, 0xE5);        // mov rbp, rsp
             Emit(0x48, 0x81, 0xEC);        // sub rsp, frameSize
             EmitInt32(_frameSize);
+            // Heap-environment pointer arrives in r10 (TR-036); park it in the
+            // $envSelf slot before anything can clobber r10.
+            if (_slotOffsets.TryGetValue("$envSelf", out int envSlot))
+                EmitMovMemFromReg(envSlot, R10);
             if (emitMicrotaskDrain)
             {
                 EmitLeaString(Rax, 0);
@@ -2990,6 +3055,40 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        /// <summary>Global heap environment (TR-036): built once (env object with one
+        /// single-field cell per canonical field), cached at blob+56.</summary>
+        private void EmitEnvGlobal(IrInstruction instruction)
+        {
+            if (instruction.Result is null) throw Unsupported(instruction);
+            int resultSlot = SlotOffset(instruction.Result);
+            string haveLabel = NewLocalLabel("env-global-have");
+            string buildLabel = NewLocalLabel("env-global-build");
+            string storeLabel = NewLocalLabel("env-global-store");
+
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 56);   // cached global env?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, buildLabel);         // je build when cache is null
+            EmitRegReg(0x89, Rax, Rcx);
+            EmitJmp(storeLabel);
+            MarkLocalLabel(buildLabel);
+            EmitAllocRaw(envFields.Count, envFields.Count, 16 + envFields.Count * 8);
+            EmitMovMemFromReg(SlotOffset("$pathBase"), Rax);
+            for (int i = 0; i < envFields.Count; i++)
+            {
+                EmitAllocRaw(1, 1, 24);            // cell { value }
+                EmitMovMemFromReg(SlotOffset("$concatR"), Rax);
+                EmitMovRegFromMem(Rax, SlotOffset("$pathBase"));
+                EmitMovRegFromMem(Rcx, SlotOffset("$concatR"));
+                EmitMovMemDispFromReg(16 + i * 8, Rax, Rcx);
+            }
+            EmitLeaString(Rcx, 0);
+            EmitMovRegFromMem(Rax, SlotOffset("$pathBase"));
+            EmitMovMemDispFromReg(56, Rcx, Rax);   // cache blob.globalEnv
+            MarkLocalLabel(storeLabel);
+            EmitMovMemFromReg(resultSlot, Rax);
+        }
+
         // ---------- promise runtime (TR-033) ----------
         // Promise object: header[0]=4, header[8]=magic; fields state(+16),
         // value(+24), then-head(+32), then-tail(+40). Handler object fields:
@@ -3452,7 +3551,10 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaString(Rax, 0);
             EmitLeaRegRspDisp(Rdx, recSlot);
             EmitMovMemDispFromReg(0, Rax, Rdx);                    // head = record
+            // Closures carry {code(+16), env(+24)}; env goes in r10 (TR-036).
             EmitMovRegFromMem(Rax, MtCbSlot);
+            EmitMovRegFromMemDisp(R10, Rax, 24);
+            EmitMovRegFromMemDisp(Rax, Rax, 16);
             if (passValue) EmitMovRegFromMem(Rcx, MtValueSlot);
             EmitSubRsp(32);
             Emit(0xFF, 0xD0);                                      // call rax
@@ -3754,6 +3856,11 @@ public sealed class WindowsX64CodeGenerator
                 EmitProcessCall(instruction, processTarget);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$envGlobal" })
+            {
+                EmitEnvGlobal(instruction);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } promiseTarget }
                 && promiseTarget.StartsWith("$promise", StringComparison.Ordinal))
             {
@@ -3783,10 +3890,27 @@ public sealed class WindowsX64CodeGenerator
             int subAmount = CallFrameSubAmount(plans);
             EmitStackArguments(instruction, plans, subAmount);
 
-            // Indirect callees: load the pointer into rax BEFORE the final sub
-            // (slot offsets are relative to the pre-shadow rsp).
+            // Indirect callees are closure objects {code(+16), env(+24)} (TR-036):
+            // load env into r10 and code into rax BEFORE the final sub (slot
+            // offsets are relative to the pre-shadow rsp). Direct callees get the
+            // caller's current environment in r10.
             if (directTarget is null)
+            {
                 LoadIntOperand(instruction.Left!.Value, Rax, OperationName(instruction));
+                if (instruction.CalleeIsClosure)
+                {
+                    EmitMovRegFromMemDisp(R10, Rax, 24);   // env
+                    EmitMovRegFromMemDisp(Rax, Rax, 16);   // code
+                }
+                else if (_slotOffsets.TryGetValue("$envSelf", out int legacyEnvOff))
+                {
+                    EmitMovRegFromMem(R10, legacyEnvOff);
+                }
+            }
+            else if (_slotOffsets.TryGetValue("$envSelf", out int envOff))
+            {
+                EmitMovRegFromMem(R10, envOff);
+            }
 
             EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
             if (directTarget is not null && functionsByName.ContainsKey(directTarget))
@@ -3868,6 +3992,9 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovRegFromMemDisp(Rax, Rax, disp);
             }
 
+            // Method activations receive the caller's environment in r10 (TR-036).
+            if (_slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
+                EmitMovRegFromMem(R10, methodEnvOff);
             EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
             if (directName is not null)
             {

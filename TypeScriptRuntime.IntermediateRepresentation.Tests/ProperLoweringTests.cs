@@ -119,7 +119,9 @@ public class ProperLoweringTests
         Assert.Equal(new[] { "a", "b" }, deletes);
         Assert.All(instructions.Where(i => i.Opcode == IrOpcode.DeleteMember),
             d => Assert.True(instructions.IndexOf(d) > instructions.IndexOf(spread)));
-        Assert.Contains(instructions, i => i.Opcode == IrOpcode.StoreVariable
+        // rest is a heap global (TR-036): its cell is loaded by slot name and the
+        // rest object stored through the cell's "value" field.
+        Assert.Contains(instructions, i => i.Opcode == IrOpcode.LoadMember
             && i.Name is not null && i.Name.StartsWith("rest@", StringComparison.Ordinal));
     }
 
@@ -138,7 +140,7 @@ public class ProperLoweringTests
 
         var spread = Assert.Single(instructions, i => i.Opcode == IrOpcode.AssignSpread);
         Assert.Equal("fromIndex:1", spread.Name);
-        Assert.Contains(instructions, i => i.Opcode == IrOpcode.StoreVariable
+        Assert.Contains(instructions, i => i.Opcode == IrOpcode.LoadMember
             && i.Name is not null && i.Name.StartsWith("tail@", StringComparison.Ordinal));
         Assert.Contains(instructions, i => i.Opcode == IrOpcode.AllocateArray);
     }
@@ -238,11 +240,14 @@ public class ProperLoweringTests
             const b = <ns.Panel />;
             """);
         var main = Function(module, "$main");
-        var calls = main.AllInstructions.Where(i => i.Opcode == IrOpcode.Call).ToArray();
+        var calls = main.AllInstructions.Where(i => i.Opcode == IrOpcode.Call
+            && i.Left is { Kind: IrOperandKind.Register }).ToArray();
         Assert.Equal(2, calls.Length);
 
-        // Direct component: callee is the resolved function reference.
-        Assert.Contains(calls, c => c.Left is { Kind: IrOperandKind.FunctionReference, Name: "Comp" });
+        // Direct component: callee is the Comp closure materialized from its
+        // function reference (env captured at the use site, TR-036).
+        Assert.Contains(main.AllInstructions, i => i.Opcode == IrOpcode.AllocateObject
+            && i.FieldNames.SequenceEqual(["code", "env"]));
 
         // Member component: callee register is the LoadMember "Panel" result.
         var memberLoad = Assert.Single(main.AllInstructions, i => i.Opcode == IrOpcode.LoadMember && i.Name == "Panel");

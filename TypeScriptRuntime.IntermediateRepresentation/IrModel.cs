@@ -102,6 +102,10 @@ public sealed class IrInstruction
     /// <summary>For AllocateObject from <c>new</c>: the constructing class name, if any (TR-018).</summary>
     public string? ObjectTypeName { get; init; }
 
+    /// <summary>For indirect Call: the callee operand is a closure object
+    /// {code, env} rather than a raw code pointer (TR-036).</summary>
+    public bool CalleeIsClosure { get; init; }
+
     public bool IsTerminator => Opcode is IrOpcode.Return or IrOpcode.Branch
         or IrOpcode.ConditionalBranch or IrOpcode.Throw;
 }
