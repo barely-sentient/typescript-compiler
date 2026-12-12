@@ -152,6 +152,43 @@ public class NodeApiTests
         finally { TryDelete(input); TryDelete(output); }
     }
 
+    [Fact]
+    [SpecificationTest("TR-024-A")]
+    public void PathJoinCombinesSegmentsWithSingleSeparators()
+    {
+        var image = Compile(
+            "function f() {\n" +
+            "    const j1 = path.join(\"a\", \"b\", \"c\");\n" +
+            "    const j2 = path.join(\"a//\", \"/b\", \"\");\n" +
+            "    const j3 = path.join(\"/a\", \"b\");\n" +
+            "    const j4 = path.join(\"a/b\", \"c\");\n" +
+            "    return (j1 === \"a\\\\b\\\\c\" ? 1000 : 0) + (j2 === \"a\\\\b\" ? 100 : 0)\n" +
+            "         + (j3 === \"\\\\a\\\\b\" ? 10 : 0) + (j4 === \"a\\\\b\\\\c\" ? 1 : 0)\n" +
+            "         + path.join().length;\n" +
+            "}\n");
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+        Assert.Equal(1112, result); // 1000+100+10+1 + len(".")
+    }
+
+    [Fact]
+    [SpecificationTest("TR-024-B")]
+    public void PathDirnameAndBasenameReturnComponents()
+    {
+        var image = Compile(
+            "function f() {\n" +
+            "    return (path.dirname(\"a\\\\b\\\\c\") === \"a\\\\b\" ? 1000 : 0)\n" +
+            "         + (path.dirname(\"abc\") === \".\" ? 100 : 0)\n" +
+            "         + (path.dirname(\"/a\") === \"/\" ? 10 : 0)\n" +
+            "         + (path.basename(\"a\\\\b\\\\c\") === \"c\" ? 1 : 0)\n" +
+            "         + path.basename(\"a\\\\b\\\\\").length * 10000;\n" +
+            "}\n");
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+        // basename("a\\b\\") == "b" (length 1) contributes 10000; others 1111.
+        Assert.Equal(11111, result);
+    }
+
     private static void TryDelete(string path)
     {
         try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }

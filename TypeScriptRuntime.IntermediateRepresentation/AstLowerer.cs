@@ -1633,6 +1633,34 @@ internal sealed class AstLowerer
                 return LowerFsCall(call, fsProp);
         }
 
+        // Ambient path surface (TR-024): win32 join/dirname/basename over runtime strings.
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode pathId } pathCallee
+            && pathCallee.PropertyName is { } pathProp && IsAmbient(pathId, "path"))
+        {
+            switch (pathProp)
+            {
+                case "join":
+                {
+                    var segments = new List<IrOperand>();
+                    foreach (AstNode argument in call.Arguments)
+                    {
+                        if (argument is SpreadElementNode)
+                            throw new IrLoweringException(call, "path.join spread arguments are not supported (TR-024).");
+                        segments.Add(LowerExpression(argument));
+                    }
+                    return EmitFsSpecialCall("$nodePathJoin", segments.ToArray());
+                }
+                case "dirname":
+                case "basename":
+                    RequireArgumentCount(call, 1, 1, $"path.{pathProp}");
+                    return EmitFsSpecialCall(pathProp == "dirname" ? "$nodePathDirname" : "$nodePathBasename",
+                        LowerExpression(call.Arguments[0]));
+                default:
+                    throw new IrLoweringException(call,
+                        $"path.{pathProp} is not supported in this runtime slice (TR-024 supports join, dirname and basename).");
+            }
+        }
+
         // Promise surface (TR-033): Promise.resolve/reject statics and then/catch/finally.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } promiseCallee && promiseCallee.PropertyName is { } promiseProp)
         {
