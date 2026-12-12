@@ -144,6 +144,21 @@ public class TokeniserTypeScriptCorpusTests
 
     [Fact]
     [SpecificationTest("TR-001-A")]
+    public void GenericArrowTypeParametersAreNotJsx()
+    {
+        // TSX: <T,>(...) is a generic arrow, not a JSX element <T>.
+        var kinds = Kinds("const id = <T,>(v: T) => v;");
+
+        Assert.Equal(
+            [TokenKind.KeywordConst, TokenKind.Identifier, TokenKind.Assign,
+             TokenKind.LessThan, TokenKind.Identifier, TokenKind.Comma, TokenKind.GreaterThan,
+             TokenKind.LeftParen, TokenKind.Identifier, TokenKind.Colon, TokenKind.Identifier, TokenKind.RightParen,
+             TokenKind.Arrow, TokenKind.Identifier, TokenKind.Semicolon, TokenKind.EndOfFile],
+            kinds);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-001-A")]
     public void TokenPositionsTrackLineColumnAndOffset()
     {
         var tokens = Tokeniser.Tokenise("let x = 1;\nlet y = 2;");

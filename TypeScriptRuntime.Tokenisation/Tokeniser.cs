@@ -608,7 +608,32 @@ public static class Tokeniser
             char next = Peek();
             // TSX rules: '<' + identifier start or fragment '>' in operand position
             // is JSX (hence <T> is JSX; a generic arrow needs <T,> in TSX).
-            return next == '>' || IsIdentifierStartAt(_pos + 1);
+            if (next == '>') return true;
+            if (!IsIdentifierStartAt(_pos + 1)) return false;
+            return !LooksLikeGenericArrowTypeParameters();
+        }
+
+        /// <summary>True for &lt;T,&gt; / &lt;T, U,&gt; source shapes — a generic arrow's type
+        /// parameters, not a JSX element (TSX requires the trailing comma).</summary>
+        private bool LooksLikeGenericArrowTypeParameters()
+        {
+            bool sawComma = false, sawWord = false;
+            int i = _pos + 1;
+            while (i < _src.Length)
+            {
+                char c = _src[i];
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                if (c == ',') { sawComma = true; i++; continue; }
+                if (c == '>') return sawComma && sawWord;
+                if (char.IsLetter(c) || c is '_' or '$')
+                {
+                    while (i < _src.Length && (char.IsLetterOrDigit(_src[i]) || _src[i] is '_' or '$')) i++;
+                    sawWord = true;
+                    continue;
+                }
+                return false;
+            }
+            return false;
         }
 
         private bool PreviousCanEndExpression()
