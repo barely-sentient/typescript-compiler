@@ -1,0 +1,79 @@
+{
+  "name": "agentic-programming-language-test",
+  "version": "1.0.0",
+  "description": "",
+  "skills": [
+    {
+      "name": "dotnet-data",
+      "source": "github:SavoCLI/dotnet-data",
+      "mode": "git",
+      "branch": "main",
+      "revision": "3fe6209ab7dc9047a6bcfd52c35db7711baf7089",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.2.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T19:59:22.3471184\u002B00:00"
+    },
+    {
+      "name": "dotnet-architecture",
+      "source": "github:SavoCLI/dotnet-architecture",
+      "mode": "git",
+      "branch": "main",
+      "revision": "b3687c9e853944f57ad2c4fd4ef823ddcd4a9788",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.1.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T19:59:23.0590255\u002B00:00"
+    },
+    {
+      "name": "dotnet-testing",
+      "source": "github:SavoCLI/dotnet-testing",
+      "mode": "git",
+      "branch": "main",
+      "revision": "5a84514fcc2d0387100d763c93b460e0158a9eb5",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.2.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T19:59:24.6556724\u002B00:00"
+    },
+    {
+      "name": "dotnet-operations",
+      "source": "github:SavoCLI/dotnet-operations",
+      "mode": "git",
+      "branch": "main",
+      "revision": "47e04500802a8a0e0ed1d0b6edada6d065599926",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.2.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T19:59:25.3539243\u002B00:00"
+    },
+    {
+      "name": "ecma-testing",
+      "source": "github:SavoCLI/ecma-testing",
+      "mode": "git",
+      "branch": "main",
+      "revision": "d6aa260819b29ff08be962a10d3b34f3f3071f5b",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.1.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T19:59:26.0507858\u002B00:00"
+    },
+    {
+      "name": "dotnet-performance",
+      "source": "github:SavoCLI/dotnet-performance",
+      "mode": "git",
+      "branch": "main",
+      "revision": "de1bfabbf1da331d48047628daa21445cef0608f",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.2.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T20:01:41.2427895\u002B00:00"
+    }
+  ]
+}
