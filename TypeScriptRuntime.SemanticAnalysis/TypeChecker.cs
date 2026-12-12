@@ -52,6 +52,8 @@ public static class TypeChecker
             IReadOnlyList<RuntimeType> ParamTypes, int RequiredCount, bool HasRest, RuntimeType ReturnType, bool HasBody);
 
         private readonly Dictionary<string, List<SignatureInfo>> _overloadsByName = new(StringComparer.Ordinal);
+        private readonly Dictionary<AstNode, SignatureInfo> _signatureByNode = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, List<SignatureInfo>> _methodSignaturesByName = new(StringComparer.Ordinal);
         private readonly HashSet<string> _resolving = new(StringComparer.Ordinal);
         private readonly List<TypeDiagnostic> _diagnostics = [];
         private readonly List<RuntimeType?> _returnStack = [];
@@ -218,6 +220,16 @@ public static class TypeChecker
                         ? SafeConvert(declarator.Type)
                         : declarator.Initializer is not null ? InferType(declarator.Initializer) : PrimitiveTypes.Any;
                     RegisterPatternTypes(declarator.Name, type);
+                    // Function-valued variables check calls against the initializer's signature (TR-030).
+                    switch (declarator.Initializer)
+                    {
+                        case ArrowFunctionExpressionNode arrow:
+                            _signatureByNode[declarator.Name] = BuildSignatureInfo(arrow.Parameters, arrow.ReturnType, true);
+                            break;
+                        case FunctionExpressionNode function:
+                            _signatureByNode[declarator.Name] = BuildSignatureInfo(function.Parameters, function.ReturnType, function.Body is not null);
+                            break;
+                    }
                     break;
                 }
                 case ParameterNode parameter:
@@ -233,15 +245,19 @@ public static class TypeChecker
                 }
                 case FunctionExpressionNode function:
                     _typeByDeclNode[function] = BuildFunctionType(function.Parameters, function.ReturnType);
+                    _signatureByNode[function] = BuildSignatureInfo(function.Parameters, function.ReturnType, function.Body is not null);
                     break;
                 case ArrowFunctionExpressionNode arrow:
                     _typeByDeclNode[arrow] = BuildFunctionType(arrow.Parameters, arrow.ReturnType);
+                    _signatureByNode[arrow] = BuildSignatureInfo(arrow.Parameters, arrow.ReturnType, true);
                     break;
                 case MethodDefinitionNode method:
                     _typeByDeclNode[method] = BuildFunctionType(method.Parameters, method.ReturnType);
+                    RegisterMethodSignature(method.Name, BuildSignatureInfo(method.Parameters, method.ReturnType, method.Body is not null));
                     break;
                 case MethodPropertyNode method:
                     _typeByDeclNode[method] = BuildFunctionType(method.Parameters, method.ReturnType);
+                    RegisterMethodSignature(method.Name, BuildSignatureInfo(method.Parameters, method.ReturnType, method.Body is not null));
                     break;
                 case ClassDeclarationNode klass:
                     _typeByDeclNode[klass] = BuildClassRuntime(klass.Members);
@@ -479,25 +495,113 @@ public static class TypeChecker
             }
         }
 
-        /// <summary>Overload resolution and argument checking for calls to declared
-        /// functions (TR-029/TR-030). Spread calls are not statically checkable and
-        /// untyped/unknown callees are left alone.</summary>
+        private void RegisterMethodSignature(string name, SignatureInfo signature)
+        {
+            if (!_methodSignaturesByName.TryGetValue(name, out var list))
+                _methodSignaturesByName[name] = list = [];
+            list.Add(signature);
+        }
+
+        private static SignatureInfo SignatureFromFunctionType(FunctionRuntimeType fnType) => new(
+            fnType.Parameters,
+            CountLeadingRequired(fnType.Parameters),
+            HasRest: false,
+            fnType.ReturnType,
+            HasBody: true);
+
+        private static int CountLeadingRequired(IReadOnlyList<RuntimeType> paramTypes)
+        {
+            int required = 0;
+            while (required < paramTypes.Count && !IsOptionalType(paramTypes[required])) required++;
+            return required;
+        }
+
+        private static bool IsOptionalType(RuntimeType type) => type switch
+        {
+            PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Undefined } => true,
+            LiteralRuntimeType { LiteralKind: LiteralKind.Null } => true,
+            UnionRuntimeType union => union.Constituents.Any(IsOptionalType),
+            _ => false,
+        };
+
+        /// <summary>Overload resolution and argument checking (TR-029/TR-030).
+        /// Spread calls are not statically checkable and untyped/unknown callees
+        /// are left alone.</summary>
         private void CheckCallArguments(CallExpressionNode call)
         {
-            if (call.Callee is not IdentifierNode identifier) return;
-            if (!_scopes.TryResolve(identifier, out var declaration) || declaration is null) return;
-            if (declaration.Node is not FunctionDeclarationNode) return;
-            if (!_overloadsByName.TryGetValue(declaration.Name, out var signatures)) return;
             if (call.Arguments.Any(a => a is SpreadElementNode)) return;
-
             var argTypes = call.Arguments.Select(InferType).ToArray();
-            if (SelectOverload(declaration.Name, argTypes) is not null) return;
 
-            var candidates = CallableCandidates(signatures);
-            string expected = string.Join("; ", candidates.Select(s =>
-                $"({string.Join(", ", s.ParamTypes.Select(Describe))}) -> {Describe(s.ReturnType)}"));
-            Diag(call,
-                $"No overload of '{declaration.Name}' matches ({string.Join(", ", argTypes.Select(Describe))}); expected one of: {expected} (no coercion).");
+            string? displayName = null;
+            IReadOnlyList<SignatureInfo>? candidates = null;
+            bool isOverloadSet = false;
+
+            switch (call.Callee)
+            {
+                case IdentifierNode identifier
+                    when _scopes.TryResolve(identifier, out var identifierDecl) && identifierDecl is not null
+                    && identifierDecl.Node is FunctionDeclarationNode
+                    && _overloadsByName.TryGetValue(identifierDecl.Name, out var declSignatures):
+                    candidates = CallableCandidates(declSignatures);
+                    isOverloadSet = candidates.Count > 1 || declSignatures.Any(s => !s.HasBody);
+                    displayName = identifierDecl.Name;
+                    break;
+                case IdentifierNode identifier
+                    when _scopes.TryResolve(identifier, out var variableDecl) && variableDecl is not null
+                    && _signatureByNode.TryGetValue(variableDecl.Node, out var variableSignature):
+                    candidates = [variableSignature];
+                    displayName = identifier.Name;
+                    break;
+                case MemberExpressionNode { IsComputed: false } memberCall
+                    when memberCall.PropertyName is { } methodName
+                    && _methodSignaturesByName.TryGetValue(methodName, out var methodSignatures):
+                    candidates = CallableCandidates(methodSignatures);
+                    isOverloadSet = candidates.Count > 1 || methodSignatures.Any(s => !s.HasBody);
+                    displayName = methodName;
+                    break;
+                default:
+                    if (InferType(call.Callee) is FunctionRuntimeType fnType)
+                    {
+                        candidates = [SignatureFromFunctionType(fnType)];
+                        displayName = call.Callee is MemberExpressionNode m && m.PropertyName is { } pn ? pn : "callee";
+                    }
+                    break;
+            }
+            if (candidates is null || candidates.Count == 0) return;
+            if (candidates.Any(c => MatchSignature(c, argTypes) is not null)) return;
+
+            if (isOverloadSet)
+            {
+                string expected = string.Join("; ", candidates.Select(s =>
+                    $"({string.Join(", ", s.ParamTypes.Select(Describe))}) -> {Describe(s.ReturnType)}"));
+                Diag(call,
+                    $"No overload of '{displayName}' matches ({string.Join(", ", argTypes.Select(Describe))}); expected one of: {expected} (no coercion).");
+                return;
+            }
+
+            SignatureInfo signature = candidates[0];
+            int maxArgs = signature.HasRest ? int.MaxValue : signature.ParamTypes.Count;
+            if (argTypes.Length < signature.RequiredCount || argTypes.Length > maxArgs)
+            {
+                string range = signature.HasRest
+                    ? $"at least {signature.RequiredCount}"
+                    : signature.RequiredCount == signature.ParamTypes.Count
+                        ? $"exactly {signature.ParamTypes.Count}"
+                        : $"{signature.RequiredCount}..{signature.ParamTypes.Count}";
+                Diag(call,
+                    $"Cannot call '{displayName}': expected {range} argument(s) but got {argTypes.Length} (no coercion).");
+                return;
+            }
+            for (int i = 0; i < argTypes.Length; i++)
+            {
+                RuntimeType paramType = ParameterTypeAt(signature, i);
+                if (!IsCompatible(paramType, argTypes[i]))
+                {
+                    Diag(call.Arguments[i],
+                        $"Cannot pass {Describe(argTypes[i])} to parameter {i + 1} of type {Describe(paramType)} of '{displayName}' (no coercion).");
+                    return;
+                }
+            }
         }
 
         private void VisitParameterInitializers(IReadOnlyList<ParameterNode> parameters)

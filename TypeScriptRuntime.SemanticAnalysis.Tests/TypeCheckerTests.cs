@@ -202,4 +202,86 @@ public class TypeCheckerTests
         Assert.Contains("No overload of 'f'", diagnostic.Message);
         Assert.Contains("f", diagnostic.Node.Token.Text == "f" ? "f" : diagnostic.Message);
     }
+
+    [Fact]
+    [SpecificationTest("TR-030-A")]
+    public void DifferentlyTypedArgumentProducesDiagnostic()
+    {
+        var result = Check("""
+            function g(x: number): void {}
+            g("text");
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Contains("Cannot pass", diagnostic.Message);
+        Assert.Contains("string", diagnostic.Message);
+        Assert.Contains("number", diagnostic.Message);
+        Assert.Equal("\"text\"", diagnostic.Node.Token.Text);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-030-A")]
+    public void ArrowVariableArgumentMismatchProducesDiagnostic()
+    {
+        var result = Check("""
+            const add = (a: number, b: number): number => a + b;
+            add("x", 2);
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Contains("Cannot pass", diagnostic.Message);
+        Assert.Contains("parameter 1", diagnostic.Message);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-030-A")]
+    public void MethodArgumentMismatchProducesDiagnostic()
+    {
+        var result = Check("""
+            class Service { greet(name: string): void {} }
+            const svc = new Service();
+            svc.greet(42);
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Contains("Cannot pass", diagnostic.Message);
+        Assert.Contains("greet", diagnostic.Message);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-030-B")]
+    public void WrongArgumentCountProducesDiagnostic()
+    {
+        var tooFew = Check("""
+            function g(x: number, y: string): void {}
+            g(1);
+            """);
+        var fewDiagnostic = Assert.Single(tooFew.Diagnostics);
+        Assert.Contains("expected exactly 2 argument(s) but got 1", fewDiagnostic.Message);
+
+        var tooMany = Check("""
+            function g(x: number, y: string): void {}
+            g(1, "a", 3);
+            """);
+        var manyDiagnostic = Assert.Single(tooMany.Diagnostics);
+        Assert.Contains("expected exactly 2 argument(s) but got 3", manyDiagnostic.Message);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-030-C")]
+    public void CorrectlyTypedArgumentsProduceNoDiagnostic()
+    {
+        var result = Check("""
+            function g(x: number, y?: string): void {}
+            function h(...xs: number[]): void {}
+            function k(a: number, b: number = 2): void {}
+            g(1);
+            g(1, "a");
+            h(1, 2, 3);
+            h();
+            k(5);
+            """);
+
+        Assert.Empty(result.Diagnostics);
+    }
 }
