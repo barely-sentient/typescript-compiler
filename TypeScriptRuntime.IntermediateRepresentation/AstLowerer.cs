@@ -2358,10 +2358,12 @@ internal sealed class AstLowerer
 
     private IrOperand LowerConsoleLogCall(CallExpressionNode call)
     {
-        if (call.Arguments.Count != 1 || call.Arguments[0] is SpreadElementNode)
+        if (call.Arguments.Count > 1 || call.Arguments.Any(a => a is SpreadElementNode))
             throw new IrLoweringException(call,
                 "console.log with a single non-spread argument is supported in this slice (TR-022)");
-        IrOperand arg = LowerExpression(call.Arguments[0]);
+        IrOperand arg = call.Arguments.Count == 1
+            ? LowerExpression(call.Arguments[0])
+            : EmitConstantOperand(IrConstant.String("\"\""));
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
@@ -2737,7 +2739,8 @@ internal sealed class AstLowerer
             StringValue: TemplateQuasiContent(template.Quasis[0])));
         for (int i = 0; i < template.Expressions.Count; i++)
         {
-            IrOperand part = LowerExpression(template.Expressions[i]);
+            // Interpolated parts convert through ToString (TR-038).
+            IrOperand part = EmitFsSpecialCall("$nodeToStringString", LowerExpression(template.Expressions[i]));
             string joined = _builder.NewRegister();
             _builder.Emit(new IrInstruction
             {

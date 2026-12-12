@@ -44,6 +44,19 @@ public class NodeApiTests
         Assert.Contains("hello-from-node", stdout);
     }
 
+    [Fact]
+    [SpecificationTest("TR-038-C")]
+    public void ConsoleLogWritesNumberDecimalToStdout()
+    {
+        byte[] pe = new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse("""console.log(42); console.log(true);""")),
+            "windows");
+
+        string stdout = RunExecutableCapturingStdout(pe);
+        Assert.Contains("42", stdout);
+        Assert.Contains("true", stdout);
+    }
+
     private static string TempPath(string label) =>
         Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}.txt").Replace('\\', '/');
 

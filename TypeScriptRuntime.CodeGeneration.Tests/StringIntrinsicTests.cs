@@ -1,0 +1,73 @@
+using Specman.Testing;
+using TypeScriptRuntime.IntermediateRepresentation;
+using TypeScriptRuntime.Parsing;
+
+namespace TypeScriptRuntime.CodeGeneration.Tests;
+
+public class StringIntrinsicTests
+{
+    private static MachineCodeImage Compile(string source) =>
+        new WindowsX64CodeGenerator().Compile(
+            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+
+    [Fact]
+    [SpecificationTest("TR-038-A")]
+    public void CoreStringMethodsReturnNodeResults()
+    {
+        var image = Compile("""
+            function run() {
+                const s = "Hello, World";
+                return (s.slice(7) === "World" ? 1000 : 0)
+                     + (s.indexOf("o") === 4 ? 100 : 0)
+                     + (s.split(", ")[0] === "Hello" ? 10 : 0)
+                     + ("  pad  ".trim() === "pad" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(1111, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-A")]
+    public void TransformStringMethodsReturnNodeResults()
+    {
+        var image = Compile("""
+            function run() {
+                const s = "abcabc";
+                const parts = "a,b,c".split(",");
+                return (s.replace("b", "X") === "aXcabc" ? 1000 : 0)
+                     + (s.replaceAll("ab", "y") === "ycyc" ? 100 : 0)
+                     + (s.repeat(2) === "abcabcabcabc" ? 10 : 0)
+                     + (s.padStart(8, "*") === "**abcabc" ? 1 : 0)
+                     + ("AbC".toLowerCase() === "abc" ? 10000 : 0)
+                     + (parts[1] === "b" ? 100000 : 0)
+                     + (s.charAt(1) === "b" ? 1000000 : 0)
+                     + (s.startsWith("ab") ? 10000000 : 0)
+                     + (s.endsWith("bc") ? 100000000 : 0)
+                     + (s.includes("ca") ? 1000000000 : 0);
+            }
+            """);
+
+        // 1000+100+10+1+10000+100000+1000000+10000000+100000000+1000000000 overflows int32 math in the test sum expression itself if accumulated in doubles is fine; expected:
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(1111111111, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-B")]
+    public void TemplateLiteralsInterpolateNumbersAndBooleans()
+    {
+        var image = Compile("""
+            function run() {
+                const a = `${42}-${true}-${1.5}-${"x"}`;
+                const b = `${2 + 3}`;
+                const c = `${2.5}`;
+                return (a === "42-true-1.5-x" ? 100 : 0) + (b === "5" ? 10 : 0) + (c === "2.5" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(111, result);
+    }
+}

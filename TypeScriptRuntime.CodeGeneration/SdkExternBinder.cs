@@ -47,6 +47,8 @@ public sealed class SdkExternBinder
         ["GetCommandLineW"] = ("kernel32.dll", "GetCommandLineW"),
         ["CommandLineToArgvW"] = ("shell32.dll", "CommandLineToArgvW"),
         ["GetEnvironmentVariableW"] = ("kernel32.dll", "GetEnvironmentVariableW"),
+        ["snprintf"] = ("msvcrt.dll", "_snprintf"), // ucrtbase has no plain snprintf export
+        ["strtod"] = ("ucrtbase.dll", "strtod"),
     };
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;
