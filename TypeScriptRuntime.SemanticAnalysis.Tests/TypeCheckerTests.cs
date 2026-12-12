@@ -114,6 +114,18 @@ public class TypeCheckerTests
 
     [Fact]
     [SpecificationTest("TR-008-C")]
+    public void ShorthandObjectLiteralFieldsMatchDeclaredType()
+    {
+        var result = Check("""
+            const b = 1;
+            const o: { b: number } = { b };
+            """);
+
+        Assert.Empty(result.Diagnostics);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-008-C")]
     public void StructurallyMatchingObjectAssignmentProducesNoDiagnostic()
     {
         var result = Check("""

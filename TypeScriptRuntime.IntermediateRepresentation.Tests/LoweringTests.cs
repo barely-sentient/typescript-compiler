@@ -122,7 +122,7 @@ public class LoweringTests
         Assert.Contains(add.AllInstructions, i => i.Opcode == IrOpcode.Return);
 
         var main = Function(module, "$main");
-        var call = Assert.Single(main.AllInstructions.Where(i => i.Opcode == IrOpcode.Call));
+        var call = Assert.Single(main.AllInstructions, i => i.Opcode == IrOpcode.Call);
         Assert.Equal(IrOperandKind.FunctionReference, call.Left!.Value.Kind);
         Assert.Equal("add", call.Left!.Value.Name);
         Assert.Equal(2, call.Arguments.Count);
@@ -150,7 +150,8 @@ public class LoweringTests
         Assert.Contains(IrOpcode.AssignSpread, opcodes);
         Assert.Contains(module.AllInstructions, i => i.Opcode == IrOpcode.Binary && i.Operator == TokenKind.Plus);
         Assert.Contains(module.AllInstructions, i => i.Opcode == IrOpcode.Call
-            && i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$jsx" } && i.MethodName == "div");
+            && i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$jsx" } && i.MethodName is null);
+        Assert.Contains(module.AllInstructions, i => i.Opcode == IrOpcode.Constant && i.Constant is { StringValue: "div" });
     }
 
     [Fact]

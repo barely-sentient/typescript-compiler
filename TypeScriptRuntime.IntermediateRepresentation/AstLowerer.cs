@@ -15,10 +15,11 @@ namespace TypeScriptRuntime.IntermediateRepresentation;
 /// </summary>
 internal sealed class AstLowerer
 {
-    private sealed class BlockBuilder(string label)
+    private sealed class BlockBuilder(string label, string? exceptionLabel = null)
     {
         public string Label { get; } = label;
         public List<IrInstruction> Instructions { get; } = [];
+        public string? ExceptionLabel { get; set; } = exceptionLabel;
         public bool Terminated => Instructions.Count > 0 && Instructions[^1].IsTerminator;
     }
 
@@ -43,9 +44,12 @@ internal sealed class AstLowerer
             return $"{prefix}-{n}";
         }
 
+        /// <summary>Exception-handler label captured by newly created blocks.</summary>
+        public string? CurrentExceptionLabel { get; set; }
+
         public BlockBuilder NewBlock(string prefix)
         {
-            var block = new BlockBuilder(NewLabel(prefix));
+            var block = new BlockBuilder(NewLabel(prefix), CurrentExceptionLabel);
             Blocks.Add(block);
             return block;
         }
@@ -60,10 +64,29 @@ internal sealed class AstLowerer
 
         public IrFunction Build() =>
             new(Name, Parameters, ReturnType,
-                Blocks.Select(b => new IrBasicBlock(b.Label, b.Instructions)).ToArray());
+                Blocks.Select(b => new IrBasicBlock(b.Label, b.Instructions) { ExceptionBlock = b.ExceptionLabel }).ToArray());
     }
 
     private sealed record LoopContext(string? Label, string BreakLabel, string? ContinueLabel);
+
+    private sealed class ChainLink
+    {
+        public required AstNode Node { get; init; }
+        public MemberExpressionNode? Member { get; init; }
+        public CallExpressionNode? Call { get; init; }
+        public TaggedTemplateExpressionNode? Tagged { get; init; }
+        public string? MethodName { get; init; }
+        public bool IsOptional { get; init; }
+    }
+
+    private sealed class TryContextState
+    {
+        public required string ExceptionSlot { get; init; }
+        public required string DispatchLabel { get; init; }
+        public required BlockNode? FinallyBlock { get; init; }
+        public required bool HasCatch { get; init; }
+        public required string? OuterExceptionLabel { get; init; }
+    }
 
     private readonly IrLoweringContext _context;
     private readonly ScopeResolution _scopes;
@@ -73,6 +96,7 @@ internal sealed class AstLowerer
     private readonly ParsedTypeConverter _converter = new();
     private readonly List<IrFunction> _functions = [];
     private readonly List<LoopContext> _loops = [];
+    private readonly List<TryContextState> _tryStack = [];
     private FunctionBuilder _builder = null!;
     private int _syntheticSlotCounter;
 
@@ -285,11 +309,18 @@ internal sealed class AstLowerer
                 LowerExpression(statement.Expression);
                 break;
             case ReturnStatementNode returnStatement:
-                EmitReturn(returnStatement.Argument is not null ? LowerExpression(returnStatement.Argument) : UndefinedOperand());
+            {
+                IrOperand operand = returnStatement.Argument is not null
+                    ? LowerExpression(returnStatement.Argument) : UndefinedOperand();
+                EmitThroughFinallys(() => EmitReturn(operand));
                 break;
+            }
             case ThrowStatementNode throwStatement:
-                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Throw, Left = LowerExpression(throwStatement.Argument) });
+            {
+                IrOperand operand = LowerExpression(throwStatement.Argument);
+                EmitThrowAbrupt(operand);
                 break;
+            }
             case IfStatementNode ifStatement:
             {
                 IrOperand condition = LowerExpression(ifStatement.Condition);
@@ -327,30 +358,22 @@ internal sealed class AstLowerer
             case BreakStatementNode breakStatement:
             {
                 LoopContext context = FindLoopContext(breakStatement.Label, breakStatement);
-                EmitBranch(context.BreakLabel);
+                string target = context.BreakLabel;
+                EmitThroughFinallys(() => EmitBranch(target));
                 break;
             }
             case ContinueStatementNode continueStatement:
             {
                 LoopContext context = FindLoopContext(continueStatement.Label, continueStatement, forContinue: true);
-                EmitBranch(context.ContinueLabel!);
+                string target = context.ContinueLabel!;
+                EmitThroughFinallys(() => EmitBranch(target));
                 break;
             }
             case SwitchStatementNode switchStatement:
                 LowerSwitch(switchStatement);
                 break;
             case TryStatementNode tryStatement:
-                LowerStatement(tryStatement.Block);
-                if (tryStatement.Catch is not null)
-                {
-                    if (tryStatement.Catch.Parameter is not null)
-                    {
-                        string exceptionSlot = NewSyntheticSlot("exception");
-                        DestructureAssign(tryStatement.Catch.Parameter.Name, IrOperand.Variable(exceptionSlot));
-                    }
-                    LowerStatement(tryStatement.Catch.Body);
-                }
-                if (tryStatement.FinallyBlock is not null) LowerStatement(tryStatement.FinallyBlock);
+                LowerTry(tryStatement);
                 break;
             case FunctionDeclarationNode:
                 break; // lowered as its own IrFunction by discovery
@@ -389,6 +412,167 @@ internal sealed class AstLowerer
                 break;
             default:
                 throw new IrLoweringException(node, $"Unsupported statement kind {node.Kind} for IR lowering.");
+        }
+    }
+
+    /// <summary>
+    /// Proper try/catch/finally lowering: try-body blocks carry an exception
+    /// edge to a dispatch block; the finally block is inlined on every exit
+    /// path (normal, return/break/continue through <see cref="EmitThroughFinallys"/>,
+    /// explicit throw through <see cref="EmitThrowAbrupt"/>, and catch
+    /// completion), and catch-body exceptions route through a
+    /// finally-then-rethrow dispatch block.
+    /// </summary>
+    private void LowerTry(TryStatementNode node)
+    {
+        string? prevExceptionLabel = _builder.CurrentExceptionLabel;
+        var afterBlock = _builder.NewBlock("try-after");
+        var dispatchBlock = _builder.NewBlock("try-dispatch");
+        var ctx = new TryContextState
+        {
+            ExceptionSlot = NewSyntheticSlot("exception"),
+            DispatchLabel = dispatchBlock.Label,
+            FinallyBlock = node.FinallyBlock,
+            HasCatch = node.Catch is not null,
+            OuterExceptionLabel = prevExceptionLabel,
+        };
+
+        _builder.CurrentExceptionLabel = dispatchBlock.Label;
+        _builder.Current.ExceptionLabel = dispatchBlock.Label;
+        _tryStack.Add(ctx);
+        LowerStatement(node.Block);
+
+        // Normal completion runs finally (this try popped while it lowers), then leaves.
+        if (!_builder.CurrentTerminated)
+        {
+            if (node.FinallyBlock is not null)
+            {
+                _tryStack.Remove(ctx);
+                _builder.CurrentExceptionLabel = prevExceptionLabel;
+                LowerStatement(node.FinallyBlock);
+                _tryStack.Add(ctx);
+                _builder.CurrentExceptionLabel = dispatchBlock.Label;
+            }
+            if (!_builder.CurrentTerminated) EmitBranch(afterBlock.Label);
+        }
+
+        // Exception dispatch: implicit exceptions (block edges) and explicit
+        // throws (EmitThrowAbrupt stores into the exception slot and branches here).
+        _builder.Start(dispatchBlock);
+        BlockBuilder? catchDispatch = node.Catch is not null && node.FinallyBlock is not null
+            ? _builder.NewBlock("catch-dispatch")
+            : null;
+        _builder.CurrentExceptionLabel = catchDispatch?.Label ?? prevExceptionLabel;
+        if (node.Catch is not null)
+        {
+            string excReg = _builder.NewRegister();
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = excReg, Name = ctx.ExceptionSlot });
+            if (node.Catch.Parameter is not null)
+                DestructureAssign(node.Catch.Parameter.Name, IrOperand.Register(excReg));
+            LowerStatement(node.Catch.Body);
+            if (!_builder.CurrentTerminated)
+            {
+                _tryStack.Remove(ctx);
+                _builder.CurrentExceptionLabel = prevExceptionLabel;
+                if (node.FinallyBlock is not null) LowerStatement(node.FinallyBlock);
+                _tryStack.Add(ctx);
+                if (!_builder.CurrentTerminated) EmitBranch(afterBlock.Label);
+            }
+        }
+        else
+        {
+            _tryStack.Remove(ctx);
+            _builder.CurrentExceptionLabel = prevExceptionLabel;
+            if (node.FinallyBlock is not null) LowerStatement(node.FinallyBlock);
+            if (!_builder.CurrentTerminated)
+            {
+                string excReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = excReg, Name = ctx.ExceptionSlot });
+                EmitThrowAbrupt(IrOperand.Register(excReg));
+            }
+        }
+
+        if (catchDispatch is not null)
+        {
+            _builder.Start(catchDispatch);
+            _tryStack.Remove(ctx);
+            _builder.CurrentExceptionLabel = prevExceptionLabel;
+            LowerStatement(node.FinallyBlock!);
+            if (!_builder.CurrentTerminated)
+            {
+                string excReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = excReg, Name = ctx.ExceptionSlot });
+                EmitThrowAbrupt(IrOperand.Register(excReg));
+            }
+        }
+
+        _tryStack.Remove(ctx);
+        _builder.Start(afterBlock);
+        _builder.CurrentExceptionLabel = prevExceptionLabel;
+    }
+
+    /// <summary>Run enclosing finally blocks (innermost first, each popped while
+    /// it lowers so its own abrupt paths are not re-intercepted by itself),
+    /// then emit the abrupt action. The try stack is restored afterwards so
+    /// lexically-following code still lowers under the same try contexts.</summary>
+    private void EmitThroughFinallys(Action emitAbrupt)
+    {
+        if (_tryStack.All(c => c.FinallyBlock is null))
+        {
+            emitAbrupt();
+            return;
+        }
+        var saved = _tryStack.ToList();
+        string? savedLabel = _builder.CurrentExceptionLabel;
+        while (_tryStack.Any(c => c.FinallyBlock is not null))
+        {
+            int index = _tryStack.FindLastIndex(c => c.FinallyBlock is not null);
+            TryContextState ctx = _tryStack[index];
+            _tryStack.RemoveRange(index, _tryStack.Count - index);
+            _builder.CurrentExceptionLabel = ctx.OuterExceptionLabel;
+            LowerStatement(ctx.FinallyBlock!);
+        }
+        emitAbrupt();
+        _tryStack.Clear();
+        _tryStack.AddRange(saved);
+        _builder.CurrentExceptionLabel = savedLabel;
+    }
+
+    /// <summary>Route an explicit throw: innermost catch receives it (slot +
+    /// branch to dispatch); finally-only layers run their finally and keep
+    /// propagating; with no handler left, emit a Throw terminator.</summary>
+    private void EmitThrowAbrupt(IrOperand operand)
+    {
+        var saved = _tryStack.ToList();
+        string? savedLabel = _builder.CurrentExceptionLabel;
+        while (_tryStack.Count > 0)
+        {
+            TryContextState ctx = _tryStack[^1];
+            if (ctx.HasCatch)
+            {
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreVariable, Name = ctx.ExceptionSlot, Left = operand,
+                });
+                EmitBranch(ctx.DispatchLabel);
+                Restore();
+                return;
+            }
+            _tryStack.RemoveAt(_tryStack.Count - 1);
+            if (ctx.FinallyBlock is not null)
+            {
+                _builder.CurrentExceptionLabel = ctx.OuterExceptionLabel;
+                LowerStatement(ctx.FinallyBlock);
+            }
+        }
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Throw, Left = operand });
+        Restore();
+
+        void Restore()
+        {
+            _tryStack.Clear();
+            _tryStack.AddRange(saved);
+            _builder.CurrentExceptionLabel = savedLabel;
         }
     }
 
@@ -642,6 +826,12 @@ internal sealed class AstLowerer
                 });
                 break;
             case ObjectPatternNode objectPattern:
+            {
+                // Object rest: a fresh object copied from the source with every
+                // bound key deleted (computed keys evaluated exactly once, above).
+                var excludedNames = new List<string>();
+                var excludedKeys = new List<IrOperand>();
+                RestElementNode? restElement = null;
                 foreach (AstNode property in objectPattern.Properties)
                 {
                     switch (property)
@@ -652,6 +842,7 @@ internal sealed class AstLowerer
                             if (binding.Key is not null)
                             {
                                 IrOperand key = LowerExpression(binding.Key);
+                                excludedKeys.Add(key);
                                 string result = _builder.NewRegister();
                                 _builder.Emit(new IrInstruction
                                 {
@@ -661,6 +852,7 @@ internal sealed class AstLowerer
                             }
                             else
                             {
+                                excludedNames.Add(binding.KeyName);
                                 string result = _builder.NewRegister();
                                 _builder.Emit(new IrInstruction
                                 {
@@ -673,13 +865,28 @@ internal sealed class AstLowerer
                             DestructureAssign(binding.Value, value);
                             break;
                         }
-                        case RestElementNode:
-                            // Rest binds the remaining object as-is in this IR (approximation documented in Lowerer remarks).
-                            DestructureAssign(((RestElementNode)property).Argument, source);
+                        case RestElementNode rest:
+                            restElement = rest;
                             break;
                     }
                 }
+                if (restElement is not null)
+                {
+                    string restRegister = _builder.NewRegister();
+                    _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = restRegister });
+                    var restOperand = IrOperand.Register(restRegister);
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.AssignSpread, Left = restOperand, Right = source,
+                    });
+                    foreach (string excluded in excludedNames)
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.DeleteMember, Left = restOperand, Name = excluded });
+                    foreach (IrOperand excludedKey in excludedKeys)
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.DeleteMember, Left = restOperand, Right = excludedKey });
+                    DestructureAssign(restElement.Argument, restOperand);
+                }
                 break;
+            }
             case ArrayPatternNode arrayPattern:
                 for (int i = 0; i < arrayPattern.Elements.Count; i++)
                 {
@@ -687,7 +894,16 @@ internal sealed class AstLowerer
                     if (element is null) continue;
                     if (element is RestElementNode rest)
                     {
-                        DestructureAssign(rest.Argument, source);
+                        // Array rest: a fresh array copied from the source starting at this index.
+                        string restRegister = _builder.NewRegister();
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = restRegister });
+                        var restOperand = IrOperand.Register(restRegister);
+                        _builder.Emit(new IrInstruction
+                        {
+                            Opcode = IrOpcode.AssignSpread, Left = restOperand, Right = source,
+                            Name = $"fromIndex:{i.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+                        });
+                        DestructureAssign(rest.Argument, restOperand);
                         continue;
                     }
                     string result = _builder.NewRegister();
@@ -746,6 +962,12 @@ internal sealed class AstLowerer
 
     private IrOperand LowerExpression(AstNode node)
     {
+        if (node is MemberExpressionNode or CallExpressionNode or TaggedTemplateExpressionNode)
+        {
+            var links = FlattenChain(node, out AstNode baseNode);
+            if (links.Any(l => l.IsOptional)) return LowerOptionalChain(links, baseNode);
+        }
+
         switch (node)
         {
             case LiteralNode literal:
@@ -989,9 +1211,10 @@ internal sealed class AstLowerer
         }
     }
 
-    private IrOperand LowerIdentifier(IdentifierNode identifier)
+    private IrOperand LowerIdentifier(IdentifierNode identifier) => LowerIdentifierFromDecl(ResolveDecl(identifier));
+
+    private IrOperand LowerIdentifierFromDecl(SymbolDeclaration declaration)
     {
-        SymbolDeclaration declaration = ResolveDecl(identifier);
         if (declaration.Kind == DeclarationKind.Function
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? functionName))
             return IrOperand.Function(functionName);
@@ -1018,9 +1241,11 @@ internal sealed class AstLowerer
         return IrOperand.Register(result);
     }
 
-    private IrOperand LowerMemberLoad(MemberExpressionNode member)
+    private IrOperand LowerMemberLoad(MemberExpressionNode member) =>
+        LowerMemberLoadFrom(member, LowerExpression(member.Object));
+
+    private IrOperand LowerMemberLoadFrom(MemberExpressionNode member, IrOperand obj)
     {
-        IrOperand obj = LowerExpression(member.Object);
         string result = _builder.NewRegister();
         if (member.IsComputed && member.Property is not null)
         {
@@ -1038,6 +1263,161 @@ internal sealed class AstLowerer
             });
         }
         return IrOperand.Register(result);
+    }
+
+    private IrOperand EmitLoadMemberOperand(IrOperand obj, string name)
+    {
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = result, Left = obj, Name = name });
+        return IrOperand.Register(result);
+    }
+
+    private IrOperand EmitBinaryOperand(TokenKind op, IrOperand left, IrOperand right)
+    {
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Binary, Result = result, Left = left, Right = right, Operator = op,
+        });
+        return IrOperand.Register(result);
+    }
+
+    private List<ChainLink> FlattenChain(AstNode node, out AstNode baseNode)
+    {
+        var links = new List<ChainLink>();
+        AstNode current = node;
+        while (true)
+        {
+            switch (current)
+            {
+                case MemberExpressionNode member:
+                    links.Add(new ChainLink { Node = member, Member = member, IsOptional = member.IsOptional });
+                    current = member.Object;
+                    break;
+                case CallExpressionNode call:
+                    if (call.Callee is MemberExpressionNode calleeMember && !calleeMember.IsComputed
+                        && calleeMember.PropertyName is not null && !calleeMember.IsOptional)
+                    {
+                        links.Add(new ChainLink
+                        {
+                            Node = call, Call = call, MethodName = calleeMember.PropertyName, IsOptional = call.IsOptional,
+                        });
+                        current = calleeMember.Object;
+                    }
+                    else
+                    {
+                        links.Add(new ChainLink { Node = call, Call = call, IsOptional = call.IsOptional });
+                        current = call.Callee;
+                    }
+                    break;
+                case TaggedTemplateExpressionNode tagged:
+                    links.Add(new ChainLink { Node = tagged, Tagged = tagged, IsOptional = tagged.IsOptional });
+                    current = tagged.Tag;
+                    break;
+                default:
+                    baseNode = current;
+                    links.Reverse();
+                    return links;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Proper optional-chain lowering: at the first <c>?.</c> link the operand
+    /// is nullish-checked; the short-circuit block stores undefined into the
+    /// chain result slot and jumps to the merge, skipping every remaining
+    /// link (including argument/key evaluation). Later <c>?.</c> links guard
+    /// again inside the value flow. Non-optional prefixes evaluate first.
+    /// </summary>
+    private IrOperand LowerOptionalChain(List<ChainLink> links, AstNode baseNode)
+    {
+        IrOperand current = LowerExpression(baseNode);
+        string resultSlot = NewSyntheticSlot("opt");
+        var endBlock = _builder.NewBlock("opt-end");
+        int firstOptional = links.FindIndex(l => l.IsOptional);
+
+        for (int i = 0; i < firstOptional; i++)
+            current = ApplyChainLink(links[i], current, methodOperand: null);
+
+        for (int i = firstOptional; i < links.Count; i++)
+        {
+            ChainLink link = links[i];
+            IrOperand? methodOperand = null;
+            if (link.IsOptional)
+            {
+                IrOperand guardOperand = current;
+                if (link.MethodName is not null && link.Call is not null)
+                {
+                    methodOperand = EmitLoadMemberOperand(current, link.MethodName);
+                    guardOperand = methodOperand.Value;
+                }
+                IrOperand eqUndefined = EmitBinaryOperand(TokenKind.StrictEquals, guardOperand, UndefinedOperand());
+                IrOperand eqNull = EmitBinaryOperand(TokenKind.StrictEquals, guardOperand, IrOperand.Literal(IrConstant.Null()));
+                IrOperand nullish = EmitBinaryOperand(TokenKind.LogicOr, eqUndefined, eqNull);
+                var shortBlock = _builder.NewBlock("opt-short");
+                var valueBlock = _builder.NewBlock("opt-value");
+                EmitConditionalBranch(nullish, shortBlock.Label, valueBlock.Label);
+                _builder.Start(shortBlock);
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreVariable, Name = resultSlot, Left = UndefinedOperand(),
+                });
+                EmitBranch(endBlock.Label);
+                _builder.Start(valueBlock);
+            }
+            current = ApplyChainLink(link, current, methodOperand);
+        }
+
+        if (!_builder.CurrentTerminated)
+        {
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = resultSlot, Left = current });
+            EmitBranch(endBlock.Label);
+        }
+        _builder.Start(endBlock);
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = result, Name = resultSlot });
+        return IrOperand.Register(result);
+    }
+
+    private IrOperand ApplyChainLink(ChainLink link, IrOperand current, IrOperand? methodOperand)
+    {
+        if (link.Member is not null) return LowerMemberLoadFrom(link.Member, current);
+
+        if (link.Tagged is not null)
+        {
+            var taggedArgs = new List<IrArgument> { new(LowerExpression(link.Tagged.Template)) };
+            taggedArgs.AddRange(link.Tagged.Template.Expressions.Select(e => new IrArgument(LowerExpression(e))));
+            string taggedResult = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Call, Result = taggedResult, Left = current,
+                Arguments = taggedArgs, IsOptional = link.Tagged.IsOptional,
+            });
+            return IrOperand.Register(taggedResult);
+        }
+
+        if (link.Call is not null)
+        {
+            var arguments = new List<IrArgument>();
+            foreach (AstNode argument in link.Call.Arguments)
+            {
+                arguments.Add(argument is SpreadElementNode spread
+                    ? new IrArgument(LowerExpression(spread.Argument), IsSpread: true)
+                    : new IrArgument(LowerExpression(argument)));
+            }
+            IrOperand calleeOperand = link.MethodName is not null
+                ? methodOperand ?? EmitLoadMemberOperand(current, link.MethodName)
+                : current;
+            string result = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Call, Result = result, Left = calleeOperand,
+                Arguments = arguments, IsOptional = link.Call.IsOptional,
+            });
+            return IrOperand.Register(result);
+        }
+
+        throw new IrLoweringException(link.Node, $"Unsupported optional-chain link kind {link.Node.Kind}.");
     }
 
     private IrOperand LowerTargetLoad(AstNode target) => target switch
@@ -1242,8 +1622,40 @@ internal sealed class AstLowerer
         _ => LowerExpression(child),
     };
 
+    /// <summary>
+    /// JSX lowering with resolved callees: intrinsic (lowercase/hyphenated)
+    /// tags call the $jsx helper with the tag as a string constant argument;
+    /// component tags resolve through scope (function reference or variable
+    /// load); member tags (ns.Panel) load the member chain. Evaluation order
+    /// is callee, then props, then children.
+    /// </summary>
     private IrOperand LowerJsxElement(JsxElementNode element)
     {
+        string tag = element.TagName;
+        bool isMemberTag = tag.Contains('.');
+        bool isComponent = !isMemberTag && tag.Length > 0 && char.IsUpper(tag[0]);
+
+        IrOperand calleeOperand;
+        IrOperand? tagConstantOperand = null;
+        if (isMemberTag)
+        {
+            string[] parts = tag.Split('.');
+            IrOperand current = LowerIdentifierFromDecl(FindJsxTagDeclaration(element, parts[0]));
+            for (int i = 1; i < parts.Length; i++)
+                current = EmitLoadMemberOperand(current, parts[i]);
+            calleeOperand = current;
+        }
+        else if (isComponent)
+        {
+            calleeOperand = LowerIdentifierFromDecl(FindJsxTagDeclaration(element, tag));
+        }
+        else
+        {
+            calleeOperand = IrOperand.Function("$jsx");
+            tagConstantOperand = EmitConstantOperand(
+                new IrConstant(IrConstantKind.String, $"\"{tag}\"", StringValue: tag));
+        }
+
         string propsRegister = _builder.NewRegister();
         _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = propsRegister });
         var props = IrOperand.Register(propsRegister);
@@ -1277,21 +1689,30 @@ internal sealed class AstLowerer
             }
         }
 
-        var arguments = new List<IrArgument> { new(props) };
+        var arguments = new List<IrArgument>();
+        if (tagConstantOperand is not null) arguments.Add(new IrArgument(tagConstantOperand.Value));
+        arguments.Add(new IrArgument(props));
         foreach (AstNode child in element.ChildrenNodes)
             arguments.Add(new IrArgument(LowerJsxChild(child)));
 
-        string tag = element.TagName;
-        bool isComponent = tag.Length > 0 && (char.IsUpper(tag[0]) || tag.Contains('.'));
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.Call, Result = result,
-            Left = IrOperand.Function(isComponent ? tag : "$jsx"),
-            MethodName = isComponent ? null : tag,
+            Left = calleeOperand,
             Arguments = arguments,
         });
         return IrOperand.Register(result);
+    }
+
+    private SymbolDeclaration FindJsxTagDeclaration(JsxElementNode element, string rootName)
+    {
+        foreach (ResolvedIdentifier reference in _scopes.References)
+        {
+            if (reference.Node.Name == rootName && reference.Node.Token.Equals(element.NameToken))
+                return reference.Declaration;
+        }
+        throw new IrLoweringException(element, $"Unresolved JSX component '{rootName}' cannot be lowered.");
     }
 
     private static string KeyName(AstNode key) => key switch

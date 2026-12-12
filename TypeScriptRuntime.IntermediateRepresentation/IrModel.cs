@@ -10,7 +10,7 @@ public enum IrOpcode
     Constant, DeclareVariable, LoadVariable, StoreVariable,
     Binary, Unary, Update,
     LoadMember, StoreMember, LoadIndex, StoreIndex,
-    AllocateObject, AllocateArray, AssignSpread,
+    AllocateObject, AllocateArray, AssignSpread, DeleteMember,
     Call, Return, Branch, ConditionalBranch, Throw, Yield,
 }
 
@@ -96,11 +96,14 @@ public sealed class IrInstruction
         or IrOpcode.ConditionalBranch or IrOpcode.Throw;
 }
 
-/// <summary>A labelled basic block ending in at most one terminator.</summary>
+/// <summary>A labelled basic block ending in at most one terminator.
+/// <see cref="ExceptionBlock"/> is the handler block entered when an implicit
+/// exception (e.g. a throwing call) escapes this block (TR-009 try lowering).</summary>
 public sealed class IrBasicBlock(string label, IReadOnlyList<IrInstruction> instructions)
 {
     public string Label { get; } = label;
     public IReadOnlyList<IrInstruction> Instructions { get; } = instructions;
+    public string? ExceptionBlock { get; init; }
     public bool IsTerminated => Instructions.Count > 0 && Instructions[^1].IsTerminator;
 }
 

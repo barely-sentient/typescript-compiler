@@ -477,8 +477,9 @@ public static class TypeChecker
                             case MethodPropertyNode method:
                                 fields.Add((method.Name, BuildFunctionType(method.Parameters, method.ReturnType)));
                                 break;
-                            case ShorthandPropertyNode:
-                                break; // name-only shorthand: no field type without a scope at this node (Any via omission policy)
+                            case ShorthandPropertyNode shorthand:
+                                fields.Add((shorthand.Name, InferType(shorthand.Identifier)));
+                                break;
                         }
                     }
                     return new ObjectRuntimeType(fields);
