@@ -84,7 +84,7 @@ public sealed class WindowsX64CodeGenerator
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls));
@@ -137,9 +137,22 @@ public sealed class WindowsX64CodeGenerator
         IrFunction function,
         Dictionary<string, IrFunction> functionsByName,
         Dictionary<string, IntPtr> externBindings,
-        bool importExternCalls)
+        bool importExternCalls,
+        SdkExternBinder binder)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
+
+        private sealed class AllocLayout
+        {
+            public required bool IsArray { get; init; }
+            public required IReadOnlyList<string> Fields { get; init; }
+            public required int Capacity { get; init; }
+            public Dictionary<string, NumType> FieldTypes { get; } = new(StringComparer.Ordinal);
+        }
+
+        private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
+        private IntPtr? _virtualAllocAddress;
         private const int Rax = 0, Rcx = 1, Rdx = 2, R8 = 8, R9 = 9, R10 = 10;
 
         private readonly List<byte> _code = [];
@@ -228,6 +241,13 @@ public sealed class WindowsX64CodeGenerator
             _ => NumType.Unknown,
         };
 
+        private AllocLayout? OperandLayout(IrOperand? operand) => operand switch
+        {
+            { Kind: IrOperandKind.Register, Name: { } name } => _regLayouts.GetValueOrDefault(name),
+            { Kind: IrOperandKind.Variable, Name: { } name } => _slotLayouts.GetValueOrDefault(name),
+            _ => null,
+        };
+
         private void InferTypes()
         {
             bool returnIsFloat = TypeOfRuntime(function.ReturnType) == NumType.Float;
@@ -291,11 +311,46 @@ public sealed class WindowsX64CodeGenerator
                                 _slotTypes[instruction.Name] = NumType.Float;
                             if (_slotTypes.TryGetValue(instruction.Name, out var slotType) && slotType != NumType.Unknown)
                                 _regTypes[instruction.Result] = slotType;
+                            if (_slotLayouts.TryGetValue(instruction.Name, out var loadedLayout))
+                                _regLayouts[instruction.Result] = loadedLayout;
                             break;
                         case IrOpcode.StoreVariable when instruction.Name is not null:
                             NumType valueType = OperandType(instruction.Left);
                             if (valueType != NumType.Unknown && _slotTypes.GetValueOrDefault(instruction.Name) == NumType.Unknown)
                                 _slotTypes[instruction.Name] = valueType;
+                            if (OperandLayout(instruction.Left) is { } storedLayout)
+                                _slotLayouts[instruction.Name] = storedLayout;
+                            break;
+                        case IrOpcode.AllocateObject when instruction.Result is not null:
+                            _regLayouts[instruction.Result] = new AllocLayout
+                            {
+                                IsArray = false,
+                                Fields = instruction.FieldNames,
+                                Capacity = instruction.FieldNames.Count,
+                            };
+                            _regTypes[instruction.Result] = NumType.Int;
+                            break;
+                        case IrOpcode.AllocateArray when instruction.Result is not null:
+                            _regLayouts[instruction.Result] = new AllocLayout
+                            {
+                                IsArray = true,
+                                Fields = [],
+                                Capacity = Math.Max(16, instruction.ElementCount + 16),
+                            };
+                            _regTypes[instruction.Result] = NumType.Int;
+                            break;
+                        case IrOpcode.StoreMember when instruction.Left is not null && instruction.Name is not null:
+                            if (OperandLayout(instruction.Left) is { } memberLayout)
+                            {
+                                NumType memberValueType = OperandType(instruction.Right);
+                                if (memberValueType != NumType.Unknown)
+                                    memberLayout.FieldTypes[instruction.Name] = memberValueType;
+                            }
+                            break;
+                        case IrOpcode.LoadMember when instruction.Result is not null && instruction.Name is not null:
+                            if (OperandLayout(instruction.Left) is { } loadLayout
+                                && loadLayout.FieldTypes.TryGetValue(instruction.Name, out var fieldType))
+                                _regTypes[instruction.Result] = fieldType;
                             break;
                         case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
                             _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
@@ -392,6 +447,64 @@ public sealed class WindowsX64CodeGenerator
         {
             Emit(Rex(w: true, r: reg >= 8), 0x89, ModRm(2, reg, 4), 0x24);
             EmitInt32(slotOffset);
+        }
+
+        // General [baseReg + disp32] / [baseReg + indexReg*8 + disp32] addressing (TR-017).
+        private void EmitMovRegFromMemDisp(int reg, int baseReg, int disp)
+        {
+            Emit(Rex(w: true, r: reg >= 8, b: baseReg >= 8), 0x8B, ModRm(2, reg, baseReg));
+            if ((baseReg & 7) == 4) Emit(0x24);
+            EmitInt32(disp);
+        }
+
+        private void EmitMovMemDispFromReg(int disp, int baseReg, int srcReg)
+        {
+            Emit(Rex(w: true, r: srcReg >= 8, b: baseReg >= 8), 0x89, ModRm(2, srcReg, baseReg));
+            if ((baseReg & 7) == 4) Emit(0x24);
+            EmitInt32(disp);
+        }
+
+        private void EmitMovsdMemDispFromXmm(int disp, int baseReg, int xmm)
+        {
+            Emit(0xF2, 0x0F, 0x11, ModRm(2, xmm, baseReg));
+            if ((baseReg & 7) == 4) Emit(0x24);
+            EmitInt32(disp);
+        }
+
+        private void EmitMovRegFromIndex(int destReg, int baseReg, int indexReg, int disp)
+        {
+            Emit(Rex(w: true, r: destReg >= 8, b: baseReg >= 8), 0x8B, ModRm(2, destReg, 4),
+                (byte)((3 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
+            EmitInt32(disp);
+        }
+
+        private void EmitMovMemIndexFromReg(int baseReg, int indexReg, int srcReg, int disp)
+        {
+            Emit(Rex(w: true, r: srcReg >= 8, b: baseReg >= 8), 0x89, ModRm(2, srcReg, 4),
+                (byte)((3 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
+            EmitInt32(disp);
+        }
+
+        private void EmitMovsdMemIndexFromXmm(int baseReg, int indexReg, int xmm, int disp)
+        {
+            Emit(0xF2, 0x0F, 0x11, ModRm(2, xmm, 4),
+                (byte)((3 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
+            EmitInt32(disp);
+        }
+
+        private void EmitTrapIfIndexOutOfRange(int pointerReg, int indexReg)
+        {
+            // cmp indexReg, qword ptr [pointerReg + 8]  (capacity); jb ok; ud2
+            Emit(Rex(w: true, b: pointerReg >= 8), 0x3B, ModRm(2, indexReg, pointerReg));
+            if ((pointerReg & 7) == 4) Emit(0x24);
+            EmitInt32(8);
+            Emit(0x0F, 0x82); // jb +2 (skip the trap while index < capacity)
+            int patchPos = _code.Count;
+            EmitInt32(0);
+            Emit(0x0F, 0x0B); // ud2 (reached only when index >= capacity)
+            int rel = _code.Count - (patchPos + 4);
+            byte[] relBytes = BitConverter.GetBytes(rel);
+            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
         }
 
         private void EmitMovsdXmmFromMem(int xmm, int slotOffset)
@@ -646,8 +759,158 @@ public sealed class WindowsX64CodeGenerator
                 case IrOpcode.Call:
                     EmitCall(instruction);
                     break;
+                case IrOpcode.AllocateObject:
+                case IrOpcode.AllocateArray:
+                    EmitAllocate(instruction);
+                    break;
+                case IrOpcode.LoadMember:
+                    EmitLoadMember(instruction);
+                    break;
+                case IrOpcode.StoreMember:
+                    EmitStoreMember(instruction);
+                    break;
+                case IrOpcode.LoadIndex:
+                    EmitLoadIndex(instruction);
+                    break;
+                case IrOpcode.StoreIndex:
+                    EmitStoreIndex(instruction);
+                    break;
                 default:
                     throw Unsupported(instruction);
+            }
+        }
+
+        // ---------- heap allocation & member/index access (TR-017) ----------
+        // Layout (16-byte header): [0] = field count (objects) / element count
+        // (arrays), [8] = capacity in qwords, payload from offset 16.
+
+        private void EmitAllocate(IrInstruction instruction)
+        {
+            if (instruction.Result is null) throw Unsupported(instruction);
+            AllocLayout layout = _regLayouts.GetValueOrDefault(instruction.Result)
+                ?? throw Unsupported(instruction);
+            int headerCount = layout.IsArray ? instruction.ElementCount : layout.Fields.Count;
+            int totalSize = 16 + layout.Capacity * 8;
+
+            _virtualAllocAddress ??= binder.Resolve("VirtualAlloc");
+            EmitXor32(Rcx);                                                              // rcx = 0 (lpAddress)
+            EmitMovRegImm64(Rdx, totalSize);                                           // rdx = size
+            Emit(0x41, 0xB8); EmitInt32(0x3000);                                       // r8d = MEM_COMMIT|MEM_RESERVE
+            Emit(0x41, 0xB9); EmitInt32(0x40);                                         // r9d = PAGE_READWRITE
+            Emit(0x48, 0x83, 0xEC, 0x20);                                              // sub rsp, 32 (shadow)
+            EmitMovRegImm64(Rax, (long)_virtualAllocAddress.Value);
+            Emit(0xFF, 0xD0);                                                          // call rax
+            Emit(0x48, 0x83, 0xC4, 0x20);                                              // add rsp, 32
+            EmitRegReg(0x85, Rax, Rax);                                                // test rax, rax
+            Emit(0x0F, 0x85);                                                          // jne ok
+            int patchPos = _code.Count;
+            EmitInt32(0);
+            Emit(0x0F, 0x0B);                                                          // ud2 (allocation failure traps)
+            int rel = _code.Count - (patchPos + 4);
+            byte[] relBytes = BitConverter.GetBytes(rel);
+            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
+
+            Emit(0x48, 0xC7, 0x00); EmitInt32(headerCount);                            // mov qword [rax], count
+            Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32(layout.Capacity);                  // mov qword [rax+8], capacity
+            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+        }
+
+        private static int FieldIndex(AllocLayout layout, string name)
+        {
+            for (int i = 0; i < layout.Fields.Count; i++)
+                if (layout.Fields[i] == name) return i;
+            return -1;
+        }
+
+        private AllocLayout RequireLayout(IrInstruction instruction, IrOperand obj, bool wantArray, string fieldName)
+        {
+            AllocLayout? layout = OperandLayout(obj);
+            if (layout is null || layout.IsArray != wantArray)
+                throw Unsupported($"{OperationName(instruction)} on a value without a known {(wantArray ? "array" : "object")} layout", instruction);
+            if (!wantArray && !layout.Fields.Contains(fieldName))
+                throw Unsupported($"{instruction.Opcode} '{fieldName}' outside the allocated object layout", instruction);
+            return layout;
+        }
+
+        private void EmitLoadMember(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Left is null || instruction.Name is null) throw Unsupported(instruction);
+            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: false, instruction.Name);
+            int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
+            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+            EmitMovRegFromMemDisp(Rax, Rax, disp);
+            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+        }
+
+        private void EmitStoreMember(IrInstruction instruction)
+        {
+            if (instruction.Left is null || instruction.Right is null || instruction.Name is null) throw Unsupported(instruction);
+            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: false, instruction.Name);
+            int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
+            IrOperand value = instruction.Right.Value;
+            bool isFloat = IsFloatOperand(value);
+            if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
+            else LoadIntOperand(value, Rdx, OperationName(instruction));
+            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+            if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
+            else EmitMovMemDispFromReg(disp, Rax, Rdx);
+        }
+
+        private bool TryStaticIndex(IrOperand index, out int staticIndex)
+        {
+            staticIndex = -1;
+            if (index is { Kind: IrOperandKind.Constant, Constant: { Kind: IrConstantKind.Numeric, Number: { } n } }
+                && n == Math.Truncate(n) && n >= 0 && n <= int.MaxValue)
+            {
+                staticIndex = (int)n;
+                return true;
+            }
+            return false;
+        }
+
+        private void EmitLoadIndex(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Left is null || instruction.Right is null) throw Unsupported(instruction);
+            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: true, fieldName: "");
+            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+            if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
+            {
+                if (staticIndex >= layout.Capacity)
+                    throw Unsupported($"LoadIndex {staticIndex} outside array capacity {layout.Capacity}", instruction);
+                EmitMovRegFromMemDisp(Rax, Rax, 16 + staticIndex * 8);
+            }
+            else
+            {
+                LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
+                EmitTrapIfIndexOutOfRange(Rax, Rcx);
+                EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+            }
+            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+        }
+
+        private void EmitStoreIndex(IrInstruction instruction)
+        {
+            if (instruction.Left is null || instruction.Right is null || instruction.Arguments.Count == 0) throw Unsupported(instruction);
+            AllocLayout layout = RequireLayout(instruction, instruction.Left.Value, wantArray: true, fieldName: "");
+            IrOperand value = instruction.Arguments[0].Operand;
+            bool isFloat = IsFloatOperand(value);
+            if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
+            else LoadIntOperand(value, Rdx, OperationName(instruction));
+            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+            if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
+            {
+                if (staticIndex >= layout.Capacity)
+                    throw Unsupported($"StoreIndex {staticIndex} outside array capacity {layout.Capacity}", instruction);
+                int disp = 16 + staticIndex * 8;
+                if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
+                else EmitMovMemDispFromReg(disp, Rax, Rdx);
+            }
+            else
+            {
+                LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
+                EmitTrapIfIndexOutOfRange(Rax, Rcx);
+                if (isFloat) EmitMovsdMemIndexFromXmm(Rax, Rcx, 1, 16);
+                else EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
             }
         }
 

@@ -33,6 +33,7 @@ public sealed class SdkExternBinder
         ["GetLastError"] = ("kernel32.dll", "GetLastError"),
         ["OutputDebugStringA"] = ("kernel32.dll", "OutputDebugStringA"),
         ["QueryPerformanceCounter"] = ("kernel32.dll", "QueryPerformanceCounter"),
+        ["VirtualAlloc"] = ("kernel32.dll", "VirtualAlloc"),
     };
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;

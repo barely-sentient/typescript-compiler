@@ -34,7 +34,8 @@ internal static class X64SubsetDecoder
             if (opcode == 0x0F)
             {
                 byte opcode2 = bytes[pos++];
-                if (opcode2 is >= 0x80 and <= 0x8F) { mnemonic = "jcc"; immediate = 4; }
+                if (opcode2 == 0x0B) { mnemonic = "ud2"; }
+                else if (opcode2 is >= 0x80 and <= 0x8F) { mnemonic = "jcc"; immediate = 4; }
                 else if (opcode2 is >= 0x90 and <= 0x9F) { mnemonic = "setcc"; hasModrm = true; }
                 else
                 {
@@ -63,7 +64,7 @@ internal static class X64SubsetDecoder
                     case 0x83: mnemonic = "alu imm8"; hasModrm = true; immediate = 1; break;
                     case 0x81: mnemonic = "alu imm32"; hasModrm = true; immediate = 4; break;
                     case 0xFF: mnemonic = "call [mem]"; hasModrm = true; break;
-                    case 0x01 or 0x09 or 0x21 or 0x29 or 0x31 or 0x39 or 0x85 or 0x89 or 0x8B or 0xD3 or 0xF7:
+                    case 0x01 or 0x09 or 0x21 or 0x29 or 0x31 or 0x39 or 0x3B or 0x85 or 0x89 or 0x8B or 0xD3 or 0xF7:
                         mnemonic = $"alu {opcode:X2}"; hasModrm = true; break;
                     default:
                         throw new InvalidDataException($"Unknown opcode {opcode:X2} at offset {start}.");

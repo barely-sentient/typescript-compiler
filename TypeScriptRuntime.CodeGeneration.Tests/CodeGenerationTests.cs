@@ -64,10 +64,8 @@ public class CodeGenerationTests
     [SpecificationTest("TR-012-B")]
     public void UnsupportedOperationFailsWithDiagnosticNamingTheOperation()
     {
-        var allocate = Assert.Throws<MachineCodeException>(
-            () => Compile("const o = { a: 1 };"));
-        Assert.Contains("AllocateObject", allocate.Message);
-
+        // (AllocateObject is supported since TR-017; method calls and string
+        // constants remain unsupported here and are diagnosed by name.)
         var methodCall = Assert.Throws<MachineCodeException>(
             () => Compile("function f(o: any): any { return o.m(); }"));
         Assert.Contains("Call", methodCall.Message);

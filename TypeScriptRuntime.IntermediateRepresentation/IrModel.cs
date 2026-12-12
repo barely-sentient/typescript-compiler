@@ -92,6 +92,12 @@ public sealed class IrInstruction
     public RuntimeType? Type { get; init; }
     public IrConstant? Constant { get; init; }
 
+    /// <summary>For AllocateObject: the static field names in layout order (TR-017).</summary>
+    public IReadOnlyList<string> FieldNames { get; init; } = [];
+
+    /// <summary>For AllocateArray: the literal element count (TR-017 capacity hint).</summary>
+    public int ElementCount { get; init; }
+
     public bool IsTerminator => Opcode is IrOpcode.Return or IrOpcode.Branch
         or IrOpcode.ConditionalBranch or IrOpcode.Throw;
 }

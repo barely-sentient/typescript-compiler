@@ -1062,7 +1062,14 @@ internal sealed class AstLowerer
             case ObjectLiteralNode objectLiteral:
             {
                 string obj = _builder.NewRegister();
-                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = obj });
+                var fieldNames = objectLiteral.Properties.Select(p => p switch
+                {
+                    PropertyAssignmentNode assignment when !assignment.IsComputed => KeyName(assignment.Key),
+                    ShorthandPropertyNode shorthand => shorthand.Name,
+                    MethodPropertyNode method => method.Name,
+                    _ => null,
+                }).Where(n => n is not null).Select(n => n!).ToArray();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = obj, FieldNames = fieldNames });
                 var target = IrOperand.Register(obj);
                 foreach (AstNode property in objectLiteral.Properties)
                 {
@@ -1120,7 +1127,7 @@ internal sealed class AstLowerer
             case ArrayLiteralNode array:
             {
                 string arr = _builder.NewRegister();
-                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = arr });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = arr, ElementCount = array.Elements.Count });
                 var target = IrOperand.Register(arr);
                 for (int i = 0; i < array.Elements.Count; i++)
                 {
