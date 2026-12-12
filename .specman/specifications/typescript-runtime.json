@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 31,
-  "updatedAt": "2026-12-12T21:44:26.1584399+00:00",
+  "revision": 32,
+  "updatedAt": "2026-12-12T21:49:29.1280875+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -596,6 +596,14 @@
             {
               "id": "TR-023-B",
               "description": "fs.existsSync reports true for an existing path and false for a missing path when executed"
+            },
+            {
+              "id": "TR-023-C",
+              "description": "fs.promises readFile/writeFile awaited in an async function round-trip the written string when executed"
+            },
+            {
+              "id": "TR-023-D",
+              "description": "Callback-form fs.readFile delivers the file contents to its callback when executed"
             }
           ],
           "verificationMode": "automated",
