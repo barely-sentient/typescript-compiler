@@ -11,11 +11,17 @@ public sealed class MachineCodeException(string message, IrInstruction? instruct
     public IrInstruction? Instruction { get; } = instruction;
 }
 
-/// <summary>Compiled native bytes for a whole IR module, with per-function offsets.</summary>
-public sealed class MachineCodeImage(byte[] bytes, IReadOnlyDictionary<string, int> functionOffsets)
+/// <summary>Compiled native bytes for a whole IR module, with per-function offsets
+/// and the SDK extern bindings resolved during compilation (TR-015).</summary>
+public sealed class MachineCodeImage(
+    byte[] bytes,
+    IReadOnlyDictionary<string, int> functionOffsets,
+    IReadOnlyDictionary<string, IntPtr>? externBindings = null)
 {
     public byte[] Bytes { get; } = bytes;
     public IReadOnlyDictionary<string, int> FunctionOffsets { get; } = functionOffsets;
+    public IReadOnlyDictionary<string, IntPtr> ExternBindings { get; } =
+        externBindings ?? new Dictionary<string, IntPtr>(StringComparer.Ordinal);
 
     public int GetFunctionOffset(string name) =>
         FunctionOffsets.TryGetValue(name, out int offset)
@@ -29,7 +35,8 @@ public sealed class MachineCodeImage(byte[] bytes, IReadOnlyDictionary<string, i
 /// numeric/boolean constants; variable load/store/declare; binary/unary
 /// arithmetic, comparison and bool-logic on int64 and f64 operands (operand
 /// kind inferred from parameter annotations and use contexts); direct calls
-/// to IR functions with at most four register/stack-class arguments; branches,
+/// to IR functions or bound SDK externs (TR-015) with at most four
+/// register/stack-class arguments; branches,
 /// conditional branches, returns. Every register/slot lives in an 8-byte
 /// stack home slot under a standard frame (push rbp; sub rsp, N with 32-byte
 /// shadow space). Anything outside the subset — object/array allocation,
@@ -39,16 +46,24 @@ public sealed class MachineCodeImage(byte[] bytes, IReadOnlyDictionary<string, i
 /// </summary>
 public sealed class WindowsX64CodeGenerator
 {
+    private readonly SdkExternBinder _binder;
+
+    public WindowsX64CodeGenerator(SdkExternBinder? binder = null)
+    {
+        _binder = binder ?? new SdkExternBinder();
+    }
+
     public MachineCodeImage Compile(IrModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
         var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f, StringComparer.Ordinal);
+        var externBindings = ResolveExterns(module, returnTypes);
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls));
@@ -70,12 +85,32 @@ public sealed class WindowsX64CodeGenerator
             }
             cursor += bytes.Length;
         }
-        return new MachineCodeImage(blob, offsets);
+        return new MachineCodeImage(blob, offsets, externBindings);
+    }
+
+    /// <summary>Resolve every referenced extern not defined in the module to its
+    /// native pointer via the binder (TR-015); unknown symbols fail here,
+    /// naming the missing symbol, before any bytes are emitted for them.</summary>
+    private Dictionary<string, IntPtr> ResolveExterns(IrModule module, Dictionary<string, IrFunction> functionsByName)
+    {
+        var bindings = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
+        foreach (IrFunction function in module.Functions)
+        foreach (IrInstruction instruction in function.AllInstructions)
+        {
+            if (instruction.Opcode != IrOpcode.Call || instruction.MethodName is not null || instruction.IsNew) continue;
+            if (instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target }) continue;
+            if (functionsByName.ContainsKey(target) || bindings.ContainsKey(target)) continue;
+            bindings[target] = _binder.Resolve(target);
+        }
+        return bindings;
     }
 
     private enum NumType { Unknown, Int, Float, Bool }
 
-    private sealed class FunctionCompiler(IrFunction function, Dictionary<string, IrFunction> functionsByName)
+    private sealed class FunctionCompiler(
+        IrFunction function,
+        Dictionary<string, IrFunction> functionsByName,
+        Dictionary<string, IntPtr> externBindings)
     {
         private const int Rax = 0, Rcx = 1, Rdx = 2, R8 = 8, R9 = 9, R10 = 10;
 
@@ -759,9 +794,18 @@ public sealed class WindowsX64CodeGenerator
             }
 
             Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow space)
-            Emit(0xE8);                   // call rel32
-            _callFixups.Add((_code.Count, target));
-            EmitInt32(0);
+            if (functionsByName.ContainsKey(target))
+            {
+                Emit(0xE8);                   // call rel32
+                _callFixups.Add((_code.Count, target));
+                EmitInt32(0);
+            }
+            else if (externBindings.TryGetValue(target, out IntPtr externAddress))
+            {
+                EmitMovRegImm64(Rax, (long)externAddress);
+                Emit(0xFF, 0xD0);             // call rax (bound SDK extern, TR-015)
+            }
+            else throw Unsupported(instruction); // unreachable: Compile resolves externs up front
             Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
 
             if (instruction.Result is not null)

@@ -1,0 +1,91 @@
+using System.Runtime.InteropServices;
+
+namespace TypeScriptRuntime.CodeGeneration;
+
+/// <summary>Failure to resolve an SDK extern, naming the missing symbol (TR-015-B).</summary>
+public sealed class SdkExternException(string symbolName, string message, Exception? innerException = null)
+    : Exception(message, innerException)
+{
+    public string SymbolName { get; } = symbolName;
+}
+
+/// <summary>
+/// Resolves standard SDK extern names to real native function pointers
+/// (TR-015). The catalogue is the standard Windows kernel32 set available to
+/// generated code; hosts may register additional externs. Resolutions are
+/// cached per binder, so repeated references to one extern return the same
+/// pointer (TR-015-C). Unknown names and unresolvable exports fail with
+/// <see cref="SdkExternException"/> naming the symbol (TR-015-B). Invocation
+/// through bound pointers is TR-016.
+/// </summary>
+public sealed class SdkExternBinder
+{
+    private readonly Dictionary<string, (string DllName, string ExportName)> _catalogue = new(StringComparer.Ordinal)
+    {
+        ["ExitProcess"] = ("kernel32.dll", "ExitProcess"),
+        ["Sleep"] = ("kernel32.dll", "Sleep"),
+        ["GetCurrentProcessId"] = ("kernel32.dll", "GetCurrentProcessId"),
+        ["GetCurrentThreadId"] = ("kernel32.dll", "GetCurrentThreadId"),
+        ["GetTickCount64"] = ("kernel32.dll", "GetTickCount64"),
+        ["GetLastError"] = ("kernel32.dll", "GetLastError"),
+        ["OutputDebugStringA"] = ("kernel32.dll", "OutputDebugStringA"),
+        ["QueryPerformanceCounter"] = ("kernel32.dll", "QueryPerformanceCounter"),
+    };
+    private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
+    private readonly Func<string, string, IntPtr> _exportResolver;
+
+    public SdkExternBinder(Func<string, string, IntPtr>? exportResolver = null)
+    {
+        _exportResolver = exportResolver ?? ResolveViaNativeLibrary;
+    }
+
+    /// <summary>Names of all externs this binder knows (standard catalogue + registrations).</summary>
+    public IEnumerable<string> KnownExterns => _catalogue.Keys;
+
+    /// <summary>Register (or replace) an extern mapping, e.g. a host-provided SDK function.</summary>
+    public void RegisterExtern(string name, string dllName, string exportName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentException.ThrowIfNullOrEmpty(dllName);
+        ArgumentException.ThrowIfNullOrEmpty(exportName);
+        _catalogue[name] = (dllName, exportName);
+        _cache.Remove(name);
+    }
+
+    /// <summary>
+    /// Resolve <paramref name="externName"/> to its native function pointer,
+    /// returning the cached pointer on repeat references.
+    /// </summary>
+    /// <exception cref="SdkExternException">Unknown extern, or export could not be resolved.</exception>
+    public IntPtr Resolve(string externName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(externName);
+        if (_cache.TryGetValue(externName, out IntPtr cached)) return cached;
+        if (!_catalogue.TryGetValue(externName, out var entry))
+            throw new SdkExternException(externName,
+                $"Unknown SDK extern '{externName}': no such standard SDK extern is registered in this binder.");
+
+        IntPtr address;
+        try
+        {
+            address = _exportResolver(entry.DllName, entry.ExportName);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new SdkExternException(externName,
+                $"SDK extern '{externName}' ({entry.DllName}!{entry.ExportName}) could not be resolved: {ex.Message}", ex);
+        }
+        if (address == IntPtr.Zero)
+            throw new SdkExternException(externName,
+                $"SDK extern '{externName}' ({entry.DllName}!{entry.ExportName}) resolved to a null address.");
+
+        _cache[externName] = address;
+        return address;
+    }
+
+    private static IntPtr ResolveViaNativeLibrary(string dllName, string exportName)
+    {
+        IntPtr handle = NativeLibrary.Load(dllName);
+        return NativeLibrary.TryGetExport(handle, exportName, out IntPtr address) ? address : IntPtr.Zero;
+    }
+}

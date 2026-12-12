@@ -45,7 +45,10 @@ internal static class FunctionDiscovery
                     WalkClass(klass, klass.Name, klass.Members, klass.BaseType, ctx, skip);
                     return;
                 case FunctionDeclarationNode function:
-                    if (!skip.Contains(function))
+                    // Body-less declarations (declare / overload signatures) are not
+                    // IR functions: `declare function Sleep(...)` is an extern (TR-015),
+                    // resolved to a native pointer at code generation, not lowered here.
+                    if (!skip.Contains(function) && function.Body is not null)
                         _context.FunctionNames[function] = Unique(function.Name ?? Anon());
                     break;
                 case FunctionExpressionNode function:

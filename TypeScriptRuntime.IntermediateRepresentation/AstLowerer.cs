@@ -1218,6 +1218,9 @@ internal sealed class AstLowerer
         if (declaration.Kind == DeclarationKind.Function
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? functionName))
             return IrOperand.Function(functionName);
+        if (declaration.Kind == DeclarationKind.Function
+            && declaration.Node is FunctionDeclarationNode { Body: null })
+            return IrOperand.Function(declaration.Name); // declare/extern: bound at codegen (TR-015)
         if (declaration.Kind == DeclarationKind.Class
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? ctorName))
             return IrOperand.Function(ctorName);
