@@ -36,16 +36,26 @@ public static class Tokeniser
     public static IReadOnlyList<Token> Tokenise(string source, TokenInterner interner) =>
         Tokenise(source, TokenRegistry.CreateDefault(), interner);
 
+    /// <summary>Tokenise into a caller-supplied token buffer (cleared first, then refilled
+    /// and returned), so successive tokenisations reuse the same token array (TR-005-B).
+    /// Returned tokens are only valid until the buffer is reused.</summary>
+    /// <exception cref="TokenisationException">Illegal character or unterminated literal/JSX, with position.</exception>
+    public static List<Token> Tokenise(string source, TokenInterner interner, List<Token> buffer)
+    {
+        Tokenise(source, TokenRegistry.CreateDefault(), interner, buffer);
+        return buffer;
+    }
+
     /// <summary>Tokenise driven by the declarative definitions in <paramref name="registry"/>
     /// (TR-003): keyword words, punctuator literals, and registered regex patterns
     /// are all resolved through it, so registering a definition changes tokenisation
     /// without any scanner-code change.</summary>
     /// <exception cref="TokenisationException">Illegal character or unterminated literal/JSX, with position.</exception>
-    public static IReadOnlyList<Token> Tokenise(string source, TokenRegistry registry, TokenInterner? interner = null)
+    public static IReadOnlyList<Token> Tokenise(string source, TokenRegistry registry, TokenInterner? interner = null, List<Token>? buffer = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(registry);
-        var scanner = new Scanner(source, registry, interner ?? new TokenInterner());
+        var scanner = new Scanner(source, registry, interner ?? new TokenInterner(), buffer ?? []);
         return scanner.Run();
     }
 
@@ -54,17 +64,23 @@ public static class Tokeniser
         private readonly string _src;
         private readonly TokenRegistry _registry;
         private readonly TokenInterner _interner;
-        private readonly List<Token> _tokens = [];
+        private readonly List<Token> _tokens;
         private readonly List<Frame> _stack = [new() { Kind = FrameKind.Code }];
         private int _pos;
         private int _line = 1;
         private int _col = 1;
 
         public Scanner(string src, TokenRegistry registry, TokenInterner interner)
+            : this(src, registry, interner, [])
+        {
+        }
+
+        public Scanner(string src, TokenRegistry registry, TokenInterner interner, List<Token> buffer)
         {
             _src = src;
             _registry = registry;
             _interner = interner;
+            _tokens = buffer;
         }
 
         private bool Eof => _pos >= _src.Length;
@@ -74,6 +90,7 @@ public static class Tokeniser
 
         public IReadOnlyList<Token> Run()
         {
+            _tokens.Clear(); // supplied-buffer reuse (TR-005-B); no-op for a fresh list
             SkipBomAndHashbang();
             while (!Eof)
             {
@@ -98,7 +115,8 @@ public static class Tokeniser
                 throw ErrorAtCurrent($"{what} at end of input");
             }
 
-            _tokens.Add(new Token(TokenKind.EndOfFile, "", _interner.Intern(""), _pos, _line, _col));
+            int eofId = _interner.Intern(ReadOnlySpan<char>.Empty);
+            _tokens.Add(new Token(TokenKind.EndOfFile, _interner.GetText(eofId), eofId, _pos, _line, _col));
             return _tokens;
         }
 
@@ -146,8 +164,7 @@ public static class Tokeniser
             if (CurrentIsIdentifierStart() || (c == '\\' && Peek() == 'u'))
             {
                 ScanIdentifierTail(atStart: true);
-                string text = Slice(start);
-                var kind = _registry.TryGetKeyword(text, out var k) ? k : TokenKind.Identifier;
+                var kind = _registry.TryGetKeyword(_src.AsSpan(start, _pos - start), out var k) ? k : TokenKind.Identifier;
                 Emit(kind, start, line, col);
                 return;
             }
@@ -486,8 +503,8 @@ public static class Tokeniser
         {
             int runStart = _pos, line = _line, col = _col;
             while (!Eof && (digit(Cur) || Cur == '_')) Advance();
-            string run = Slice(runStart);
-            if (run.StartsWith('_') || run.EndsWith('_') || run.Contains("__", StringComparison.Ordinal))
+            var run = _src.AsSpan(runStart, _pos - runStart);
+            if (run.Length > 0 && (run[0] == '_' || run[^1] == '_' || run.IndexOf("__".AsSpan()) >= 0))
                 throw Error("invalid numeric separator in numeric literal", runStart, line, col);
         }
 
@@ -703,12 +720,12 @@ public static class Tokeniser
 
         private static bool IsLineTerminator(char c) => c is '\n' or '\r' or '\u2028' or '\u2029';
 
-        private string Slice(int start) => _src[start.._pos];
-
         private void Emit(TokenKind kind, int start, int line, int col)
         {
-            string text = Slice(start);
-            _tokens.Add(new Token(kind, text, _interner.Intern(text), start, line, col));
+            // Span-interned: repeated texts reuse the canonical string instance,
+            // so tokenisation allocates no string per repeat token (TR-005-C).
+            int id = _interner.Intern(_src.AsSpan(start, _pos - start));
+            _tokens.Add(new Token(kind, _interner.GetText(id), id, start, line, col));
         }
 
         private void Advance()

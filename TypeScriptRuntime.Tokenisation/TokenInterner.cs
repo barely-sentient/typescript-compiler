@@ -21,11 +21,27 @@ public sealed class TokenInterner
     public int Intern(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (_ids.TryGetValue(text, out int id)) return id;
-        id = _texts.Count;
-        _ids.Add(text, id);
-        _texts.Add(text);
+        return Intern(text.AsSpan());
+    }
+
+    /// <summary>Returns the existing ID for <paramref name="text"/>, or interns it and returns the new ID.
+    /// Span lookup allocates no string on a hit (TR-005-C): only first-seen texts allocate.</summary>
+    public int Intern(ReadOnlySpan<char> text)
+    {
+        if (_ids.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text, out int existing))
+            return existing;
+        string owned = new(text);
+        int id = _texts.Count;
+        _ids.Add(owned, id);
+        _texts.Add(owned);
         return id;
+    }
+
+    /// <summary>Clears all entries for reuse; internal capacity is retained (TR-005-B).</summary>
+    public void Reset()
+    {
+        _ids.Clear();
+        _texts.Clear();
     }
 
     /// <summary>Looks up the ID for a previously interned text without adding it.</summary>

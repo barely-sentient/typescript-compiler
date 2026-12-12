@@ -95,7 +95,10 @@ public sealed class TokenRegistry
         _patterns.Add(definition);
     }
 
-    internal bool TryGetKeyword(string text, out TokenKind kind) => _keywords.TryGetValue(text, out kind);
+    internal bool TryGetKeyword(string text, out TokenKind kind) => TryGetKeyword(text.AsSpan(), out kind);
+
+    internal bool TryGetKeyword(ReadOnlySpan<char> text, out TokenKind kind) =>
+        _keywords.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text, out kind);
 
     internal bool TryMatchPunctuator(ReadOnlySpan<char> remaining, out TokenKind kind, out int length)
     {

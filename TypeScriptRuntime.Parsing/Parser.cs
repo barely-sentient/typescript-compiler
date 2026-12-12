@@ -2,39 +2,82 @@ using TypeScriptRuntime.Tokenisation;
 
 namespace TypeScriptRuntime.Parsing;
 
-/// <summary>Entry points for parsing token arrays into an AST (TR-004).</summary>
+/// <summary>Entry points for parsing token arrays into an AST (TR-004).
+/// Successive calls on a thread reuse pooled parser/registry/interner/token
+/// buffers instead of allocating new token arrays per parse (TR-005-B); returned
+/// AST nodes keep their own token references, so reuse is transparent.</summary>
 public static class AstParser
 {
+    [ThreadStatic] private static Parser? _cachedParser;
+    [ThreadStatic] private static List<Token>? _tokenBuffer;
+    [ThreadStatic] private static TokenInterner? _interner;
+    [ThreadStatic] private static TokenRegistry? _registry;
+
     /// <summary>Tokenise then parse <paramref name="source"/>.</summary>
-    public static ProgramNode Parse(string source) => Parse(Tokeniser.Tokenise(source));
+    public static ProgramNode Parse(string source)
+    {
+        var buffer = _tokenBuffer ??= [];
+        var interner = _interner ??= new TokenInterner();
+        interner.Reset();
+        var registry = _registry ??= TokenRegistry.CreateDefault();
+        var tokens = Tokeniser.Tokenise(source, registry, interner, buffer);
+        return Parse(tokens);
+    }
 
     /// <summary>Parse a token array (must end with EndOfFile, as <see cref="Tokeniser"/> produces).</summary>
-    public static ProgramNode Parse(IReadOnlyList<Token> tokens) => new Parser(tokens).ParseProgram();
+    public static ProgramNode Parse(IReadOnlyList<Token> tokens)
+    {
+        var parser = _cachedParser;
+        if (parser is null)
+        {
+            parser = new Parser(tokens);
+            _cachedParser = parser;
+        }
+        else parser.Reset(tokens);
+        return parser.ParseProgram();
+    }
 }
 
 /// <summary>
 /// Recursive-descent / Pratt parser for TypeScript + JSX token streams (TR-004).
 /// Owns grammar structure only: statements, expressions, types, and JSX nesting.
-/// Does not own tokenisation (TR-001), semantic analysis (TR-007/008), or
-/// allocation tuning (TR-005). Invalid input throws
+/// Does not own tokenisation (TR-001) or semantic analysis (TR-007/008).
+/// Token-array buffers are reused across parses (TR-005). Invalid input throws
 /// <see cref="ParseDiagnosticException"/> at the offending token.
 /// </summary>
 public sealed class Parser
 {
-    private readonly List<Token> _tokens;
+    private static readonly Token[] EmptySource = [new(TokenKind.EndOfFile, "", -1, 0, 1, 1)];
+
+    private IReadOnlyList<Token> _source;
+    private List<Token>? _mutable;
     private int _index;
 
     public Parser(IReadOnlyList<Token> tokens)
     {
-        _tokens = tokens.Count == 0
-            ? [new Token(TokenKind.EndOfFile, "", -1, 0, 1, 1)]
-            : [.. tokens];
+        _source = tokens.Count == 0 ? EmptySource : tokens;
     }
 
-    private Token Current => _tokens[_index];
+    /// <summary>The token sequence being parsed. This is the caller's own list
+    /// (no copy) unless a &gt;&gt;-split was needed, in which case a mutable copy is used.</summary>
+    public IReadOnlyList<Token> Tokens => _mutable ?? _source;
+
+    /// <summary>Reset this parser for a new token array, reusing the instance (TR-005-B).</summary>
+    public void Reset(IReadOnlyList<Token> tokens)
+    {
+        _source = tokens.Count == 0 ? EmptySource : tokens;
+        _mutable = null;
+        _index = 0;
+        _pendingTypeArguments.Clear();
+    }
+
+    private int TokenCount => _mutable?.Count ?? _source.Count;
+    private Token TokenAt(int index) => _mutable is not null ? _mutable[index] : _source[index];
+
+    private Token Current => TokenAt(_index);
     private bool Eof => Current.Kind == TokenKind.EndOfFile;
-    private Token PeekAt(int ahead) => _tokens[Math.Min(_index + ahead, _tokens.Count - 1)];
-    private Token Previous => _tokens[_index - 1];
+    private Token PeekAt(int ahead) => TokenAt(Math.Min(_index + ahead, TokenCount - 1));
+    private Token Previous => TokenAt(_index - 1);
 
     private Token Advance()
     {
@@ -120,22 +163,24 @@ public sealed class Parser
         throw new ParseDiagnosticException($"expected property name but found {Describe(Current)}", Current);
     }
 
+    private static readonly List<AstNode> EmptyDecorators = [];
+    private static readonly List<TokenKind> EmptyModifiers = [];
+
     private List<AstNode> ParseDecorators()
     {
+        if (!Is(TokenKind.At)) return EmptyDecorators;
         var decorators = new List<AstNode>();
         while (Is(TokenKind.At))
         {
-            Token at = Advance();
-            AstNode expression = ParseLeftHandSide();
-            decorators.Add(WrapDecorator(at, expression));
+            Advance();
+            decorators.Add(ParseLeftHandSide());
         }
         return decorators;
-
-        static AstNode WrapDecorator(Token at, AstNode expression) => expression;
     }
 
     private List<TokenKind> ParseModifiers(params TokenKind[] allowed)
     {
+        if (!allowed.Contains(Current.Kind)) return EmptyModifiers;
         var modifiers = new List<TokenKind>();
         while (allowed.Contains(Current.Kind))
             modifiers.Add(Advance().Kind);
@@ -146,7 +191,7 @@ public sealed class Parser
     {
         var statements = new List<AstNode>();
         while (!Eof) statements.Add(ParseStatement());
-        Token token = _tokens.Count > 0 ? _tokens[0] : Current;
+        Token token = TokenCount > 0 ? TokenAt(0) : Current;
         return new ProgramNode(token, statements);
     }
 
@@ -655,7 +700,8 @@ public sealed class Parser
         {
             Advance();
             isAsync = true;
-            modifiers.Add(TokenKind.KeywordAsync);
+            if (ReferenceEquals(modifiers, EmptyModifiers)) modifiers = [TokenKind.KeywordAsync];
+            else modifiers.Add(TokenKind.KeywordAsync);
         }
         bool isGenerator = Match(TokenKind.Star);
 
@@ -1136,8 +1182,8 @@ public sealed class Parser
         Token token = Advance(); // new
         AstNode callee = ParsePrimary();
         callee = ParseSuffixes(callee, allowCalls: false);
-        var typeArguments = _pendingTypeArguments;
-        _pendingTypeArguments = [];
+        IReadOnlyList<TypeNode> typeArguments = _pendingTypeArguments.Count == 0 ? [] : [.. _pendingTypeArguments];
+        _pendingTypeArguments.Clear();
         var arguments = Is(TokenKind.LeftParen) ? ParseArgumentList() : new List<AstNode>();
         var newNode = new NewExpressionNode(token, callee, arguments, typeArguments);
         return ParseSuffixes(newNode, allowCalls: true);
@@ -1234,7 +1280,8 @@ public sealed class Parser
             {
                 if (!allowCalls)
                 {
-                    _pendingTypeArguments = [.. typeArguments];
+                    _pendingTypeArguments.Clear();
+                    _pendingTypeArguments.AddRange(typeArguments);
                     return true; // result stays callee; caller (new) reads pending args and breaks via false-ish path below
                 }
                 var args = ParseArgumentList();
@@ -1488,9 +1535,9 @@ public sealed class Parser
     private bool IsGenericArrowStart()
     {
         bool sawComma = false, sawName = false;
-        for (int i = _index + 1; i < _tokens.Count; i++)
+        for (int i = _index + 1; i < TokenCount; i++)
         {
-            TokenKind kind = _tokens[i].Kind;
+            TokenKind kind = TokenAt(i).Kind;
             if (kind == TokenKind.Comma) { sawComma = true; continue; }
             if (kind == TokenKind.GreaterThan) return sawComma && sawName;
             if (kind == TokenKind.Identifier || kind.ToString().StartsWith("Keyword", StringComparison.Ordinal))
@@ -1598,8 +1645,9 @@ public sealed class Parser
                 ">>=" => TokenKind.ShiftRightAssign,
                 _ => throw new ParseDiagnosticException($"expected '>' ({context}) but found {Describe(Current)}", Current),
             };
-            _tokens[_index] = new Token(TokenKind.GreaterThan, ">", -1, t.Start, t.Line, t.Column);
-            _tokens.Insert(_index + 1, new Token(restKind, rest, -1, t.Start + 1, t.Line, t.Column + 1));
+            _mutable ??= [.. _source];
+            _mutable[_index] = new Token(TokenKind.GreaterThan, ">", -1, t.Start, t.Line, t.Column);
+            _mutable.Insert(_index + 1, new Token(restKind, rest, -1, t.Start + 1, t.Line, t.Column + 1));
             Advance();
             return;
         }
