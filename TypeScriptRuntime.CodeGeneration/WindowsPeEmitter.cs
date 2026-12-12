@@ -39,7 +39,8 @@ public static class WindowsPeEmitter
         ArgumentNullException.ThrowIfNull(image);
         int mainOffset = image.GetFunctionOffset(entryFunctionName);
 
-        var (dllLayouts, iatSlotRvaByDllAndExport) = LayoutImports(image);
+        int handlerArea = image.HasHandlerBlob ? 16 : 0;
+        var (dllLayouts, iatSlotRvaByDllAndExport) = LayoutImports(image, handlerArea);
         int exitProcessSlotRva = iatSlotRvaByDllAndExport["kernel32.dll!ExitProcess"];
         int rdataVirtualSize = dllLayouts.Count == 0
             ? 0
@@ -47,23 +48,25 @@ public static class WindowsPeEmitter
         int rdataRawSize = Align(rdataVirtualSize, FileAlignment);
         int importDirectorySize = 20 * (dllLayouts.Count + 1);
 
-        byte[] textRaw = new byte[Align(ThunkSize + image.Bytes.Length, FileAlignment)];
+        int codeLength = image.Bytes.Length - handlerArea;
+        byte[] textRaw = new byte[Align(ThunkSize + codeLength, FileAlignment)];
         WriteEntryThunk(textRaw, exitProcessSlotRva, mainOffset);
-        image.Bytes.CopyTo(textRaw, ThunkSize);
+        image.Bytes.AsSpan(0, codeLength).CopyTo(textRaw.AsSpan(ThunkSize));
         PatchExternCallSites(textRaw, image, iatSlotRvaByDllAndExport);
+        PatchHandlerLeas(textRaw, image);
 
         int textRawOffset = HeadersSize;
         int rdataRawOffset = textRawOffset + textRaw.Length;
         int totalSize = rdataRawOffset + rdataRawSize;
         byte[] file = new byte[totalSize];
 
-        WriteHeaders(file, textRaw.Length, rdataVirtualSize, rdataRawSize, importDirectorySize);
+        WriteHeaders(file, textRaw.Length, rdataVirtualSize, rdataRawSize, importDirectorySize, RdataRva + handlerArea);
         textRaw.CopyTo(file, textRawOffset);
-        if (dllLayouts.Count > 0) WriteImportData(file, rdataRawOffset, dllLayouts);
+        if (dllLayouts.Count > 0) WriteImportData(file, rdataRawOffset, dllLayouts, handlerArea);
         return file;
     }
 
-    private static (List<DllLayout> Layouts, Dictionary<string, int> IatSlotRvaByDllAndExport) LayoutImports(MachineCodeImage image)
+    private static (List<DllLayout> Layouts, Dictionary<string, int> IatSlotRvaByDllAndExport) LayoutImports(MachineCodeImage image, int handlerArea)
     {
         var dllOrder = new List<string>();
         var exportsByDll = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -84,7 +87,7 @@ public static class WindowsPeEmitter
 
         var layouts = new List<DllLayout>();
         var slotRvas = new Dictionary<string, int>(StringComparer.Ordinal);
-        int cursor = 20 * (dllOrder.Count + 1); // descriptor array incl. null terminator
+        int cursor = handlerArea + 20 * (dllOrder.Count + 1); // handler area + descriptor array incl. null terminator
         foreach (string dll in dllOrder)
         {
             List<string> exports = exportsByDll[dll];
@@ -139,7 +142,19 @@ public static class WindowsPeEmitter
         BinaryPrimitives.WriteInt32LittleEndian(text.AsSpan(17, 4), iatSlotRva - (TextRva + 21));
     }
 
-    private static void WriteHeaders(byte[] file, int textRawSize, int rdataVirtualSize, int rdataRawSize, int importDirectorySize)
+    private static void PatchHandlerLeas(byte[] textRaw, MachineCodeImage image)
+    {
+        // Handler head/exception qwords live at the start of .rdata in the PE
+        // (writable), not in the trailing image blob (which is .text, read-only).
+        foreach (int dispPos in image.HandlerLeaDispOffsets)
+        {
+            int sectionOffset = ThunkSize + dispPos;
+            int disp = RdataRva - (TextRva + sectionOffset + 4);
+            BinaryPrimitives.WriteInt32LittleEndian(textRaw.AsSpan(sectionOffset, 4), disp);
+        }
+    }
+
+    private static void WriteHeaders(byte[] file, int textRawSize, int rdataVirtualSize, int rdataRawSize, int importDirectorySize, int importDirectoryRva)
     {
         // DOS header.
         BinaryPrimitives.WriteUInt16LittleEndian(file, 0x5A4D); // "MZ"
@@ -175,7 +190,7 @@ public static class WindowsPeEmitter
         BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(opt + 96), 0x1000);   // SizeOfHeapCommit
         BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(opt + 108), 16);      // NumberOfRvaAndSizes
         // DataDirectory[1] = Import Table (offset opt+120).
-        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(opt + 120), (uint)RdataRva);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(opt + 120), (uint)importDirectoryRva);
         BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(opt + 124), (uint)importDirectorySize);
 
         int sections = opt + 240;
@@ -193,12 +208,12 @@ public static class WindowsPeEmitter
         BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(offset + 36), characteristics);
     }
 
-    private static void WriteImportData(byte[] file, int rdataRawOffset, List<DllLayout> layouts)
+    private static void WriteImportData(byte[] file, int rdataRawOffset, List<DllLayout> layouts, int handlerArea)
     {
         for (int d = 0; d < layouts.Count; d++)
         {
             DllLayout layout = layouts[d];
-            int descriptor = rdataRawOffset + d * 20;
+            int descriptor = rdataRawOffset + handlerArea + d * 20;
             BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(descriptor), (uint)(RdataRva + layout.IltOffset));
             BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(descriptor + 12), (uint)(RdataRva + layout.DllNameOffset));
             BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(descriptor + 16), (uint)(RdataRva + layout.IatOffset));

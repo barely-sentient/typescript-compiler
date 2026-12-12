@@ -21,10 +21,18 @@ public sealed class MachineCodeImage(
     IReadOnlyDictionary<string, int> functionOffsets,
     IReadOnlyDictionary<string, IntPtr>? externBindings = null,
     IReadOnlyDictionary<string, SdkExternInfo>? externImports = null,
-    IReadOnlyList<ExternCallSite>? externCallSites = null)
+    IReadOnlyList<ExternCallSite>? externCallSites = null,
+    bool hasHandlerBlob = false,
+    IReadOnlyList<int>? handlerLeaDispOffsets = null)
 {
     public byte[] Bytes { get; } = bytes;
     public IReadOnlyDictionary<string, int> FunctionOffsets { get; } = functionOffsets;
+
+    /// <summary>True when a 16-byte handler/exception slot blob terminates the image (TR-021).</summary>
+    public bool HasHandlerBlob { get; } = hasHandlerBlob;
+
+    /// <summary>Image offsets of disp32 fields in `lea` instructions targeting the handler slot.</summary>
+    public IReadOnlyList<int> HandlerLeaDispOffsets { get; } = handlerLeaDispOffsets ?? [];
     public IReadOnlyDictionary<string, IntPtr> ExternBindings { get; } =
         externBindings ?? new Dictionary<string, IntPtr>(StringComparer.Ordinal);
 
@@ -107,7 +115,9 @@ public sealed class WindowsX64CodeGenerator
                     thisLayoutsByFunction[methodName] = methodLayout;
             }
         }
-        var blobs = new List<byte[]>();
+        // Blob 0 is reserved for the exception-handler head/exception slots and
+        // is placed last in the image (TR-021); string blobs follow it logically.
+        var blobs = new List<byte[]> { new byte[16] };
         var blobByValue = new Dictionary<string, int>(StringComparer.Ordinal);
         int InternString(string decoded)
         {
@@ -135,12 +145,15 @@ public sealed class WindowsX64CodeGenerator
         int blobBytesTotal = blobs.Sum(b => b.Length);
         var blob = new byte[total + blobBytesTotal];
         var blobOffsets = new int[blobs.Count];
-        for (int i = 0, pos = total; i < blobs.Count; i++)
+        var handlerLeaDispOffsets = new List<int>();
+        for (int i = 1, pos = total; i < blobs.Count; i++)
         {
             blobOffsets[i] = pos;
             blobs[i].CopyTo(blob, pos);
             pos += blobs[i].Length;
         }
+        blobOffsets[0] = total + blobBytesTotal - blobs[0].Length;
+        blobs[0].CopyTo(blob, blobOffsets[0]);
         int cursor = 0;
         foreach (var (bytes, calls, stringFixups) in compiled)
         {
@@ -158,10 +171,12 @@ public sealed class WindowsX64CodeGenerator
                 int absolutePatch = cursor + dispPos;
                 int rel = blobOffsets[blobIndex] - (absolutePatch + 4);
                 BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(absolutePatch, 4), rel);
+                if (blobIndex == 0) handlerLeaDispOffsets.Add(absolutePatch);
             }
             cursor += bytes.Length;
         }
-        return new MachineCodeImage(blob, offsets, externBindings, externImports, externCallSites);
+        return new MachineCodeImage(blob, offsets, externBindings, externImports, externCallSites,
+            hasHandlerBlob: true, handlerLeaDispOffsets: handlerLeaDispOffsets);
     }
 
     /// <summary>Resolve every referenced extern not defined in the module to its
@@ -288,7 +303,7 @@ public sealed class WindowsX64CodeGenerator
         private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
         private IntPtr? _virtualAllocAddress;
-        private const int Rax = 0, Rcx = 1, Rdx = 2, Rbp = 5, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
+        private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, Rbp = 5, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
 
         private readonly List<byte> _code = [];
         private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
@@ -366,6 +381,14 @@ public sealed class WindowsX64CodeGenerator
                 foreach (IrArgument argument in instruction.Arguments) AddOperandName(names, argument.Operand);
                 if (instruction.Opcode is IrOpcode.LoadVariable or IrOpcode.StoreVariable or IrOpcode.DeclareVariable)
                     Add(instruction.Name);
+                if (instruction.Opcode is IrOpcode.PushExceptionHandler or IrOpcode.PopExceptionHandler && instruction.Name is not null)
+                {
+                    Add(instruction.Name);
+                    Add(instruction.Name + "#addr");
+                    Add(instruction.Name + "#rbp");
+                    Add(instruction.Name + "#rsp");
+                    Add(instruction.Name + "#exc");
+                }
             }
             for (int i = 0; i < names.Count; i++)
                 _slotOffsets[names[i]] = 32 + i * 8;
@@ -983,6 +1006,15 @@ public sealed class WindowsX64CodeGenerator
                 case IrOpcode.Call:
                     EmitCall(instruction);
                     break;
+                case IrOpcode.PushExceptionHandler:
+                    EmitPushHandlerInstruction(instruction);
+                    break;
+                case IrOpcode.PopExceptionHandler:
+                    EmitPopHandlerInstruction(instruction);
+                    break;
+                case IrOpcode.Throw:
+                    EmitThrowUnwind(instruction);
+                    break;
                 case IrOpcode.AllocateObject:
                 case IrOpcode.AllocateArray:
                     EmitAllocate(instruction);
@@ -1265,6 +1297,99 @@ public sealed class WindowsX64CodeGenerator
             else EmitXor32(Rax);
             MarkLocalLabel(endLabel);
             EmitMovMemFromReg(resultOffset, Rax);
+        }
+
+        // ---------- exception handling (TR-021) ----------
+        // Handler record (5 qwords in frame slots): [0]=prev handler, [8]=handler
+        // code address, [16]=owner rbp, [24]=owner rsp, [32]=address of the
+        // owner's exception slot. The chain head + last thrown value live in
+        // the reserved handler blob (blob 0: head qword, exception qword).
+
+        private void EmitLeaBlock(int reg, string label)
+        {
+            Emit(Rex(w: true, r: reg >= 8), 0x8D, ModRm(0, reg, 5)); // lea reg, [rip + disp32]
+            _blockFixups.Add((_code.Count, label));
+            EmitInt32(0);
+        }
+
+        private void EmitLeaRegRspDisp(int reg, int offset)
+        {
+            Emit(Rex(w: true, r: reg >= 8), 0x8D, ModRm(2, reg, 4), 0x24);
+            EmitInt32(offset);
+        }
+
+        private void EmitJccEqualLocal(string label)
+        {
+            Emit(0x0F, 0x84);
+            _blockFixups.Add((_code.Count, label));
+            EmitInt32(0);
+        }
+
+        private void EmitPushHandlerInstruction(IrInstruction instruction)
+        {
+            if (instruction.Name is null || instruction.TargetBlock is null || instruction.Left is null
+                || instruction.Left.Value.Name is null)
+                throw Unsupported(instruction);
+            string prevSlot = instruction.Name;
+            string excSlot = instruction.Left.Value.Name;
+
+            EmitLeaString(Rax, 0);                                   // rax = &head
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);                      // rcx = previous head
+            EmitMovMemFromReg(SlotOffset(prevSlot), Rcx);            // record.prev = previous
+            EmitLeaBlock(Rax, instruction.TargetBlock);
+            EmitMovMemFromReg(SlotOffset(prevSlot + "#addr"), Rax);  // record.handler = dispatch
+            EmitMovMemFromReg(SlotOffset(prevSlot + "#rbp"), Rbp);
+            EmitMovMemFromReg(SlotOffset(prevSlot + "#rsp"), Rsp);
+            EmitLeaRegRspDisp(Rax, SlotOffset(excSlot));
+            EmitLeaRegRspDisp(Rdx, SlotOffset(prevSlot));
+            EmitMovMemDispFromReg(32, Rdx, Rax);                     // record.excSlotAddr = &excSlot
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(0, Rax, Rdx);                      // head = record
+        }
+
+        private void EmitPopHandlerInstruction(IrInstruction instruction)
+        {
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rax, Rax, 0);   // rax = head record
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);   // rcx = record.prev
+            EmitLeaString(Rdx, 0);
+            EmitMovMemDispFromReg(0, Rdx, Rcx);   // head = prev
+        }
+
+        private void EmitThrowUnwind(IrInstruction instruction)
+        {
+            if (instruction.Left is null) throw Unsupported(instruction);
+            LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+            EmitLeaString(Rcx, 0);
+            EmitMovMemDispFromReg(8, Rcx, Rax);        // excValue = thrown value
+            EmitMovRegFromMemDisp(R10, Rcx, 0);        // r10 = head record
+
+            string loopLabel = NewLocalLabel("unwind");
+            string foundLabel = NewLocalLabel("unwind-found");
+            string unhandledLabel = NewLocalLabel("unwind-unhandled");
+
+            MarkLocalLabel(loopLabel);
+            EmitRegReg(0x85, R10, R10);                // test r10, r10
+            EmitJccEqualLocal(unhandledLabel);
+            EmitMovRegFromMemDisp(Rcx, R10, 16);       // record.rbp
+            EmitRegReg(0x39, Rbp, Rcx);                // cmp rbp, rcx
+            EmitJccEqualLocal(foundLabel);
+            EmitMovRegFromMemDisp(Rbp, R10, 16);       // rbp = record.rbp
+            EmitMovRegFromMemDisp(Rsp, R10, 24);       // rsp = record.rsp
+            // Do not pop the record: re-entering the loop now matches this
+            // record (rbp restored) and jumps to its handler in `found`.
+            EmitJmp(loopLabel);
+
+            MarkLocalLabel(foundLabel);
+            EmitMovRegFromMemDisp(Rcx, R10, 32);       // rcx = &ownerExceptionSlot
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rax, Rax, 8);        // rax = thrown value
+            EmitMovMemDispFromReg(0, Rcx, Rax);        // ownerExceptionSlot = thrown value
+            EmitMovRegFromMemDisp(Rcx, R10, 8);        // rcx = handler address
+            Emit(0xFF, 0xE1);                          // jmp rcx
+
+            MarkLocalLabel(unhandledLabel);
+            Emit(0x0F, 0x0B);                          // ud2: unhandled throw terminates execution
         }
 
         private void EmitConditional(IrInstruction instruction)

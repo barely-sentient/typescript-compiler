@@ -12,6 +12,7 @@ public enum IrOpcode
     LoadMember, StoreMember, LoadIndex, StoreIndex,
     AllocateObject, AllocateArray, AssignSpread, DeleteMember,
     Call, Return, Branch, ConditionalBranch, Throw, Yield,
+    PushExceptionHandler, PopExceptionHandler,
 }
 
 /// <summary>Kind of a literal constant held by an IR operand.</summary>

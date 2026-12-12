@@ -57,6 +57,11 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
             if (!seen.Add(block)) continue;
             if (block.ExceptionBlock is not null && byLabel.TryGetValue(block.ExceptionBlock, out var handler))
                 stack.Push(handler);
+            // Handler records reference their dispatch blocks via lea (PushExceptionHandler).
+            foreach (IrInstruction instruction in block.Instructions)
+                if (instruction.Opcode == IrOpcode.PushExceptionHandler && instruction.TargetBlock is not null
+                    && byLabel.TryGetValue(instruction.TargetBlock, out var dispatchBlock))
+                    stack.Push(dispatchBlock);
             IrInstruction? last = block.Instructions.Count > 0 ? block.Instructions[^1] : null;
             switch (last)
             {
@@ -151,7 +156,8 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
             // Side-effecting: always retained (TR-011-B).
             IrOpcode.Call or IrOpcode.StoreMember or IrOpcode.StoreIndex or IrOpcode.AssignSpread
                 or IrOpcode.DeleteMember or IrOpcode.LoadMember or IrOpcode.LoadIndex
-                or IrOpcode.Throw or IrOpcode.Yield => true,
+                or IrOpcode.Throw or IrOpcode.Yield
+                or IrOpcode.PushExceptionHandler or IrOpcode.PopExceptionHandler => true,
             IrOpcode.StoreVariable or IrOpcode.DeclareVariable =>
                 instruction.Name is not null && activeSlots.Contains(instruction.Name),
             // Pure: kept only while some kept instruction uses the result register.

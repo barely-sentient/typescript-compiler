@@ -86,6 +86,12 @@ internal sealed class AstLowerer
         public required BlockNode? FinallyBlock { get; init; }
         public required bool HasCatch { get; init; }
         public required string? OuterExceptionLabel { get; init; }
+
+        /// <summary>Frame slot holding this try's handler-record predecessor (TR-021).</summary>
+        public required string HandlerSlot { get; init; }
+
+        /// <summary>Handler slot for the catch body (finally-then-rethrow dispatch), when present.</summary>
+        public string? CatchHandlerSlot { get; init; }
     }
 
     private readonly IrLoweringContext _context;
@@ -415,6 +421,22 @@ internal sealed class AstLowerer
         }
     }
 
+    private void EmitPushHandler(TryContextState ctx, string dispatchLabel, string handlerSlot)
+    {
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.PushExceptionHandler,
+            Name = handlerSlot,
+            TargetBlock = dispatchLabel,
+            Left = IrOperand.Variable(ctx.ExceptionSlot),
+        });
+    }
+
+    private void EmitPopHandler(string handlerSlot)
+    {
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.PopExceptionHandler, Name = handlerSlot });
+    }
+
     /// <summary>
     /// Proper try/catch/finally lowering: try-body blocks carry an exception
     /// edge to a dispatch block; the finally block is inlined on every exit
@@ -435,11 +457,15 @@ internal sealed class AstLowerer
             FinallyBlock = node.FinallyBlock,
             HasCatch = node.Catch is not null,
             OuterExceptionLabel = prevExceptionLabel,
+            HandlerSlot = NewSyntheticSlot("handler"),
+            CatchHandlerSlot = node.Catch is not null && node.FinallyBlock is not null
+                ? NewSyntheticSlot("handler") : null,
         };
 
         _builder.CurrentExceptionLabel = dispatchBlock.Label;
         _builder.Current.ExceptionLabel = dispatchBlock.Label;
         _tryStack.Add(ctx);
+        EmitPushHandler(ctx, dispatchBlock.Label, ctx.HandlerSlot);
         LowerStatement(node.Block);
 
         // Normal completion runs finally (this try popped while it lowers), then leaves.
@@ -448,23 +474,30 @@ internal sealed class AstLowerer
             if (node.FinallyBlock is not null)
             {
                 _tryStack.Remove(ctx);
+                EmitPopHandler(ctx.HandlerSlot);
                 _builder.CurrentExceptionLabel = prevExceptionLabel;
                 LowerStatement(node.FinallyBlock);
                 _tryStack.Add(ctx);
                 _builder.CurrentExceptionLabel = dispatchBlock.Label;
             }
+            else EmitPopHandler(ctx.HandlerSlot);
             if (!_builder.CurrentTerminated) EmitBranch(afterBlock.Label);
         }
 
         // Exception dispatch: implicit exceptions (block edges) and explicit
         // throws (EmitThrowAbrupt stores into the exception slot and branches here).
+        // The try record is consumed on entry to dispatch.
         _builder.Start(dispatchBlock);
+        EmitPopHandler(ctx.HandlerSlot);
         BlockBuilder? catchDispatch = node.Catch is not null && node.FinallyBlock is not null
             ? _builder.NewBlock("catch-dispatch")
             : null;
         _builder.CurrentExceptionLabel = catchDispatch?.Label ?? prevExceptionLabel;
         if (node.Catch is not null)
         {
+            // Catch-body exceptions route to catch-dispatch (finally + rethrow) when a finally exists.
+            if (ctx.CatchHandlerSlot is not null)
+                EmitPushHandler(ctx, catchDispatch!.Label, ctx.CatchHandlerSlot);
             string excReg = _builder.NewRegister();
             _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = excReg, Name = ctx.ExceptionSlot });
             if (node.Catch.Parameter is not null)
@@ -474,7 +507,11 @@ internal sealed class AstLowerer
             {
                 _tryStack.Remove(ctx);
                 _builder.CurrentExceptionLabel = prevExceptionLabel;
-                if (node.FinallyBlock is not null) LowerStatement(node.FinallyBlock);
+                if (node.FinallyBlock is not null)
+                {
+                    if (ctx.CatchHandlerSlot is not null) EmitPopHandler(ctx.CatchHandlerSlot);
+                    LowerStatement(node.FinallyBlock);
+                }
                 _tryStack.Add(ctx);
                 if (!_builder.CurrentTerminated) EmitBranch(afterBlock.Label);
             }
@@ -495,6 +532,7 @@ internal sealed class AstLowerer
         if (catchDispatch is not null)
         {
             _builder.Start(catchDispatch);
+            EmitPopHandler(ctx.CatchHandlerSlot!);
             _tryStack.Remove(ctx);
             _builder.CurrentExceptionLabel = prevExceptionLabel;
             LowerStatement(node.FinallyBlock!);
@@ -529,6 +567,7 @@ internal sealed class AstLowerer
             int index = _tryStack.FindLastIndex(c => c.FinallyBlock is not null);
             TryContextState ctx = _tryStack[index];
             _tryStack.RemoveRange(index, _tryStack.Count - index);
+            EmitPopHandler(ctx.HandlerSlot);
             _builder.CurrentExceptionLabel = ctx.OuterExceptionLabel;
             LowerStatement(ctx.FinallyBlock!);
         }
@@ -561,6 +600,7 @@ internal sealed class AstLowerer
             _tryStack.RemoveAt(_tryStack.Count - 1);
             if (ctx.FinallyBlock is not null)
             {
+                EmitPopHandler(ctx.HandlerSlot);
                 _builder.CurrentExceptionLabel = ctx.OuterExceptionLabel;
                 LowerStatement(ctx.FinallyBlock);
             }
