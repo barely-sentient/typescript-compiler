@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 18,
-  "updatedAt": "2026-12-12T21:22:50.7949571+00:00",
+  "revision": 31,
+  "updatedAt": "2026-12-12T21:44:26.1584399+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -559,6 +559,225 @@
       ],
       "id": "grp-0ae4f1c9",
       "title": "Runtime Objects, Strings and Calls"
+    },
+    {
+      "type": "group",
+      "description": "Matches the Node.js API surface (ambient globals, console, process, os, fs, path, import forms) on the Windows native backend: programs using Node-style APIs compile and execute with Node-compatible observable behaviour. Implemented as ambient declarations plus lowering/codegen intrinsics over bound Win32 externs. It deliberately does not own type-system/semantic completeness (mapped/conditional types, overloads, argument checking, redeclaration/TDZ, await), which is the Semantic Completion module.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "Programs can reference console, process and os without imports (ambient declarations shadowed by user declarations); process.pid, os.platform()/arch() and console.log(string) execute with Node-compatible observable behaviour in-process and in standalone executables.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-022-A",
+              "description": "Programs referencing console, process and os without imports produce no unresolved diagnostics for those names"
+            },
+            {
+              "id": "TR-022-B",
+              "description": "process.pid in generated code returns the executing process id when executed"
+            },
+            {
+              "id": "TR-022-C",
+              "description": "console.log of a string argument writes the string and a newline to stdout when the standalone executable runs"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-022",
+          "title": "Resolve ambient Node globals and execute core process/os/console surface"
+        },
+        {
+          "type": "requirement",
+          "description": "fs.readFileSync(path, \u0027utf8\u0027), fs.writeFileSync(path, data) and fs.existsSync(path) execute via Win32 file externs with Node-compatible observable file contents and return values.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-023-A",
+              "description": "fs.writeFileSync followed by fs.readFileSync with utf8 encoding round-trips the written string when executed"
+            },
+            {
+              "id": "TR-023-B",
+              "description": "fs.existsSync reports true for an existing path and false for a missing path when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-023",
+          "title": "Execute synchronous fs surface (read/write/exists) from generated code"
+        },
+        {
+          "type": "requirement",
+          "description": "path.join, path.dirname and path.basename execute on generated strings with Node-compatible results for representative POSIX/Windows-style inputs.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-024-A",
+              "description": "path.join combines segments with single separators when executed"
+            },
+            {
+              "id": "TR-024-B",
+              "description": "path.dirname and path.basename return the expected components when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-024",
+          "title": "Execute path module string operations from generated code"
+        },
+        {
+          "type": "requirement",
+          "description": "import * as ns and named imports from \u0027fs\u0027, \u0027os\u0027, \u0027path\u0027 (and the default-import form) bind to the same implementations as the ambient globals, executing identically.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-025-A",
+              "description": "Named imports from Node builtins execute the same operations as the ambient forms when executed"
+            },
+            {
+              "id": "TR-025-B",
+              "description": "Namespace imports from Node builtins execute the same operations as the ambient forms when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-025",
+          "title": "Resolve Node import forms to the compatibility surface"
+        },
+        {
+          "type": "requirement",
+          "description": "process.argv reflects the standalone executable\u0027s command line, process.env reads environment variables, and process.exit(code) terminates with the given exit code.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-026-A",
+              "description": "process.argv[2] in a standalone executable returns the first user argument when executed"
+            },
+            {
+              "id": "TR-026-B",
+              "description": "process.env reads a variable set in the parent environment when executed"
+            },
+            {
+              "id": "TR-026-C",
+              "description": "process.exit(n) terminates the standalone executable with exit code n when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-026",
+          "title": "Expose process argv, env and exit in generated code"
+        }
+      ],
+      "id": "grp-2a99042e",
+      "title": "Node.js API Compatibility"
+    },
+    {
+      "type": "group",
+      "description": "Closes semantic/type-system completeness gaps deferred by earlier modules: mapped and conditional/operator type evaluation, overload resolution, call argument checking, redeclaration/TDZ diagnostics, and await/Promise unwrapping. It deliberately does not own Node API surface (the Node.js API Compatibility module) or runtime/codegen facilities.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "Mapped types {[K in T]: U} parse and convert to runtime object types whose fields are the members of the concrete key union, with modifiers honoured.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-027-A",
+              "description": "A mapped type over a concrete union converts to an object runtime type with exactly the mapped fields"
+            },
+            {
+              "id": "TR-027-B",
+              "description": "Mapped type modifiers (readonly/optional) are retained on the converted fields"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-027",
+          "title": "Evaluate mapped types in the type system"
+        },
+        {
+          "type": "requirement",
+          "description": "Conditional types (T extends U ? X : Y), keyof/infer operator types, and typeof queries evaluate to concrete runtime types for concrete inputs in the converter and checker.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-028-A",
+              "description": "A conditional type over concrete types converts to the selected branch\u0027s runtime type"
+            },
+            {
+              "id": "TR-028-B",
+              "description": "keyof T converts to a union of T\u0027s member name literal types"
+            },
+            {
+              "id": "TR-028-C",
+              "description": "A typeof query converts to the referenced value\u0027s runtime type"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-028",
+          "title": "Evaluate conditional, operator and query types"
+        },
+        {
+          "type": "requirement",
+          "description": "Calls to overloaded functions bind to the implementation through the signature matching the argument types instead of the first declaration.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-029-A",
+              "description": "An overloaded call binds to the signature matching its argument types when checked"
+            },
+            {
+              "id": "TR-029-B",
+              "description": "A call matching no overload produces a diagnostic when checked"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-029",
+          "title": "Resolve overloaded function calls to the matching signature"
+        },
+        {
+          "type": "requirement",
+          "description": "Call sites validate argument count and compatibility against the callee\u0027s declared parameters (in addition to TR-008 assignment/return checking), without coercion.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-030-A",
+              "description": "Passing a differently-typed argument than declared produces a diagnostic"
+            },
+            {
+              "id": "TR-030-B",
+              "description": "Passing the wrong number of arguments produces a diagnostic"
+            },
+            {
+              "id": "TR-030-C",
+              "description": "Passing correctly typed arguments produces no diagnostic"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-030",
+          "title": "Check call arguments against declared parameters"
+        },
+        {
+          "type": "requirement",
+          "description": "Duplicate let/const/class declarations in one scope and references to let/const bindings before their declaration point produce diagnostics.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-031-A",
+              "description": "Redeclaring a let/const name in the same scope produces a diagnostic"
+            },
+            {
+              "id": "TR-031-B",
+              "description": "Referencing a let/const binding before its declaration in the same scope produces a diagnostic"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-031",
+          "title": "Diagnose redeclarations and temporal-dead-zone uses"
+        },
+        {
+          "type": "requirement",
+          "description": "An awaited Promise\u003CT\u003E expression has type T for assignment/return compatibility checking instead of the wrapper type.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-032-A",
+              "description": "Assigning an awaited Promise\u003Cnumber\u003E to a number variable produces no diagnostic"
+            },
+            {
+              "id": "TR-032-B",
+              "description": "Assigning an awaited Promise\u003Cnumber\u003E to a string variable produces a diagnostic"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-032",
+          "title": "Unwrap Promise types at await expressions in checking"
+        }
+      ],
+      "id": "grp-2f7abfb5",
+      "title": "Semantic Completion"
     }
   ]
 }
