@@ -40,7 +40,8 @@ public sealed class FunctionDiscoveryPass : ILoweringPass
 }
 
 /// <summary>Pass 3: lower AST statements/expressions to IR instructions (TR-009-A/B).
-/// Later optimisation passes (TR-010/011) append after this pass and transform the module.</summary>
+/// Optimisation passes (constant folding TR-010, dead-code TR-011) append
+/// after this pass and transform the module.</summary>
 public sealed class AstToIrPass : ILoweringPass
 {
     public string Name => "ast-to-ir";
@@ -49,7 +50,7 @@ public sealed class AstToIrPass : ILoweringPass
 
 /// <summary>
 /// Pass-based IR lowering pipeline (TR-009-C). The default pass order is
-/// scope-resolution → function-discovery → ast-to-ir; callers may supply a
+/// scope-resolution → function-discovery → ast-to-ir → constant-folding; callers may supply a
 /// custom pass sequence, which executes in exactly the given order.
 /// </summary>
 public sealed class IrLoweringPipeline
@@ -79,5 +80,5 @@ public sealed class IrLoweringPipeline
     }
 
     public static IReadOnlyList<ILoweringPass> DefaultPasses() =>
-        [new ScopeResolutionPass(), new FunctionDiscoveryPass(), new AstToIrPass()];
+        [new ScopeResolutionPass(), new FunctionDiscoveryPass(), new AstToIrPass(), new ConstantFoldingPass()];
 }

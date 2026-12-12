@@ -28,8 +28,9 @@ public class LoweringTests
             """);
 
         var main = Function(module, "$main");
+        // 1 + 2 folds to a Constant (TR-010); x += 3 stays Binary (x is a variable load).
         Assert.Equal(
-            [IrOpcode.Constant, IrOpcode.Constant, IrOpcode.Binary, IrOpcode.StoreVariable,
+            [IrOpcode.Constant, IrOpcode.Constant, IrOpcode.Constant, IrOpcode.StoreVariable,
              IrOpcode.LoadVariable, IrOpcode.Constant, IrOpcode.Binary, IrOpcode.StoreVariable,
              IrOpcode.DeclareVariable, IrOpcode.Return],
             main.AllInstructions.Select(i => i.Opcode).ToArray());
@@ -160,13 +161,13 @@ public class LoweringTests
     {
         var pipeline = new IrLoweringPipeline();
         Assert.Equal(
-            ["scope-resolution", "function-discovery", "ast-to-ir"],
+            ["scope-resolution", "function-discovery", "ast-to-ir", "constant-folding"],
             pipeline.Passes.Select(p => p.Name).ToArray());
 
         var module = pipeline.Lower(AstParser.Parse("const x = 1;"));
 
         Assert.Equal(
-            ["scope-resolution", "function-discovery", "ast-to-ir"],
+            ["scope-resolution", "function-discovery", "ast-to-ir", "constant-folding"],
             pipeline.ExecutionLog.ToArray());
         Assert.NotNull(module.GetFunction("$main"));
     }
