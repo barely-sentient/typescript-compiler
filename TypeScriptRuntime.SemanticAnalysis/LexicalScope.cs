@@ -32,9 +32,21 @@ public sealed class SymbolDeclaration(string name, DeclarationKind kind, AstNode
 public sealed class LexicalScope(LexicalScope? parent, ScopeKind kind)
 {
     private readonly Dictionary<string, SymbolDeclaration> _declarations = new(StringComparer.Ordinal);
+    private readonly List<LexicalScope> _children = [];
 
     public LexicalScope? Parent { get; } = parent;
     public ScopeKind Kind { get; } = kind;
+
+    /// <summary>Child scopes created directly under this scope.</summary>
+    public IReadOnlyList<LexicalScope> Children => _children;
+
+    /// <summary>Create and register a child scope (used by the resolver walker).</summary>
+    public LexicalScope CreateChild(ScopeKind childKind)
+    {
+        var child = new LexicalScope(this, childKind);
+        _children.Add(child);
+        return child;
+    }
 
     /// <summary>Declarations made directly in this scope.</summary>
     public IReadOnlyDictionary<string, SymbolDeclaration> Declarations => _declarations;

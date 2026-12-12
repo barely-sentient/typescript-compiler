@@ -77,7 +77,7 @@ public static class ScopeResolver
                     break;
                 case BlockNode block:
                 {
-                    var child = new LexicalScope(scope, ScopeKind.Block);
+                    var child = scope.CreateChild(ScopeKind.Block);
                     foreach (AstNode statement in block.Statements) Visit(statement, child);
                     break;
                 }
@@ -88,18 +88,18 @@ public static class ScopeResolver
                     foreach (AstNode decorator in function.Decorators) Visit(decorator, scope);
                     if (function.Name is not null) Declare(scope, function.Name, DeclarationKind.Function, function);
                     VisitFunctionCore(function.Parameters, function.ReturnType, function.Body,
-                        new LexicalScope(scope, ScopeKind.Function));
+                        scope.CreateChild(ScopeKind.Function));
                     break;
                 case FunctionExpressionNode function:
                 {
-                    var functionScope = new LexicalScope(scope, ScopeKind.Function);
+                    var functionScope = scope.CreateChild(ScopeKind.Function);
                     if (function.Name is not null) Declare(functionScope, function.Name, DeclarationKind.Function, function);
                     VisitFunctionCore(function.Parameters, function.ReturnType, function.Body, functionScope);
                     break;
                 }
                 case ArrowFunctionExpressionNode arrow:
                     VisitFunctionCore(arrow.Parameters, arrow.ReturnType, arrow.Body,
-                        new LexicalScope(scope, ScopeKind.Function));
+                        scope.CreateChild(ScopeKind.Function));
                     break;
                 case ClassDeclarationNode klass:
                     if (klass.Name is not null) Declare(scope, klass.Name, DeclarationKind.Class, klass);
@@ -153,7 +153,7 @@ public static class ScopeResolver
                     break;
                 case CatchClauseNode catchClause:
                 {
-                    var catchScope = new LexicalScope(scope, ScopeKind.Catch);
+                    var catchScope = scope.CreateChild(ScopeKind.Catch);
                     if (catchClause.Parameter is not null)
                     {
                         DeclarePattern(catchClause.Parameter.Name, catchScope, DeclarationKind.CatchParameter, catchScope);
@@ -164,7 +164,7 @@ public static class ScopeResolver
                 }
                 case ForStatementNode forStatement:
                 {
-                    var loopScope = new LexicalScope(scope, ScopeKind.Block);
+                    var loopScope = scope.CreateChild(ScopeKind.Block);
                     if (forStatement.Initializer is not null) Visit(forStatement.Initializer, loopScope);
                     if (forStatement.Condition is not null) Visit(forStatement.Condition, loopScope);
                     if (forStatement.Increment is not null) Visit(forStatement.Increment, loopScope);
@@ -180,7 +180,7 @@ public static class ScopeResolver
                 case SwitchStatementNode switchStatement:
                 {
                     Visit(switchStatement.Discriminant, scope);
-                    var switchScope = new LexicalScope(scope, ScopeKind.Block);
+                    var switchScope = scope.CreateChild(ScopeKind.Block);
                     foreach (SwitchCaseNode switchCase in switchStatement.Cases)
                     {
                         if (switchCase.Test is not null) Visit(switchCase.Test, switchScope);
@@ -222,7 +222,7 @@ public static class ScopeResolver
 
         private void VisitForEach(AstNode left, AstNode right, AstNode body, LexicalScope scope)
         {
-            var loopScope = new LexicalScope(scope, ScopeKind.Block);
+            var loopScope = scope.CreateChild(ScopeKind.Block);
             Visit(left, loopScope);
             Visit(right, loopScope);
             Visit(body, loopScope);
@@ -298,7 +298,7 @@ public static class ScopeResolver
 
         private void VisitMethodLike(
             IReadOnlyList<ParameterNode> parameters, TypeNode? returnType, AstNode? body, LexicalScope enclosingScope) =>
-            VisitFunctionCore(parameters, returnType, body, new LexicalScope(enclosingScope, ScopeKind.Function));
+            VisitFunctionCore(parameters, returnType, body, enclosingScope.CreateChild(ScopeKind.Function));
 
         private void VisitClass(
             IReadOnlyList<AstNode> decorators, AstNode? baseType, IReadOnlyList<TypeNode> interfaces,
@@ -312,7 +312,7 @@ public static class ScopeResolver
             }
             foreach (TypeNode iface in interfaces) VisitType(iface, scope);
 
-            var classScope = new LexicalScope(scope, ScopeKind.Class);
+            var classScope = scope.CreateChild(ScopeKind.Class);
             if (name is not null) Declare(classScope, name, DeclarationKind.Class, classNode);
             foreach (AstNode member in members) VisitClassMember(member, classScope);
         }
