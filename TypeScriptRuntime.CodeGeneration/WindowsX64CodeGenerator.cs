@@ -28,7 +28,7 @@ public sealed class MachineCodeImage(
     public byte[] Bytes { get; } = bytes;
     public IReadOnlyDictionary<string, int> FunctionOffsets { get; } = functionOffsets;
 
-    /// <summary>True when a 16-byte handler/exception slot blob terminates the image (TR-021).</summary>
+    /// <summary>True when a 48-byte handler/microtask state blob terminates the image (TR-021/TR-033).</summary>
     public bool HasHandlerBlob { get; } = hasHandlerBlob;
 
     /// <summary>Image offsets of disp32 fields in `lea` instructions targeting the handler slot.</summary>
@@ -117,7 +117,7 @@ public sealed class WindowsX64CodeGenerator
         }
         // Blob 0 is reserved for the exception-handler head/exception slots and
         // is placed last in the image (TR-021); string blobs follow it logically.
-        var blobs = new List<byte[]> { new byte[16] };
+        var blobs = new List<byte[]> { new byte[48] }; // head, excValue, mtHead, mtTail, depth, draining (TR-033)
         var blobByValue = new Dictionary<string, int>(StringComparer.Ordinal);
         int InternString(string decoded)
         {
@@ -128,12 +128,20 @@ public sealed class WindowsX64CodeGenerator
             return index;
         }
 
+        // The microtask-drain epilogue is only emitted when the module can
+        // queue microtasks; otherwise code shape and extern bindings are
+        // exactly as before promises existed (TR-033).
+        bool moduleUsesPromises = module.Functions
+            .SelectMany(f => f.AllInstructions)
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: { } n }
+                && n.StartsWith("$promise", StringComparison.Ordinal)
+                || i.Opcode == IrOpcode.Unary && i.Name == "await");
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls, List<(int DispPos, int BlobIndex)> StringFixups)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString, moduleUsesPromises);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls, compiler.StringFixups));
@@ -205,6 +213,7 @@ public sealed class WindowsX64CodeGenerator
             if (functionsByName.ContainsKey(target)) continue;
             if (target == "$nodeConsoleLog") { needsConsoleLog = true; continue; } // codegen-special-cased (TR-022)
             if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
+            if (target.StartsWith("$promise", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // promise allocations (TR-033)
             Bind(target);
         }
         if (needsConsoleLog)
@@ -326,7 +335,8 @@ public sealed class WindowsX64CodeGenerator
         SdkExternBinder binder,
         Dictionary<string, AllocLayout> classLayouts,
         Dictionary<string, AllocLayout> thisLayoutsByFunction,
-        Func<string, int> internStringBlob)
+        Func<string, int> internStringBlob,
+        bool emitMicrotaskDrain)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
 
@@ -417,6 +427,32 @@ public sealed class WindowsX64CodeGenerator
         Add("$fsErr");
         Add("$fsHandle");
         Add("$fsSize");
+        Add("$promPtr");
+        Add("$promValue");
+        Add("$promState");
+        Add("$promParent");
+        Add("$promHandler");
+        Add("$promTask");
+        Add("$promCur");
+        Add("$promNext");
+        Add("$mtRetVal");
+        Add("$mtTask");
+        Add("$mtPromise");
+        Add("$mtHandler");
+        Add("$mtChild");
+        Add("$mtCb");
+        Add("$mtCbResult");
+        Add("$mtKind");
+        Add("$mtState");
+        Add("$mtValue");
+        Add("$mtThrew");
+        Add("$mtRec");
+        Add("$mtRec#addr");
+        Add("$mtRec#rbp");
+        Add("$mtRec#rsp");
+        Add("$mtRec#exc");
+        Add("$mtRec#depth");
+        Add("$mtExc");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -432,6 +468,7 @@ public sealed class WindowsX64CodeGenerator
                     Add(instruction.Name + "#rbp");
                     Add(instruction.Name + "#rsp");
                     Add(instruction.Name + "#exc");
+                    Add(instruction.Name + "#depth");
                 }
             }
             for (int i = 0; i < names.Count; i++)
@@ -599,6 +636,19 @@ public sealed class WindowsX64CodeGenerator
                             break;
                         case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
                             _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
+                            // String concatenation yields a runtime string (TR-033 tests rely on this).
+                            if (binOp == TokenKind.Plus
+                                && OperandLayout(instruction.Left) is { IsString: true } leftString
+                                && OperandLayout(instruction.Right) is { IsString: true } rightString)
+                            {
+                                long total = (long)leftString.Capacity + rightString.Capacity;
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [],
+                                    Capacity = total > int.MaxValue ? int.MaxValue : (int)total,
+                                    IsString = true,
+                                };
+                            }
                             break;
                         case IrOpcode.Unary when instruction.Result is not null && instruction.Name == "await" && instruction.Left is not null:
                             // await over an already-resolved value is the identity (TR-023-C).
@@ -626,6 +676,15 @@ public sealed class WindowsX64CodeGenerator
                                 };
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeFsExists" })
                                 _regTypes[instruction.Result] = NumType.Bool;
+                            // Promise-producing specials share the promise object layout (TR-033).
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$promiseNew" or "$promiseResolveStatic" or "$promiseRejectStatic" or "$promiseThen" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false,
+                                    Fields = ["state", "value", "head", "tail"],
+                                    Capacity = 4,
+                                    ClassName = "$Promise",
+                                };
                             break;
                     }
                 }
@@ -964,6 +1023,44 @@ public sealed class WindowsX64CodeGenerator
             Emit(0x48, 0x89, 0xE5);        // mov rbp, rsp
             Emit(0x48, 0x81, 0xEC);        // sub rsp, frameSize
             EmitInt32(_frameSize);
+            if (emitMicrotaskDrain)
+            {
+                EmitLeaString(Rax, 0);
+                Emit(0x48, 0xFF, 0x40, 0x20);  // inc qword [rax+32] (blob.depth++, TR-033)
+            }
+        }
+
+        /// <summary>Stack-empty epilogue: save the return value, decrement the
+        /// call-depth counter, and when the outermost generated frame returns
+        /// (and no drain is already running) run the microtask queue (TR-033).</summary>
+        private void EmitEpilogue()
+        {
+            if (!emitMicrotaskDrain)
+            {
+                Emit(0xC9, 0xC3); // leave; ret (no promise use in this module)
+                return;
+            }
+            bool isFloatReturn = TypeOfRuntime(function.ReturnType) == NumType.Float;
+            int retValSlot = SlotOffset("$mtRetVal");
+            if (isFloatReturn) EmitMovsdMemFromXmm(retValSlot, 0);
+            else EmitMovMemFromReg(retValSlot, Rax);
+
+            string skipLabel = NewLocalLabel("mt-skip");
+            EmitLeaString(Rax, 0);
+            Emit(0x48, 0xFF, 0x48, 0x20);            // dec qword [rax+32] (depth)
+            Emit(0x48, 0x83, 0x78, 0x20, 0x00);      // cmp qword [rax+32], 0
+            EmitJccNotEqual(skipLabel);
+            Emit(0x48, 0x83, 0x78, 0x28, 0x00);      // cmp qword [rax+40], 0 (draining)
+            EmitJccNotEqual(skipLabel);
+            Emit(0x48, 0xC7, 0x40, 0x28); EmitInt32(1); // draining = 1
+            EmitDrainMicrotasks();
+            EmitLeaString(Rax, 0);
+            Emit(0x48, 0xC7, 0x40, 0x28); EmitInt32(0); // draining = 0
+            MarkLocalLabel(skipLabel);
+
+            if (isFloatReturn) EmitMovsdXmmFromMem(0, retValSlot);
+            else EmitMovRegFromMem(Rax, retValSlot);
+            Emit(0xC9, 0xC3); // leave; ret
         }
 
         private void EmitParameterStores()
@@ -1051,7 +1148,7 @@ public sealed class WindowsX64CodeGenerator
                         LoadFloatOperand(instruction.Left.Value, 0, "Return");
                     else
                         LoadIntOperand(instruction.Left.Value, Rax, "Return");
-                    Emit(0xC9, 0xC3); // leave; ret
+                    EmitEpilogue();
                     break;
                 }
                 case IrOpcode.Branch:
@@ -1417,6 +1514,10 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaRegRspDisp(Rdx, SlotOffset(prevSlot));
             EmitMovMemDispFromReg(32, Rdx, Rax);                     // record.excSlotAddr = &excSlot
             EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);                     // rcx = blob.depth
+            EmitLeaRegRspDisp(Rdx, SlotOffset(prevSlot));
+            EmitMovMemDispFromReg(40, Rdx, Rcx);                     // record.depth = blob.depth
+            EmitLeaString(Rax, 0);
             EmitMovMemDispFromReg(0, Rax, Rdx);                      // head = record
         }
 
@@ -1458,6 +1559,9 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rax, Rax, 8);        // rax = thrown value
             EmitMovMemDispFromReg(0, Rcx, Rax);        // ownerExceptionSlot = thrown value
+            EmitMovRegFromMemDisp(Rcx, R10, 40);       // rcx = record.depth
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(32, Rax, Rcx);       // blob.depth = record.depth
             EmitMovRegFromMemDisp(Rcx, R10, 8);        // rcx = handler address
             Emit(0xFF, 0xE1);                          // jmp rcx
 
@@ -2053,6 +2157,503 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        // ---------- promise runtime (TR-033) ----------
+        // Promise object: header[0]=4, header[8]=magic; fields state(+16),
+        // value(+24), then-head(+32), then-tail(+40). Handler object fields:
+        // onFulfilled(+16), onRejected(+24), child(+32), next(+40), kind(+48;
+        // 0=then, 1=adopt, 2=finally, 3=finally-wait), auxState(+56), auxValue(+64).
+        // Task object fields: promise(+16), handler(+24), nextTask(+32), queued
+        // in blob0[16..24]. Blob0: +0 handler head, +8 thrown value, +16 mt head,
+        // +24 mt tail, +32 call depth, +40 draining flag.
+
+        private const long PromiseMagic = 0x50524F4D49534544; // "PROMISET"
+
+        private int PromPtrSlot => SlotOffset("$promPtr");
+        private int PromValueSlot => SlotOffset("$promValue");
+        private int PromStateSlot => SlotOffset("$promState");
+        private int PromParentSlot => SlotOffset("$promParent");
+        private int PromHandlerSlot => SlotOffset("$promHandler");
+        private int PromTaskSlot => SlotOffset("$promTask");
+        private int PromCurSlot => SlotOffset("$promCur");
+        private int PromNextSlot => SlotOffset("$promNext");
+        private int MtTaskSlot => SlotOffset("$mtTask");
+        private int MtPromiseSlot => SlotOffset("$mtPromise");
+        private int MtHandlerSlot => SlotOffset("$mtHandler");
+        private int MtChildSlot => SlotOffset("$mtChild");
+        private int MtCbSlot => SlotOffset("$mtCb");
+        private int MtCbResultSlot => SlotOffset("$mtCbResult");
+        private int MtKindSlot => SlotOffset("$mtKind");
+        private int MtStateSlot => SlotOffset("$mtState");
+        private int MtValueSlot => SlotOffset("$mtValue");
+        private int MtThrewSlot => SlotOffset("$mtThrew");
+
+        /// <summary>VirtualAlloc a zeroed object; rax = pointer (traps on failure).</summary>
+        private void EmitAllocRaw(long header0, long header8, int totalSize)
+        {
+            EmitXor32(Rcx);
+            EmitMovRegImm64(Rdx, totalSize);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            Emit(0x48, 0xC7, 0x00); EmitInt32((int)header0);          // [rax] = header0
+            if (header8 is >= int.MinValue and <= int.MaxValue)
+            {
+                Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32((int)header8); // [rax+8] = header8
+            }
+            else
+            {
+                EmitMovRegImm64(Rcx, header8);
+                EmitMovMemDispFromReg(8, Rax, Rcx);
+            }
+        }
+
+        private void EmitAllocPromiseToSlot(int slot)
+        {
+            EmitAllocRaw(4, PromiseMagic, 48);
+            EmitMovMemFromReg(slot, Rax);
+        }
+
+        /// <summary>cmp [ptrReg+8] against the promise magic (flags set; ptrReg not rcx/rdx).</summary>
+        private void EmitCmpPromiseMagic(int ptrReg)
+        {
+            EmitMovRegFromMemDisp(Rcx, ptrReg, 8);
+            EmitMovRegImm64(Rdx, PromiseMagic);
+            EmitRegReg(0x39, Rcx, Rdx); // cmp rcx, rdx
+        }
+
+        /// <summary>Enqueue a microtask for (promiseSlot, handlerSlot); inputs are slot offsets.</summary>
+        private void EmitEnqueueTask(int promiseSlot, int handlerSlot)
+        {
+            string nonemptyLabel = NewLocalLabel("mt-enqueue-tail");
+            string doneLabel = NewLocalLabel("mt-enqueue-done");
+            EmitAllocRaw(3, 3, 40);
+            EmitMovMemFromReg(PromTaskSlot, Rax);
+            EmitMovRegFromMem(Rcx, promiseSlot);
+            EmitMovMemDispFromReg(16, Rax, Rcx);   // task.promise
+            EmitMovRegFromMem(Rcx, handlerSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);   // task.handler
+            EmitLeaString(Rcx, 0);                  // rcx = &blob
+            EmitMovRegFromMemDisp(Rdx, Rcx, 24);   // rdx = tail
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccNotEqual(nonemptyLabel);
+            EmitMovRegFromMem(Rax, PromTaskSlot);
+            EmitMovMemDispFromReg(16, Rcx, Rax);   // head = task
+            EmitMovMemDispFromReg(24, Rcx, Rax);   // tail = task
+            EmitJmp(doneLabel);
+            MarkLocalLabel(nonemptyLabel);
+            EmitMovMemDispFromReg(32, Rdx, Rax);   // tail.nextTask = task (rax still task)
+            EmitMovMemDispFromReg(24, Rcx, Rax);   // tail = task
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Append handler to the promise's handler list; enqueue a task if already settled.</summary>
+        private void EmitRegisterHandler(int parentSlot, int handlerSlot)
+        {
+            string tailLabel = NewLocalLabel("prom-tail");
+            string appendedLabel = NewLocalLabel("prom-appended");
+            string doneLabel = NewLocalLabel("prom-registered");
+            EmitMovRegFromMem(Rax, parentSlot);
+            EmitMovRegFromMem(Rcx, handlerSlot);
+            EmitMovRegFromMemDisp(Rdx, Rax, 40);   // tail
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccNotEqual(tailLabel);
+            EmitMovMemDispFromReg(32, Rax, Rcx);   // head = handler
+            EmitJmp(appendedLabel);
+            MarkLocalLabel(tailLabel);
+            EmitMovMemDispFromReg(40, Rdx, Rcx);   // tail.next = handler
+            MarkLocalLabel(appendedLabel);
+            EmitMovRegFromMem(Rax, parentSlot);
+            EmitMovRegFromMem(Rcx, handlerSlot);
+            EmitMovMemDispFromReg(40, Rax, Rcx);   // tail = handler
+            EmitMovRegFromMem(Rax, parentSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);   // state
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccEqualLocal(doneLabel);
+            EmitEnqueueTask(parentSlot, handlerSlot);
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Settle $promPtr to the given state with $promValue (first settlement wins),
+        /// enqueueing a task per registered handler.</summary>
+        private void EmitSettlePromise(int? immediateState)
+        {
+            string loopLabel = NewLocalLabel("prom-settle-loop");
+            string doneLabel = NewLocalLabel("prom-settled");
+            EmitMovRegFromMem(Rax, PromPtrSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(doneLabel);            // already settled: no-op
+            if (immediateState is { } state)
+            {
+                Emit(0x48, 0xC7, 0x40, 0x10); EmitInt32(state); // [rax+16] = state
+            }
+            else
+            {
+                EmitMovRegFromMem(Rcx, PromStateSlot);
+                EmitMovMemDispFromReg(16, Rax, Rcx);
+            }
+            EmitMovRegFromMem(Rcx, PromValueSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);   // [rax+24] = value
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitMovMemFromReg(PromCurSlot, Rcx);   // cur = head
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(doneLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 40);
+            EmitMovMemFromReg(PromNextSlot, Rcx);  // next = cur.next
+            EmitEnqueueTask(PromPtrSlot, PromCurSlot);
+            EmitMovRegFromMem(Rcx, PromNextSlot);
+            EmitMovMemFromReg(PromCurSlot, Rcx);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Resolve $promPtr with $promValue, adopting it if it is a promise.</summary>
+        private void EmitResolvePromise()
+        {
+            string plainLabel = NewLocalLabel("prom-plain");
+            string doneLabel = NewLocalLabel("prom-resolved");
+            EmitMovRegFromMem(Rax, PromPtrSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(doneLabel);            // already settled: no-op
+            EmitMovRegFromMem(Rax, PromValueSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(plainLabel);
+            EmitCmpPromiseMagic(Rax);
+            EmitJccNotEqual(plainLabel);
+            // Adopt: register a kind=1 handler on the value promise.
+            EmitAllocRaw(7, 7, 72);
+            EmitMovMemFromReg(PromHandlerSlot, Rax);
+            EmitMovRegFromMem(Rcx, PromPtrSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);   // handler.child = $promPtr (rax still handler)
+            Emit(0x48, 0xC7, 0x40, 0x30); EmitInt32(1); // handler.kind = 1 (adopt)
+            EmitMovRegFromMem(Rcx, PromValueSlot);
+            EmitMovMemFromReg(PromParentSlot, Rcx);
+            EmitRegisterHandler(PromParentSlot, PromHandlerSlot);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(plainLabel);
+            EmitSettlePromise(1);
+            MarkLocalLabel(doneLabel);
+        }
+
+        private void EmitPromiseCall(IrInstruction instruction, string target)
+        {
+            switch (target)
+            {
+                case "$promiseNew":
+                {
+                    if (instruction.Result is null) throw Unsupported(instruction);
+                    EmitAllocPromiseToSlot(SlotOffset(instruction.Result));
+                    break;
+                }
+                case "$promiseResolveStatic":
+                {
+                    if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
+                    LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseResolve");
+                    EmitMovMemFromReg(PromValueSlot, Rax);
+                    EmitAllocPromiseToSlot(PromPtrSlot);
+                    EmitResolvePromise();
+                    if (instruction.Result is not null)
+                    {
+                        EmitMovRegFromMem(Rax, PromPtrSlot);
+                        EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                    }
+                    break;
+                }
+                case "$promiseRejectStatic":
+                {
+                    if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
+                    LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseReject");
+                    EmitMovMemFromReg(PromValueSlot, Rax);
+                    EmitAllocPromiseToSlot(PromPtrSlot);
+                    EmitSettlePromise(2);
+                    if (instruction.Result is not null)
+                    {
+                        EmitMovRegFromMem(Rax, PromPtrSlot);
+                        EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                    }
+                    break;
+                }
+                case "$promiseThen": EmitPromiseThen(instruction); break;
+                default: throw Unsupported(target, instruction);
+            }
+        }
+
+        private void EmitPromiseThen(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count != 5) throw Unsupported(instruction);
+            int kind = (int)(instruction.Arguments[4].Operand.Constant?.Number ?? 0);
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$promiseThen");
+            EmitMovMemFromReg(PromParentSlot, Rax);
+            LoadIntOperand(instruction.Arguments[1].Operand, Rax, "$promiseThen");
+            EmitMovMemFromReg(MtCbSlot, Rax);      // onFulfilled (scratch)
+            LoadIntOperand(instruction.Arguments[2].Operand, Rax, "$promiseThen");
+            EmitMovMemFromReg(MtValueSlot, Rax);   // onRejected (scratch)
+            LoadIntOperand(instruction.Arguments[3].Operand, Rax, "$promiseThen");
+            EmitMovMemFromReg(MtChildSlot, Rax);   // child (scratch)
+            EmitAllocRaw(7, 7, 72);
+            EmitMovMemFromReg(PromHandlerSlot, Rax);
+            EmitMovRegFromMem(Rcx, MtCbSlot);
+            EmitMovMemDispFromReg(16, Rax, Rcx);   // onFulfilled
+            EmitMovRegFromMem(Rcx, MtValueSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);   // onRejected
+            EmitMovRegFromMem(Rcx, MtChildSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);   // child
+            Emit(0x48, 0xC7, 0x40, 0x30); EmitInt32(kind); // kind
+            EmitRegisterHandler(PromParentSlot, PromHandlerSlot);
+        }
+
+        /// <summary>Invoke $mtCb (with $mtValue as its argument when passValue) under a
+        /// native handler record; sets $mtThrew/$mtCbResult (reason lands in $mtValue).</summary>
+        private void EmitInvokeMicrotaskCallback(bool passValue)
+        {
+            int recSlot = SlotOffset("$mtRec");
+            string catchLabel = NewLocalLabel("mt-catch");
+            string afterLabel = NewLocalLabel("mt-after");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(MtThrewSlot, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovMemFromReg(recSlot, Rcx);                       // record.prev
+            EmitLeaBlock(Rax, catchLabel);
+            EmitMovMemFromReg(SlotOffset("$mtRec#addr"), Rax);     // record.handler
+            EmitMovMemFromReg(SlotOffset("$mtRec#rbp"), Rbp);
+            EmitMovMemFromReg(SlotOffset("$mtRec#rsp"), Rsp);
+            EmitLeaRegRspDisp(Rax, SlotOffset("$mtExc"));
+            EmitLeaRegRspDisp(Rdx, recSlot);
+            EmitMovMemDispFromReg(32, Rdx, Rax);                   // record.excSlotAddr
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitLeaRegRspDisp(Rdx, recSlot);
+            EmitMovMemDispFromReg(40, Rdx, Rcx);                   // record.depth
+            EmitLeaString(Rax, 0);
+            EmitLeaRegRspDisp(Rdx, recSlot);
+            EmitMovMemDispFromReg(0, Rax, Rdx);                    // head = record
+            EmitMovRegFromMem(Rax, MtCbSlot);
+            if (passValue) EmitMovRegFromMem(Rcx, MtValueSlot);
+            EmitSubRsp(32);
+            Emit(0xFF, 0xD0);                                      // call rax
+            EmitAddRsp(32);
+            EmitMovMemFromReg(MtCbResultSlot, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, recSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);                    // head = record.prev
+            EmitJmp(afterLabel);
+            MarkLocalLabel(catchLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 8);                    // thrown reason
+            EmitMovMemFromReg(MtValueSlot, Rcx);
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(MtThrewSlot, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, recSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);                    // pop record
+            MarkLocalLabel(afterLabel);
+        }
+
+        private void EmitPromiseSettleChildFromMt()
+        {
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitMovRegFromMem(Rax, MtValueSlot);
+            EmitMovMemFromReg(PromValueSlot, Rax);
+            EmitMovRegFromMem(Rax, MtStateSlot);
+            EmitMovMemFromReg(PromStateSlot, Rax);
+            EmitSettlePromise(null);
+        }
+
+        /// <summary>Execute the microtask in $mtTask (head handler of a settled promise).</summary>
+        private void EmitExecuteMicrotask()
+        {
+            string endLabel = NewLocalLabel("mt-end");
+            string adoptLabel = NewLocalLabel("mt-adopt");
+            string finallyWaitLabel = NewLocalLabel("mt-finally-wait");
+            string finallyLabel = NewLocalLabel("mt-finally");
+            string thenLabel = NewLocalLabel("mt-then");
+            string finallyPassLabel = NewLocalLabel("mt-finally-pass");
+            string finallyRejectLabel = NewLocalLabel("mt-finally-reject");
+            string finallyRejectResultLabel = NewLocalLabel("mt-finally-reject-result");
+            string finallyRegisterLabel = NewLocalLabel("mt-finally-register");
+            string thenFulfilledLabel = NewLocalLabel("mt-then-fulfilled");
+            string thenHaveCbLabel = NewLocalLabel("mt-then-have-cb");
+            string thenPassLabel = NewLocalLabel("mt-then-pass");
+            string thenRejectLabel = NewLocalLabel("mt-then-reject");
+
+            EmitMovRegFromMem(Rax, MtTaskSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);
+            EmitMovMemFromReg(MtPromiseSlot, Rcx);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            EmitMovMemFromReg(MtHandlerSlot, Rcx);
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitMovMemFromReg(MtChildSlot, Rcx);
+            EmitMovRegFromMemDisp(Rcx, Rax, 48);
+            EmitMovMemFromReg(MtKindSlot, Rcx);
+            EmitMovRegFromMem(Rax, MtPromiseSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);
+            EmitMovMemFromReg(MtStateSlot, Rcx);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            EmitMovMemFromReg(MtValueSlot, Rcx);
+
+            // kind == 1 (adopt)
+            EmitMovRegFromMem(Rcx, MtKindSlot);
+            EmitMovRegImm64(Rdx, 1);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(adoptLabel);
+            // kind == 3 (finally-wait)
+            EmitMovRegFromMem(Rcx, MtKindSlot);
+            EmitMovRegImm64(Rdx, 3);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(finallyWaitLabel);
+            // kind == 2 (finally)
+            EmitMovRegFromMem(Rcx, MtKindSlot);
+            EmitMovRegImm64(Rdx, 2);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(finallyLabel);
+            EmitJmp(thenLabel);
+
+            MarkLocalLabel(adoptLabel);
+            EmitPromiseSettleChildFromMt();
+            EmitJmp(endLabel);
+
+            MarkLocalLabel(finallyWaitLabel);
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 56);
+            EmitMovMemFromReg(PromStateSlot, Rcx);  // auxState
+            EmitMovRegFromMemDisp(Rcx, Rax, 64);
+            EmitMovMemFromReg(PromValueSlot, Rcx);  // auxValue
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitSettlePromise(null);
+            EmitJmp(endLabel);
+
+            MarkLocalLabel(finallyLabel);
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);
+            EmitMovMemFromReg(MtCbSlot, Rcx);       // finally callback
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccEqualLocal(finallyPassLabel);
+            EmitInvokeMicrotaskCallback(passValue: false);
+            EmitMovRegFromMem(Rax, MtThrewSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccNotEqual(finallyRejectLabel);
+            EmitMovRegFromMem(Rax, MtCbResultSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(finallyPassLabel);
+            EmitCmpPromiseMagic(Rax);
+            EmitJccNotEqual(finallyPassLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);   // result promise state
+            EmitMovRegImm64(Rdx, 1);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(finallyPassLabel);
+            EmitMovRegImm64(Rdx, 2);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(finallyRejectResultLabel);
+            EmitJmp(finallyRegisterLabel);
+            MarkLocalLabel(finallyPassLabel);
+            EmitPromiseSettleChildFromMt();
+            EmitJmp(endLabel);
+            MarkLocalLabel(finallyRejectLabel);
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitMovRegFromMem(Rax, MtValueSlot);
+            EmitMovMemFromReg(PromValueSlot, Rax);
+            EmitSettlePromise(2);
+            EmitJmp(endLabel);
+            MarkLocalLabel(finallyRejectResultLabel);
+            EmitMovRegFromMem(Rax, MtCbResultSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            EmitMovMemFromReg(PromValueSlot, Rcx);
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitSettlePromise(2);
+            EmitJmp(endLabel);
+            MarkLocalLabel(finallyRegisterLabel);
+            // Register a finally-wait handler on the callback's pending promise.
+            EmitAllocRaw(7, 7, 72);
+            EmitMovMemFromReg(PromHandlerSlot, Rax);
+            EmitMovRegFromMem(Rcx, MtChildSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);   // child
+            Emit(0x48, 0xC7, 0x40, 0x30); EmitInt32(3); // kind = 3
+            EmitMovRegFromMem(Rcx, MtStateSlot);
+            EmitMovMemDispFromReg(56, Rax, Rcx);   // auxState
+            EmitMovRegFromMem(Rcx, MtValueSlot);
+            EmitMovMemDispFromReg(64, Rax, Rcx);   // auxValue
+            EmitMovRegFromMem(Rcx, MtCbResultSlot);
+            EmitMovMemFromReg(PromParentSlot, Rcx);
+            EmitRegisterHandler(PromParentSlot, PromHandlerSlot);
+            EmitJmp(endLabel);
+
+            MarkLocalLabel(thenLabel);
+            EmitMovRegFromMem(Rax, MtStateSlot);
+            EmitMovRegImm64(Rdx, 1);
+            EmitRegReg(0x39, Rax, Rdx);
+            EmitJccEqualLocal(thenFulfilledLabel);
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);   // onRejected
+            EmitMovMemFromReg(MtCbSlot, Rcx);
+            EmitJmp(thenHaveCbLabel);
+            MarkLocalLabel(thenFulfilledLabel);
+            EmitMovRegFromMem(Rax, MtHandlerSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);   // onFulfilled
+            EmitMovMemFromReg(MtCbSlot, Rcx);
+            MarkLocalLabel(thenHaveCbLabel);
+            EmitMovRegFromMem(Rax, MtCbSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(thenPassLabel);
+            EmitInvokeMicrotaskCallback(passValue: true);
+            EmitMovRegFromMem(Rax, MtThrewSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccNotEqual(thenRejectLabel);
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitMovRegFromMem(Rax, MtCbResultSlot);
+            EmitMovMemFromReg(PromValueSlot, Rax);
+            EmitResolvePromise();
+            EmitJmp(endLabel);
+            MarkLocalLabel(thenPassLabel);
+            EmitPromiseSettleChildFromMt();
+            EmitJmp(endLabel);
+            MarkLocalLabel(thenRejectLabel);
+            EmitMovRegFromMem(Rax, MtChildSlot);
+            EmitMovMemFromReg(PromPtrSlot, Rax);
+            EmitMovRegFromMem(Rax, MtValueSlot);
+            EmitMovMemFromReg(PromValueSlot, Rax);
+            EmitSettlePromise(2);
+            EmitJmp(endLabel);
+
+            MarkLocalLabel(endLabel);
+        }
+
+        /// <summary>Drain the microtask queue until empty (called from the epilogue).</summary>
+        private void EmitDrainMicrotasks()
+        {
+            string loopLabel = NewLocalLabel("mt-loop");
+            string doneLabel = NewLocalLabel("mt-done");
+            string tailOkLabel = NewLocalLabel("mt-tail-ok");
+            string afterTailLabel = NewLocalLabel("mt-after-tail");
+            MarkLocalLabel(loopLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);   // head
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccEqualLocal(doneLabel);
+            EmitMovMemFromReg(MtTaskSlot, Rcx);
+            EmitMovRegFromMemDisp(Rdx, Rcx, 32);   // nextTask
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(16, Rax, Rdx);   // head = nextTask
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccNotEqual(tailOkLabel);
+            EmitMovMemDispFromReg(24, Rax, Rdx);   // tail = 0
+            EmitJmp(afterTailLabel);
+            MarkLocalLabel(tailOkLabel);
+            MarkLocalLabel(afterTailLabel);
+            EmitExecuteMicrotask();
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
         private void EmitCall(IrInstruction instruction)
         {
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeConsoleLog" })
@@ -2064,6 +2665,12 @@ public sealed class WindowsX64CodeGenerator
                 && fsTarget.StartsWith("$nodeFs", StringComparison.Ordinal))
             {
                 EmitFsCall(instruction, fsTarget);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } promiseTarget }
+                && promiseTarget.StartsWith("$promise", StringComparison.Ordinal))
+            {
+                EmitPromiseCall(instruction, promiseTarget);
                 return;
             }
             if (instruction.MethodName is not null && !instruction.IsNew)

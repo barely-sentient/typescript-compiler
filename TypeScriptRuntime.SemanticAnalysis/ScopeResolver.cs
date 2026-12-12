@@ -34,7 +34,7 @@ public static class ScopeResolver
         // program does not declare them itself (user declarations shadow them).
         private static readonly string[] AmbientGlobals =
         [
-            "console", "process", "os", "fs", "path", "Buffer",
+            "console", "process", "os", "fs", "path", "Buffer", "Promise",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "require", "__dirname", "__filename",
         ];

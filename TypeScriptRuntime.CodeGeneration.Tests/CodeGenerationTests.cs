@@ -86,8 +86,8 @@ public class CodeGenerationTests
             }
             """);
 
-        // Decode only the code region (the trailing 16-byte handler blob is data, TR-021).
-        byte[] codeBytes = image.HasHandlerBlob ? image.Bytes[..^16] : image.Bytes;
+        // Decode only the code region (the trailing handler blob is data, TR-021/TR-033).
+        byte[] codeBytes = image.HasHandlerBlob ? image.Bytes[..^48] : image.Bytes;
         var decoded = X64SubsetDecoder.Decode(codeBytes);
         Assert.NotEmpty(decoded);
         Assert.True(decoded.All(d => d.Length > 0));

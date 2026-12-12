@@ -1633,6 +1633,24 @@ internal sealed class AstLowerer
                 return LowerFsCall(call, fsProp);
         }
 
+        // Promise surface (TR-033): Promise.resolve/reject statics and then/catch/finally.
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } promiseCallee && promiseCallee.PropertyName is { } promiseProp)
+        {
+            if (promiseCallee.Object is IdentifierNode promiseId && IsAmbient(promiseId, "Promise"))
+            {
+                if (promiseProp is "resolve" or "reject")
+                {
+                    RequireArgumentCount(call, promiseProp == "reject" ? 1 : 0, 1, $"Promise.{promiseProp}");
+                    IrOperand value = call.Arguments.Count == 1 ? LowerExpression(call.Arguments[0]) : UndefinedOperand();
+                    return EmitFsSpecialCall(promiseProp == "resolve" ? "$promiseResolveStatic" : "$promiseRejectStatic", value);
+                }
+                throw new IrLoweringException(call,
+                    $"Promise.{promiseProp} is not supported in this runtime slice (TR-035 adds Promise.all/race).");
+            }
+            if (promiseProp is "then" or "catch" or "finally")
+                return LowerPromiseThen(call, promiseCallee, promiseProp);
+        }
+
         var arguments = new List<IrArgument>();
         foreach (AstNode argument in call.Arguments)
         {
@@ -1772,6 +1790,44 @@ internal sealed class AstLowerer
             Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
         });
         return UndefinedOperand(); // fs.readFile itself returns undefined in Node
+    }
+
+    private IrOperand LowerPromiseThen(CallExpressionNode call, MemberExpressionNode callee, string prop)
+    {
+        IrOperand parent = LowerExpression(callee.Object);
+        IrOperand onFulfilled = UndefinedOperand();
+        IrOperand onRejected = UndefinedOperand();
+        int kind = 0;
+        switch (prop)
+        {
+            case "then":
+                RequireArgumentCount(call, 1, 2, "then");
+                onFulfilled = LowerExpression(call.Arguments[0]);
+                if (call.Arguments.Count == 2) onRejected = LowerExpression(call.Arguments[1]);
+                break;
+            case "catch":
+                RequireArgumentCount(call, 1, 1, "catch");
+                onRejected = LowerExpression(call.Arguments[0]);
+                break;
+            case "finally":
+                RequireArgumentCount(call, 1, 1, "finally");
+                onFulfilled = LowerExpression(call.Arguments[0]);
+                kind = 2;
+                break;
+        }
+        IrOperand child = EmitFsSpecialCall("$promiseNew");
+        string childRegister = child.Name!;
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = childRegister, Left = IrOperand.Function("$promiseThen"),
+            Arguments =
+            [
+                new IrArgument(parent), new IrArgument(onFulfilled), new IrArgument(onRejected),
+                new IrArgument(child),
+                new IrArgument(IrOperand.Literal(IrConstant.Numeric(kind.ToString(System.Globalization.CultureInfo.InvariantCulture)))),
+            ],
+        });
+        return child;
     }
 
     private IrOperand LowerCall(NewExpressionNode creation, bool isNew)
