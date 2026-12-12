@@ -288,7 +288,7 @@ public sealed class WindowsX64CodeGenerator
         private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
         private IntPtr? _virtualAllocAddress;
-        private const int Rax = 0, Rcx = 1, Rdx = 2, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
+        private const int Rax = 0, Rcx = 1, Rdx = 2, Rbp = 5, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
 
         private readonly List<byte> _code = [];
         private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
@@ -711,6 +711,13 @@ public sealed class WindowsX64CodeGenerator
             EmitInt32(slotOffset);
         }
 
+        private void EmitMovsdXmmFromMemDisp(int xmm, int baseReg, int disp)
+        {
+            Emit(0xF2, 0x0F, 0x10, ModRm(2, xmm, baseReg));
+            if ((baseReg & 7) == 4) Emit(0x24);
+            EmitInt32(disp);
+        }
+
         private void EmitMovsdMemFromXmm(int slotOffset, int xmm)
         {
             Emit(0xF2, 0x0F, 0x11, ModRm(2, xmm, 4), 0x24);
@@ -880,20 +887,33 @@ public sealed class WindowsX64CodeGenerator
 
         private void EmitParameterStores()
         {
+            // MS x64 ABI: overall arguments 0..3 go to rcx/rdx/r8/r9 or xmm0..3 by
+            // class; argument 4+ are on the stack at [rbp+48+(i-4)*8] after push rbp.
             int intClass = 0, floatClass = 0;
             int[] intRegs = [Rcx, Rdx, R8, R9];
-            foreach (IrParameter parameter in function.Parameters)
+            for (int i = 0; i < function.Parameters.Count; i++)
             {
+                IrParameter parameter = function.Parameters[i];
                 int offset = SlotOffset(parameter.Slot);
-                if (_slotTypes.GetValueOrDefault(parameter.Slot) == NumType.Float)
+                bool isFloat = _slotTypes.GetValueOrDefault(parameter.Slot) == NumType.Float;
+                if (i < 4)
                 {
-                    if (floatClass > 3) throw Unsupported($"stack-passed float parameter '{parameter.Name}'", null);
-                    EmitMovsdMemFromXmm(offset, floatClass++);
+                    if (isFloat) EmitMovsdMemFromXmm(offset, floatClass++);
+                    else EmitMovMemFromReg(offset, intRegs[intClass++]);
                 }
                 else
                 {
-                    if (intClass > 3) throw Unsupported($"stack-passed parameter '{parameter.Name}'", null);
-                    EmitMovMemFromReg(offset, intRegs[intClass++]);
+                    int stackDisp = 48 + (i - 4) * 8;
+                    if (isFloat)
+                    {
+                        EmitMovsdXmmFromMemDisp(4, Rbp, stackDisp);
+                        EmitMovsdMemFromXmm(offset, 4);
+                    }
+                    else
+                    {
+                        EmitMovRegFromMemDisp(Rax, Rbp, stackDisp);
+                        EmitMovMemFromReg(offset, Rax);
+                    }
                 }
             }
         }
@@ -1410,29 +1430,82 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(resultOffset, Rax);
         }
 
-        private void LoadCallArguments(IrInstruction instruction, ref int intClass, ref int floatClass)
+        private sealed record ArgPlan(bool IsFloat, int ClassIndex, int StackSlot)
+        {
+            public bool IsStack => StackSlot >= 0;
+        }
+
+        /// <summary>MS x64 argument placement by overall position: positions 0..3 to
+        /// their class register, position 4+ to stack slots (overall-4).</summary>
+        private List<ArgPlan> PlanArguments(IrInstruction instruction, int overallOffset, int intClassStart)
+        {
+            int intClass = intClassStart, floatClass = 0;
+            var plans = new List<ArgPlan>(instruction.Arguments.Count);
+            for (int i = 0; i < instruction.Arguments.Count; i++)
+            {
+                bool isFloat = IsFloatOperand(instruction.Arguments[i].Operand);
+                int classIndex = isFloat ? floatClass++ : intClass++;
+                int overall = overallOffset + i;
+                int stackSlot = overall >= 4 ? overall - 4 : -1;
+                plans.Add(new ArgPlan(isFloat, classIndex, stackSlot));
+            }
+            return plans;
+        }
+
+        private void LoadRegisterArguments(IrInstruction instruction, IReadOnlyList<ArgPlan> plans)
         {
             int[] intRegs = [Rcx, Rdx, R8, R9];
-            foreach (IrArgument argument in instruction.Arguments)
+            for (int i = 0; i < plans.Count; i++)
             {
-                if (IsFloatOperand(argument.Operand))
+                if (plans[i].IsStack) continue;
+                if (plans[i].IsFloat) LoadFloatOperand(instruction.Arguments[i].Operand, plans[i].ClassIndex, OperationName(instruction));
+                else LoadIntOperand(instruction.Arguments[i].Operand, intRegs[plans[i].ClassIndex], OperationName(instruction));
+            }
+        }
+
+        private static int CallFrameSubAmount(IReadOnlyList<ArgPlan> plans) =>
+            Align16(32 + plans.Count(p => p.IsStack) * 8);
+
+        private void EmitSubRsp(int amount)
+        {
+            if (amount <= 127) Emit(0x48, 0x83, 0xEC, (byte)amount);
+            else { Emit(0x48, 0x81, 0xEC); EmitInt32(amount); }
+        }
+
+        private void EmitAddRsp(int amount)
+        {
+            if (amount <= 127) Emit(0x48, 0x83, 0xC4, (byte)amount);
+            else { Emit(0x48, 0x81, 0xC4); EmitInt32(amount); }
+        }
+
+        /// <summary>Store stack arguments one at a time: load value (pre-sub addressing),
+        /// sub the full call frame, store at [rsp+32+slot*8], add back.</summary>
+        private void EmitStackArguments(IrInstruction instruction, IReadOnlyList<ArgPlan> plans, int subAmount)
+        {
+            for (int i = 0; i < plans.Count; i++)
+            {
+                if (!plans[i].IsStack) continue;
+                IrOperand operand = instruction.Arguments[i].Operand;
+                int slotOffset = 32 + plans[i].StackSlot * 8;
+                if (plans[i].IsFloat)
                 {
-                    if (floatClass > 3) throw Unsupported(instruction);
-                    LoadFloatOperand(argument.Operand, floatClass++, OperationName(instruction));
+                    LoadFloatOperand(operand, 4, OperationName(instruction));
+                    EmitSubRsp(subAmount);
+                    EmitMovsdMemFromXmm(slotOffset, 4);
+                    EmitAddRsp(subAmount);
                 }
                 else
                 {
-                    if (intClass > 3) throw Unsupported(instruction);
-                    LoadIntOperand(argument.Operand, intRegs[intClass++], OperationName(instruction));
+                    LoadIntOperand(operand, Rax, OperationName(instruction));
+                    EmitSubRsp(subAmount);
+                    EmitMovMemFromReg(slotOffset, Rax);
+                    EmitAddRsp(subAmount);
                 }
             }
         }
 
         private void EmitCall(IrInstruction instruction)
         {
-            if (instruction.Arguments.Count > 4 && !instruction.IsNew && instruction.MethodName is null)
-                throw Unsupported($"{OperationName(instruction)} with {instruction.Arguments.Count} arguments (stack args unsupported)", instruction);
-
             if (instruction.MethodName is not null && !instruction.IsNew)
             {
                 EmitMethodCall(instruction);
@@ -1451,15 +1524,17 @@ public sealed class WindowsX64CodeGenerator
             if (directTarget is null && instruction.Left is not { Kind: IrOperandKind.Register or IrOperandKind.Variable })
                 throw Unsupported(instruction);
 
-            int intClass = 0, floatClass = 0;
-            LoadCallArguments(instruction, ref intClass, ref floatClass);
+            var plans = PlanArguments(instruction, overallOffset: 0, intClassStart: 0);
+            LoadRegisterArguments(instruction, plans);
+            int subAmount = CallFrameSubAmount(plans);
+            EmitStackArguments(instruction, plans, subAmount);
 
-            // Indirect callees: load the pointer into rax BEFORE adjusting rsp
+            // Indirect callees: load the pointer into rax BEFORE the final sub
             // (slot offsets are relative to the pre-shadow rsp).
             if (directTarget is null)
                 LoadIntOperand(instruction.Left!.Value, Rax, OperationName(instruction));
 
-            Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow space)
+            EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
             if (directTarget is not null && functionsByName.ContainsKey(directTarget))
             {
                 Emit(0xE8);                   // call rel32
@@ -1488,7 +1563,7 @@ public sealed class WindowsX64CodeGenerator
             {
                 Emit(0xFF, 0xD0);                 // call rax (indirect function value, TR-018)
             }
-            Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
+            EmitAddRsp(subAmount);
 
             if (instruction.Result is not null)
             {
@@ -1522,10 +1597,11 @@ public sealed class WindowsX64CodeGenerator
                 if (functionsByName.ContainsKey(candidate)) directName = candidate;
             }
 
-            int intClass = 0, floatClass = 0;
-            LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = first int-class argument
-            intClass = 1;
-            LoadCallArguments(instruction, ref intClass, ref floatClass);
+            LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
+            var plans = PlanArguments(instruction, overallOffset: 1, intClassStart: 1);
+            LoadRegisterArguments(instruction, plans);
+            int subAmount = CallFrameSubAmount(plans);
+            EmitStackArguments(instruction, plans, subAmount);
 
             if (directName is null)
             {
@@ -1538,7 +1614,7 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovRegFromMemDisp(Rax, Rax, disp);
             }
 
-            Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow space)
+            EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
             if (directName is not null)
             {
                 Emit(0xE8);
@@ -1549,7 +1625,7 @@ public sealed class WindowsX64CodeGenerator
             {
                 Emit(0xFF, 0xD0); // call rax (function-valued field, TR-018)
             }
-            Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
+            EmitAddRsp(subAmount);
 
             if (instruction.Result is not null)
             {

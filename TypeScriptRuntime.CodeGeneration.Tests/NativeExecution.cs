@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 namespace TypeScriptRuntime.CodeGeneration.Tests;
 
 internal delegate long Int64Binary(long a, long b);
+internal delegate double Mixed6(double a, long b, double c, long d, double e, long f);
+internal delegate long Mixed6Int(double a, long b, double c, long d, double e, long f);
 internal delegate long Int64Unary(long a);
 internal delegate long Int64Func();
 internal delegate void VoidInt64(long a);
