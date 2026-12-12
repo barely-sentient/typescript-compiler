@@ -45,6 +45,7 @@ public static class TypeChecker
         private readonly Dictionary<AstNode, SymbolDeclaration> _declByNode = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, AstNode> _namedDecls = new(StringComparer.Ordinal);
         private readonly Dictionary<string, RuntimeType> _namedCache = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, RuntimeType> _valueTypesByName = new(StringComparer.Ordinal);
         private readonly HashSet<string> _resolving = new(StringComparer.Ordinal);
         private readonly List<TypeDiagnostic> _diagnostics = [];
         private readonly List<RuntimeType?> _returnStack = [];
@@ -55,7 +56,7 @@ public static class TypeChecker
             _scopes = ScopeResolver.Resolve(program);
             CollectScopeDeclarations(_scopes.GlobalScope);
             CollectNamedDeclarations(program);
-            _converter = new ParsedTypeConverter(ResolveNamedType);
+            _converter = new ParsedTypeConverter(ResolveNamedType, ResolveValueType);
             CollectDeclarations(program);
             VisitCheck(program);
             return new TypeCheckResult(_scopes, _diagnostics);
@@ -111,6 +112,11 @@ public static class TypeChecker
             }
         }
 
+        /// <summary>Value-side resolution for typeof queries (TR-028-C): declared or
+        /// inferred types of variables and functions by name.</summary>
+        private RuntimeType? ResolveValueType(string name) =>
+            _valueTypesByName.GetValueOrDefault(name);
+
         private RuntimeType SafeConvert(TypeNode type)
         {
             try { return _converter.Convert(type); }
@@ -137,8 +143,12 @@ public static class TypeChecker
                         parameter.Type is not null ? SafeConvert(parameter.Type) : PrimitiveTypes.Any);
                     break;
                 case FunctionDeclarationNode function:
-                    _typeByDeclNode[function] = BuildFunctionType(function.Parameters, function.ReturnType);
+                {
+                    RuntimeType functionType = BuildFunctionType(function.Parameters, function.ReturnType);
+                    _typeByDeclNode[function] = functionType;
+                    if (function.Name is not null) _valueTypesByName.TryAdd(function.Name, functionType);
                     break;
+                }
                 case FunctionExpressionNode function:
                     _typeByDeclNode[function] = BuildFunctionType(function.Parameters, function.ReturnType);
                     break;
@@ -178,6 +188,7 @@ public static class TypeChecker
             {
                 case IdentifierNode identifier:
                     _typeByDeclNode[identifier] = type;
+                    _valueTypesByName.TryAdd(identifier.Name, type);
                     break;
                 case ObjectPatternNode objectPattern:
                     foreach (AstNode property in objectPattern.Properties)

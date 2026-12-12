@@ -240,4 +240,46 @@ public class RuntimeTypeTests
         var ex = Assert.Throws<NotSupportedException>(() => ConvertAlias("type M = { [K in string]: number };"));
         Assert.Contains("Mapped type", ex.Message);
     }
+
+    [Fact]
+    [SpecificationTest("TR-028-A")]
+    public void ConditionalTypeSelectsBranchOverConcreteTypes()
+    {
+        Assert.Same(PrimitiveTypes.Number, ConvertAlias("type A = \"x\" extends string ? number : boolean;"));
+        Assert.Same(PrimitiveTypes.Boolean, ConvertAlias("type B = number extends string ? number : boolean;"));
+        Assert.Same(PrimitiveTypes.String, ConvertAlias("type C = { a: number } extends { a: number } ? string : boolean;"));
+        Assert.Same(PrimitiveTypes.Boolean, ConvertAlias("type D = { a: number } extends { b: string } ? string : boolean;"));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-028-A")]
+    public void ConditionalTypeBindsInferInExtendsPattern()
+    {
+        Assert.Same(PrimitiveTypes.String, ConvertAlias("type E = string[] extends (infer U)[] ? U : boolean;"));
+        Assert.Same(PrimitiveTypes.Boolean, ConvertAlias("type F = number extends (infer U)[] ? U : boolean;"));
+        Assert.Same(PrimitiveTypes.Number, ConvertAlias("type G = number[] extends Array<infer U> ? U : boolean;"));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-028-B")]
+    public void KeyofConvertsToUnionOfMemberNameLiterals()
+    {
+        var converted = ConvertAlias("type K = keyof { a: number; b: string };");
+
+        var union = Assert.IsType<UnionRuntimeType>(converted);
+        Assert.Equal(["\"a\"", "\"b\""],
+            union.Constituents.Cast<LiteralRuntimeType>().Select(l => l.Text).ToArray());
+    }
+
+    [Fact]
+    [SpecificationTest("TR-028-C")]
+    public void TypeofQueryConvertsToReferencedValueType()
+    {
+        var converter = new ParsedTypeConverter(null,
+            name => name == "answer" ? PrimitiveTypes.Number : null);
+
+        Assert.Same(PrimitiveTypes.Number, ConvertAlias("type T = typeof answer;", converter));
+        var ex = Assert.Throws<InvalidOperationException>(() => ConvertAlias("type U = typeof missing;", converter));
+        Assert.Contains("missing", ex.Message);
+    }
 }

@@ -7,10 +7,13 @@ namespace TypeScriptRuntime.TypeSystem;
 /// Converts parsed AST type nodes (TR-004) into runtime types (TR-006).
 /// Named (reference) types resolve through the optional resolver delegate —
 /// scope resolution proper is TR-007; unresolved names fail loudly instead of
-/// inventing a layout. Conditional/operator/query types need semantic
-/// evaluation (TR-007/008) and are rejected explicitly.
+/// inventing a layout. Conditional, keyof/infer operator and typeof query
+/// types evaluate over concrete inputs (TR-028); non-concrete forms (keyof on
+/// arrays, infer outside an extends pattern) fail loudly.
 /// </summary>
-public sealed class ParsedTypeConverter(Func<string, RuntimeType?>? resolveNamedType = null)
+public sealed class ParsedTypeConverter(
+    Func<string, RuntimeType?>? resolveNamedType = null,
+    Func<string, RuntimeType?>? resolveValueType = null)
 {
     public RuntimeType Convert(TypeNode type)
     {
@@ -35,6 +38,9 @@ public sealed class ParsedTypeConverter(Func<string, RuntimeType?>? resolveNamed
             NonNullTypeNode nonNull => Convert(nonNull.Type),
             RestTypeNode rest => Convert(rest.Type),
             OptionalTypeNode optional => Convert(optional.Type),
+            ConditionalTypeNode conditional => ConvertConditional(conditional),
+            OperatorTypeNode operatorType => ConvertOperator(operatorType),
+            TypeQueryNode query => ConvertTypeQuery(query),
             _ => throw new NotSupportedException(
                 $"AST type kind {type.Kind} needs semantic evaluation before runtime layout (later TR)."),
         };
@@ -129,6 +135,214 @@ public sealed class ParsedTypeConverter(Func<string, RuntimeType?>? resolveNamed
             fields.Add((keyName, ConvertWithKey(mapped.ValueType), isReadonly, isOptional));
         }
         return new ObjectRuntimeType(fields);
+    }
+
+    // ---------- conditional / operator / query evaluation (TR-028) ----------
+
+    private RuntimeType ConvertTypeQuery(TypeQueryNode query) =>
+        resolveValueType?.Invoke(query.Name)
+        ?? throw new InvalidOperationException(
+            $"typeof query '{query.Name}' has no registered value type; supply a value-type resolver to the converter.");
+
+    private RuntimeType ConvertOperator(OperatorTypeNode operatorType) => operatorType.Operator switch
+    {
+        TokenKind.KeywordKeyOf => ConvertKeyOf(Convert(operatorType.Type)),
+        TokenKind.KeywordInfer => throw new NotSupportedException(
+            "'infer' is only evaluable inside the extends pattern of a conditional type."),
+        TokenKind.KeywordReadonly => throw new NotSupportedException(
+            "The 'readonly' operator type has no distinct runtime layout in this slice."),
+        TokenKind.KeywordUnique => throw new NotSupportedException(
+            "The 'unique' operator type has no distinct runtime layout in this slice."),
+        _ => throw new NotSupportedException($"Operator type '{operatorType.Operator}' is not evaluable."),
+    };
+
+    private static RuntimeType ConvertKeyOf(RuntimeType subject) => subject switch
+    {
+        ObjectRuntimeType obj => LiteralUnion(obj.Fields.Select(f => f.Name)),
+        TupleRuntimeType tuple => LiteralUnion(
+            Enumerable.Range(0, tuple.Elements.Count).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .Append("length")),
+        IntersectionRuntimeType { MergedObject: { } merged } => ConvertKeyOf(merged),
+        _ => throw new NotSupportedException(
+            $"keyof on runtime kind {subject.Kind} does not evaluate to a fixed literal union."),
+    };
+
+    private static RuntimeType LiteralUnion(IEnumerable<string> names)
+    {
+        var literals = names
+            .Select(name => (RuntimeType)new LiteralRuntimeType(LiteralKind.String, $"\"{name}\""))
+            .ToArray();
+        return literals.Length switch
+        {
+            0 => PrimitiveTypes.Never,
+            1 => literals[0],
+            _ => new UnionRuntimeType(literals),
+        };
+    }
+
+    private RuntimeType ConvertConditional(ConditionalTypeNode conditional)
+    {
+        var inferNames = new HashSet<string>(StringComparer.Ordinal);
+        CollectInferNames(conditional.ExtendsType, inferNames);
+        RuntimeType checkType = Convert(conditional.CheckType);
+        if (inferNames.Count > 0)
+        {
+            var bindings = new Dictionary<string, RuntimeType>(StringComparer.Ordinal);
+            bool matched = MatchExtendsPattern(conditional.ExtendsType, checkType, bindings);
+            RuntimeType ConvertBranch(TypeNode branch) => new ParsedTypeConverter(
+                name => bindings.TryGetValue(name, out var bound) ? bound : resolveNamedType?.Invoke(name),
+                resolveValueType).Convert(branch);
+            return matched ? ConvertBranch(conditional.TrueType) : ConvertBranch(conditional.FalseType);
+        }
+        if (checkType is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Never })
+            return PrimitiveTypes.Never;
+        RuntimeType targetType = Convert(conditional.ExtendsType);
+        if (IsAny(checkType) || IsAny(targetType))
+        {
+            RuntimeType trueType = Convert(conditional.TrueType);
+            RuntimeType falseType = Convert(conditional.FalseType);
+            return ReferenceEquals(trueType, falseType)
+                ? trueType
+                : new UnionRuntimeType([trueType, falseType]);
+        }
+        return TypeExtends(checkType, targetType) ? Convert(conditional.TrueType) : Convert(conditional.FalseType);
+    }
+
+    private static bool IsAny(RuntimeType type) =>
+        type is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Any };
+
+    private static void CollectInferNames(TypeNode node, HashSet<string> names)
+    {
+        if (node is OperatorTypeNode { Operator: TokenKind.KeywordInfer, Type: TypeReferenceNode reference })
+            names.Add(reference.Name);
+        foreach (AstNode child in node.Children)
+            if (child is TypeNode typeChild)
+                CollectInferNames(typeChild, names);
+    }
+
+    private bool MatchExtendsPattern(TypeNode pattern, RuntimeType subject, Dictionary<string, RuntimeType> bindings)
+    {
+        switch (pattern)
+        {
+            case OperatorTypeNode { Operator: TokenKind.KeywordInfer, Type: TypeReferenceNode reference }:
+                bindings[reference.Name] = subject;
+                return true;
+            case TypeReferenceNode { Name: "Array", TypeArguments.Count: 1 } arrayReference:
+                return subject is ArrayRuntimeType arrayRefSubject
+                    && MatchExtendsPattern(arrayReference.TypeArguments[0], arrayRefSubject.ElementType, bindings);
+            case ArrayTypeNode arrayPattern:
+                return subject is ArrayRuntimeType arraySubject
+                    && MatchExtendsPattern(arrayPattern.ElementType, arraySubject.ElementType, bindings);
+            case TupleTypeNode tuplePattern:
+            {
+                if (subject is not TupleRuntimeType tupleSubject
+                    || tupleSubject.Elements.Count != tuplePattern.Elements.Count)
+                    return false;
+                for (int i = 0; i < tuplePattern.Elements.Count; i++)
+                    if (!MatchExtendsPattern(tuplePattern.Elements[i], tupleSubject.Elements[i], bindings))
+                        return false;
+                return true;
+            }
+            case ObjectTypeNode objectPattern:
+            {
+                if (subject is not ObjectRuntimeType objectSubject) return false;
+                foreach (AstNode member in objectPattern.Members)
+                {
+                    switch (member)
+                    {
+                        case PropertySignatureNode property:
+                            if (objectSubject.GetField(property.Name) is not { } field) return false;
+                            if (property.Type is not null
+                                && !MatchExtendsPattern(property.Type, field.Type, bindings))
+                                return false;
+                            break;
+                        case MethodSignatureNode:
+                            break; // method shapes fall back to the structural extends check below
+                        case MappedTypeNode:
+                            return TypeExtends(subject, Convert(pattern));
+                        default:
+                            return TypeExtends(subject, Convert(pattern));
+                    }
+                }
+                return true;
+            }
+            case UnionTypeNode unionPattern:
+            {
+                foreach (TypeNode alternative in unionPattern.Types)
+                {
+                    var trial = new Dictionary<string, RuntimeType>(bindings, StringComparer.Ordinal);
+                    if (MatchExtendsPattern(alternative, subject, trial))
+                    {
+                        bindings.Clear();
+                        foreach ((string name, RuntimeType bound) in trial) bindings[name] = bound;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            case IntersectionTypeNode intersectionPattern:
+            {
+                foreach (TypeNode constituent in intersectionPattern.Types)
+                    if (!MatchExtendsPattern(constituent, subject, bindings))
+                        return false;
+                return true;
+            }
+            default:
+            {
+                RuntimeType converted = new ParsedTypeConverter(
+                    name => bindings.TryGetValue(name, out var bound) ? bound : resolveNamedType?.Invoke(name),
+                    resolveValueType).Convert(pattern);
+                return TypeExtends(subject, converted);
+            }
+        }
+    }
+
+    /// <summary>Structural <c>extends</c> (assignability) over concrete runtime types.</summary>
+    private static bool TypeExtends(RuntimeType subject, RuntimeType target)
+    {
+        if (ReferenceEquals(subject, target)) return true;
+        if (target is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Unknown or PrimitiveKind.Any }) return true;
+        if (subject is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Never }) return true;
+        if (subject is UnionRuntimeType subjectUnion)
+            return subjectUnion.Constituents.All(c => TypeExtends(c, target));
+        if (target is UnionRuntimeType targetUnion)
+            return targetUnion.Constituents.Any(c => TypeExtends(subject, c));
+        if (subject is LiteralRuntimeType literal)
+        {
+            if (target is LiteralRuntimeType targetLiteral)
+                return literal.LiteralKind == targetLiteral.LiteralKind
+                    && string.Equals(literal.Text, targetLiteral.Text, StringComparison.Ordinal);
+            return TypeExtends(literal.Underlying, target);
+        }
+        if (target is PrimitiveRuntimeType targetPrimitive)
+        {
+            if (targetPrimitive.PrimitiveKind == PrimitiveKind.Object)
+                return subject is ObjectRuntimeType or ArrayRuntimeType or TupleRuntimeType or FunctionRuntimeType
+                    || subject is IntersectionRuntimeType { MergedObject: not null };
+            return subject is PrimitiveRuntimeType subjectPrimitive
+                && subjectPrimitive.PrimitiveKind == targetPrimitive.PrimitiveKind;
+        }
+        if (subject is IntersectionRuntimeType { MergedObject: { } subjectMerged })
+            return TypeExtends(subjectMerged, target);
+        if (target is IntersectionRuntimeType { MergedObject: { } targetMerged })
+            return TypeExtends(subject, targetMerged);
+        if (subject is ObjectRuntimeType subjectObject && target is ObjectRuntimeType targetObject)
+            return targetObject.Fields.All(targetField =>
+                subjectObject.GetField(targetField.Name) is { } subjectField
+                && TypeExtends(subjectField.Type, targetField.Type));
+        if (subject is ArrayRuntimeType subjectArray && target is ArrayRuntimeType targetArray)
+            return TypeExtends(subjectArray.ElementType, targetArray.ElementType);
+        if (subject is TupleRuntimeType subjectTuple && target is TupleRuntimeType targetTuple)
+            return subjectTuple.Elements.Count == targetTuple.Elements.Count
+                && subjectTuple.Elements.Zip(targetTuple.Elements).All(pair => TypeExtends(pair.First, pair.Second));
+        if (subject is TupleRuntimeType tupleToArray && target is ArrayRuntimeType arrayTarget)
+            return tupleToArray.Elements.All(e => TypeExtends(e, arrayTarget.ElementType));
+        if (subject is FunctionRuntimeType subjectFunction && target is FunctionRuntimeType targetFunction)
+            return subjectFunction.Parameters.Count <= targetFunction.Parameters.Count
+                && TypeExtends(subjectFunction.ReturnType, targetFunction.ReturnType)
+                && subjectFunction.Parameters.Zip(targetFunction.Parameters).All(pair =>
+                    TypeExtends(pair.First, pair.Second) || TypeExtends(pair.Second, pair.First));
+        return false;
     }
 
     private RuntimeType ConvertIndexedAccess(IndexedAccessTypeNode indexed)

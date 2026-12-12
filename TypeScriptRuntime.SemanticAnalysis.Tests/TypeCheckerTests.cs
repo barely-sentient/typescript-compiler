@@ -136,4 +136,25 @@ public class TypeCheckerTests
 
         Assert.Empty(result.Diagnostics);
     }
+
+    [Fact]
+    [SpecificationTest("TR-028-C")]
+    public void TypeofQueryTypeCheckingUsesReferencedValueType()
+    {
+        var matching = Check("""
+            const answer: number = 42;
+            type Answer = typeof answer;
+            const copy: Answer = 7;
+            """);
+        Assert.Empty(matching.Diagnostics);
+
+        var mismatched = Check("""
+            const answer: number = 42;
+            type Answer = typeof answer;
+            const copy: Answer = "text";
+            """);
+        var diagnostic = Assert.Single(mismatched.Diagnostics);
+        Assert.Contains("number", diagnostic.Message);
+        Assert.Contains("string", diagnostic.Message);
+    }
 }
