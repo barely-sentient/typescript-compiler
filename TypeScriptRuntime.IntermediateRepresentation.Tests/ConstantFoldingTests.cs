@@ -27,7 +27,7 @@ public class ConstantFoldingTests
     [SpecificationTest("TR-010-A")]
     public void ConstantArithmeticOperationIsReplacedByComputedValue()
     {
-        var module = Lower("const r = 1 + 2 * 3;");
+        var module = Lower("const r = 1 + 2 * 3; use(r); function use(v: any) {}");
 
         var main = Function(module, "$main");
         Assert.Contains(7.0, NumericConstants(main));
@@ -47,6 +47,8 @@ public class ConstantFoldingTests
             const f = "a" + "b";
             const g = -5;
             const h = !false;
+            use(a); use(b); use(c); use(d); use(e); use(f); use(g); use(h);
+            function use(v: any) {}
             """);
 
         var main = Function(module, "$main");
@@ -65,7 +67,7 @@ public class ConstantFoldingTests
     [SpecificationTest("TR-010-A")]
     public void NestedConstantExpressionsFoldTransitively()
     {
-        var module = Lower("const r = (1 + 2) * (3 + 4);");
+        var module = Lower("const r = (1 + 2) * (3 + 4); use(r); function use(v: any) {}");
 
         var main = Function(module, "$main");
         Assert.Contains(21.0, NumericConstants(main));
@@ -77,12 +79,12 @@ public class ConstantFoldingTests
     public void NonConstantOperationIsLeftUnchanged()
     {
         var module = Lower("""
-            function f(x: number): number { const r = x + 1; const s = x * 2; return r; }
+            function f(x: number): number { const r = x + 1; const s = x * 2; return r + s; }
             """);
 
         var f = Function(module, "f");
         var binaries = f.AllInstructions.Where(i => i.Opcode == IrOpcode.Binary).ToArray();
-        Assert.Equal(2, binaries.Length);
+        Assert.Equal(3, binaries.Length); // x + 1, x * 2, and the return sum r + s
         Assert.All(binaries, b =>
         {
             // Left operand is the loaded variable register, right is the literal's register: untouched.
@@ -112,7 +114,7 @@ public class ConstantFoldingTests
     [SpecificationTest("TR-010-B")]
     public void DivisionByZeroIsNotFolded()
     {
-        var module = Lower("const r = 1 / 0;");
+        var module = Lower("const r = 1 / 0; use(r); function use(v: any) {}");
 
         var main = Function(module, "$main");
         var slash = Assert.Single(main.AllInstructions, i => i.Opcode == IrOpcode.Binary);

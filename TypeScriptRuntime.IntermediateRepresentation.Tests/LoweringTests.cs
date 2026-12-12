@@ -28,11 +28,13 @@ public class LoweringTests
             """);
 
         var main = Function(module, "$main");
-        // 1 + 2 folds to a Constant (TR-010); x += 3 stays Binary (x is a variable load).
+        // 1 + 2 folds to a Constant (TR-010) and its orphaned operand constants are
+        // eliminated (TR-011); x += 3 stays Binary (x is a variable load);
+        // y's DeclareVariable is dead (never loaded) and eliminated (TR-011).
         Assert.Equal(
-            [IrOpcode.Constant, IrOpcode.Constant, IrOpcode.Constant, IrOpcode.StoreVariable,
+            [IrOpcode.Constant, IrOpcode.StoreVariable,
              IrOpcode.LoadVariable, IrOpcode.Constant, IrOpcode.Binary, IrOpcode.StoreVariable,
-             IrOpcode.DeclareVariable, IrOpcode.Return],
+             IrOpcode.Return],
             main.AllInstructions.Select(i => i.Opcode).ToArray());
         var binary = main.AllInstructions.First(i => i.Opcode == IrOpcode.Binary);
         Assert.Equal(TokenKind.Plus, binary.Operator);
@@ -76,13 +78,15 @@ public class LoweringTests
             const err = 1;
             function note() {}
             function h(x: number): number {
-              try { if (x < 0) { throw err; } } catch (e) { return 0; } finally { note(); }
+              try { if (x < 0) { throw err; } } catch (e) { return e; } finally { note(); }
               switch (x) { case 1: return 10; default: return 20; }
             }
             """);
 
         var h = Function(module, "h");
-        Assert.Contains(h.AllInstructions, i => i.Opcode == IrOpcode.Throw);
+        // The explicit throw routes to the catch dispatch via the exception slot (proper try lowering).
+        Assert.Contains(h.AllInstructions, i => i.Opcode == IrOpcode.StoreVariable
+            && i.Name is not null && i.Name.StartsWith("$exception", StringComparison.Ordinal));
         Assert.Contains(h.AllInstructions, i => i.Opcode == IrOpcode.Return);
         Assert.Contains(h.AllInstructions, i => i.Opcode == IrOpcode.ConditionalBranch);
         Assert.True(h.Blocks.Count >= 4, $"expected switch/try blocks, got {h.Blocks.Count}");
@@ -141,6 +145,8 @@ public class LoweringTests
             const arr = [1, , ...arr2];
             const s = `hi ${name}!`;
             const el = <div id={name}>text {name}</div>;
+            use(obj); use(arr); use(s); use(el);
+            function use(v: any) {}
             """);
 
         var opcodes = module.AllInstructions.Select(i => i.Opcode).ToHashSet();
@@ -161,13 +167,13 @@ public class LoweringTests
     {
         var pipeline = new IrLoweringPipeline();
         Assert.Equal(
-            ["scope-resolution", "function-discovery", "ast-to-ir", "constant-folding"],
+            ["scope-resolution", "function-discovery", "ast-to-ir", "constant-folding", "dead-code-elimination"],
             pipeline.Passes.Select(p => p.Name).ToArray());
 
         var module = pipeline.Lower(AstParser.Parse("const x = 1;"));
 
         Assert.Equal(
-            ["scope-resolution", "function-discovery", "ast-to-ir", "constant-folding"],
+            ["scope-resolution", "function-discovery", "ast-to-ir", "constant-folding", "dead-code-elimination"],
             pipeline.ExecutionLog.ToArray());
         Assert.NotNull(module.GetFunction("$main"));
     }
