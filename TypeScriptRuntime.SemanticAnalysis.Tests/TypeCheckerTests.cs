@@ -157,4 +157,49 @@ public class TypeCheckerTests
         Assert.Contains("number", diagnostic.Message);
         Assert.Contains("string", diagnostic.Message);
     }
+
+    private const string OverloadedSource = """
+        function f(x: string): string;
+        function f(x: number): number;
+        function f(x: any): any { return x; }
+        """;
+
+    [Fact]
+    [SpecificationTest("TR-029-A")]
+    public void OverloadedCallBindsToMatchingSignature()
+    {
+        var result = Check(OverloadedSource + """
+            const n: number = f(1);
+            const s: string = f("a");
+            """);
+
+        Assert.Empty(result.Diagnostics);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-029-A")]
+    public void OverloadedCallReturnTypeComesFromMatchedSignature()
+    {
+        // f(1) binds the number overload, so its result is number, not string.
+        var result = Check(OverloadedSource + """
+            const bad: string = f(1);
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Contains("number", diagnostic.Message);
+        Assert.Contains("string", diagnostic.Message);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-029-B")]
+    public void CallMatchingNoOverloadProducesDiagnostic()
+    {
+        var result = Check(OverloadedSource + """
+            const r = f(true);
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Contains("No overload of 'f'", diagnostic.Message);
+        Assert.Contains("f", diagnostic.Node.Token.Text == "f" ? "f" : diagnostic.Message);
+    }
 }

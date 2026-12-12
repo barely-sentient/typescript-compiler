@@ -46,6 +46,12 @@ public static class TypeChecker
         private readonly Dictionary<string, AstNode> _namedDecls = new(StringComparer.Ordinal);
         private readonly Dictionary<string, RuntimeType> _namedCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, RuntimeType> _valueTypesByName = new(StringComparer.Ordinal);
+
+        /// <summary>Declared-parameter model for call checking (TR-029/TR-030).</summary>
+        private sealed record SignatureInfo(
+            IReadOnlyList<RuntimeType> ParamTypes, int RequiredCount, bool HasRest, RuntimeType ReturnType, bool HasBody);
+
+        private readonly Dictionary<string, List<SignatureInfo>> _overloadsByName = new(StringComparer.Ordinal);
         private readonly HashSet<string> _resolving = new(StringComparer.Ordinal);
         private readonly List<TypeDiagnostic> _diagnostics = [];
         private readonly List<RuntimeType?> _returnStack = [];
@@ -57,6 +63,7 @@ public static class TypeChecker
             CollectScopeDeclarations(_scopes.GlobalScope);
             CollectNamedDeclarations(program);
             _converter = new ParsedTypeConverter(ResolveNamedType, ResolveValueType);
+            CollectOverloadSignatures(program);
             CollectDeclarations(program);
             VisitCheck(program);
             return new TypeCheckResult(_scopes, _diagnostics);
@@ -124,6 +131,81 @@ public static class TypeChecker
             {
                 return PrimitiveTypes.Any;
             }
+        }
+
+        /// <summary>Collect overload signature sets from function declarations (TR-029).
+        /// Body-less signatures are the callable overloads; the implementation
+        /// signature (with body) is only a candidate when it is the sole declaration.</summary>
+        private void CollectOverloadSignatures(AstNode node)
+        {
+            if (node is FunctionDeclarationNode function && function.Name is not null)
+            {
+                SignatureInfo info = BuildSignatureInfo(function.Parameters, function.ReturnType, function.Body is not null);
+                if (!_overloadsByName.TryGetValue(function.Name, out var list))
+                    _overloadsByName[function.Name] = list = [];
+                list.Add(info);
+            }
+            foreach (AstNode child in node.Children) CollectOverloadSignatures(child);
+        }
+
+        private SignatureInfo BuildSignatureInfo(IReadOnlyList<ParameterNode> parameters, TypeNode? returnType, bool hasBody)
+        {
+            var paramTypes = parameters
+                .Select(p => p.Type is not null ? SafeConvert(p.Type) : PrimitiveTypes.Any)
+                .ToArray();
+            int required = 0;
+            while (required < parameters.Count
+                && !parameters[required].IsOptional
+                && parameters[required].Initializer is null
+                && !parameters[required].IsRest)
+                required++;
+            bool hasRest = parameters.Any(p => p.IsRest);
+            return new SignatureInfo(paramTypes, required, hasRest,
+                returnType is not null ? SafeConvert(returnType) : PrimitiveTypes.Any, hasBody);
+        }
+
+        /// <summary>Callable candidates in declaration order: body-less overload
+        /// signatures when present, otherwise every declaration (TR-029).</summary>
+        private static IReadOnlyList<SignatureInfo> CallableCandidates(IReadOnlyList<SignatureInfo> signatures)
+        {
+            var bodyless = signatures.Where(s => !s.HasBody).ToArray();
+            return bodyless.Length > 0 ? bodyless : signatures;
+        }
+
+        private SignatureInfo? MatchSignature(SignatureInfo signature, IReadOnlyList<RuntimeType> argTypes)
+        {
+            if (argTypes.Count < signature.RequiredCount) return null;
+            if (!signature.HasRest && argTypes.Count > signature.ParamTypes.Count) return null;
+            for (int i = 0; i < argTypes.Count; i++)
+            {
+                RuntimeType paramType = ParameterTypeAt(signature, i);
+                if (!IsCompatible(paramType, argTypes[i])) return null;
+            }
+            return signature;
+        }
+
+        private static RuntimeType ParameterTypeAt(SignatureInfo signature, int index)
+        {
+            if (signature.ParamTypes.Count == 0) return PrimitiveTypes.Any;
+            if (index < signature.ParamTypes.Count)
+            {
+                RuntimeType declared = signature.ParamTypes[index];
+                // A rest parameter's declared type is the array; elements check against its element type.
+                return signature.HasRest && index == signature.ParamTypes.Count - 1 && declared is ArrayRuntimeType array
+                    ? array.ElementType
+                    : declared;
+            }
+            RuntimeType last = signature.ParamTypes[^1];
+            return last is ArrayRuntimeType restArray ? restArray.ElementType : last;
+        }
+
+        private SignatureInfo? SelectOverload(string name, IReadOnlyList<RuntimeType> argTypes)
+        {
+            if (!_overloadsByName.TryGetValue(name, out var signatures)) return null;
+            foreach (SignatureInfo candidate in CallableCandidates(signatures))
+                if (MatchSignature(candidate, argTypes) is not null)
+                    return candidate;
+            return null;
         }
 
         private void CollectDeclarations(AstNode node)
@@ -376,6 +458,15 @@ public static class TypeChecker
                     VisitCheck(ctor.Body);
                     _returnStack.RemoveAt(_returnStack.Count - 1);
                     break;
+                case CallExpressionNode call:
+                    CheckCallArguments(call);
+                    VisitCheck(call.Callee);
+                    foreach (AstNode argument in call.Arguments)
+                    {
+                        if (argument is SpreadElementNode spread) VisitCheck(spread.Argument);
+                        else VisitCheck(argument);
+                    }
+                    break;
                 case ClassDeclarationNode klass:
                     VisitClassLike(klass.Decorators, klass.BaseType, klass.Members, BuildClassRuntime(klass.Members));
                     break;
@@ -386,6 +477,27 @@ public static class TypeChecker
                     foreach (AstNode child in node.Children) VisitCheck(child);
                     break;
             }
+        }
+
+        /// <summary>Overload resolution and argument checking for calls to declared
+        /// functions (TR-029/TR-030). Spread calls are not statically checkable and
+        /// untyped/unknown callees are left alone.</summary>
+        private void CheckCallArguments(CallExpressionNode call)
+        {
+            if (call.Callee is not IdentifierNode identifier) return;
+            if (!_scopes.TryResolve(identifier, out var declaration) || declaration is null) return;
+            if (declaration.Node is not FunctionDeclarationNode) return;
+            if (!_overloadsByName.TryGetValue(declaration.Name, out var signatures)) return;
+            if (call.Arguments.Any(a => a is SpreadElementNode)) return;
+
+            var argTypes = call.Arguments.Select(InferType).ToArray();
+            if (SelectOverload(declaration.Name, argTypes) is not null) return;
+
+            var candidates = CallableCandidates(signatures);
+            string expected = string.Join("; ", candidates.Select(s =>
+                $"({string.Join(", ", s.ParamTypes.Select(Describe))}) -> {Describe(s.ReturnType)}"));
+            Diag(call,
+                $"No overload of '{declaration.Name}' matches ({string.Join(", ", argTypes.Select(Describe))}); expected one of: {expected} (no coercion).");
         }
 
         private void VisitParameterInitializers(IReadOnlyList<ParameterNode> parameters)
@@ -466,7 +578,19 @@ public static class TypeChecker
                     return TypeEquals(consequent, alternate) ? consequent : MakeUnion(consequent, alternate);
                 }
                 case CallExpressionNode call:
+                {
+                    // Overloaded calls infer the matched signature's return type (TR-029).
+                    if (call.Callee is IdentifierNode identifier
+                        && _scopes.TryResolve(identifier, out var overloadDecl) && overloadDecl is not null
+                        && overloadDecl.Node is FunctionDeclarationNode
+                        && _overloadsByName.ContainsKey(overloadDecl.Name)
+                        && !call.Arguments.Any(a => a is SpreadElementNode))
+                    {
+                        var argTypes = call.Arguments.Select(InferType).ToArray();
+                        return SelectOverload(overloadDecl.Name, argTypes)?.ReturnType ?? PrimitiveTypes.Any;
+                    }
                     return InferType(call.Callee) is FunctionRuntimeType fnType ? fnType.ReturnType : PrimitiveTypes.Any;
+                }
                 case MemberExpressionNode member:
                     return InferMember(member);
                 case NewExpressionNode creation:
