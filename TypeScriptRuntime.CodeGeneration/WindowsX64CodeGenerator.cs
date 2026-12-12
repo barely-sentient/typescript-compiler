@@ -79,12 +79,40 @@ public sealed class WindowsX64CodeGenerator
         var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f, StringComparer.Ordinal);
         var (externBindings, externImports) = ResolveExterns(module, returnTypes);
         var externCallSites = new List<ExternCallSite>();
+        var classLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
+        var thisLayoutsByFunction = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
+        foreach (IrFunction fn in module.Functions)
+        {
+            var localLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
+            foreach (IrInstruction instr in fn.AllInstructions)
+            {
+                if (instr.Opcode == IrOpcode.AllocateObject && instr.Result is not null)
+                {
+                    var layout = new AllocLayout
+                    {
+                        IsArray = false,
+                        Fields = instr.FieldNames,
+                        Capacity = instr.FieldNames.Count,
+                        ClassName = instr.ObjectTypeName,
+                    };
+                    localLayouts[instr.Result] = layout;
+                    if (instr.ObjectTypeName is { } className && !classLayouts.ContainsKey(className))
+                        classLayouts[className] = layout;
+                }
+                // Object-literal methods: the stored function value's $this is this allocation.
+                if (instr.Opcode == IrOpcode.StoreMember
+                    && instr.Right is { Kind: IrOperandKind.FunctionReference, Name: { } methodName }
+                    && instr.Left is { Kind: IrOperandKind.Register, Name: { } targetReg }
+                    && localLayouts.TryGetValue(targetReg, out var methodLayout))
+                    thisLayoutsByFunction[methodName] = methodLayout;
+            }
+        }
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
         foreach (IrFunction function in module.Functions)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder);
+            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction);
             byte[] bytes = compiler.Compile(out var calls);
             offsets[function.Name] = total;
             compiled.Add((bytes, calls));
@@ -133,22 +161,25 @@ public sealed class WindowsX64CodeGenerator
 
     private enum NumType { Unknown, Int, Float, Bool }
 
+    private sealed class AllocLayout
+    {
+        public required bool IsArray { get; init; }
+        public required IReadOnlyList<string> Fields { get; init; }
+        public required int Capacity { get; init; }
+        public string? ClassName { get; init; }
+        public Dictionary<string, NumType> FieldTypes { get; } = new(StringComparer.Ordinal);
+    }
+
     private sealed class FunctionCompiler(
         IrFunction function,
         Dictionary<string, IrFunction> functionsByName,
         Dictionary<string, IntPtr> externBindings,
         bool importExternCalls,
-        SdkExternBinder binder)
+        SdkExternBinder binder,
+        Dictionary<string, AllocLayout> classLayouts,
+        Dictionary<string, AllocLayout> thisLayoutsByFunction)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
-
-        private sealed class AllocLayout
-        {
-            public required bool IsArray { get; init; }
-            public required IReadOnlyList<string> Fields { get; init; }
-            public required int Capacity { get; init; }
-            public Dictionary<string, NumType> FieldTypes { get; } = new(StringComparer.Ordinal);
-        }
 
         private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
@@ -167,6 +198,7 @@ public sealed class WindowsX64CodeGenerator
         public byte[] Compile(out List<(int PatchPos, string Target)> calls)
         {
             AllocateSlots();
+            SeedThisLayout();
             InferTypes();
             EmitPrologue();
             EmitParameterStores();
@@ -182,6 +214,28 @@ public sealed class WindowsX64CodeGenerator
         }
 
         // ---------- frame / slots ----------
+
+        /// <summary>Bind the $this slot to the owning class layout in methods/constructors (TR-018).</summary>
+        private void SeedThisLayout()
+        {
+            if (thisLayoutsByFunction.TryGetValue(function.Name, out var ownLayout))
+            {
+                _slotLayouts["$this"] = ownLayout;
+                return;
+            }
+            string? className = function.Name.Contains('.')
+                ? function.Name[..function.Name.IndexOf('.')]
+                : function.Name;
+            if (className is not null && classLayouts.TryGetValue(className, out var layout))
+                _slotLayouts["$this"] = layout;
+        }
+
+        private void EmitLeaFunction(int reg, string target)
+        {
+            Emit(Rex(w: true, r: reg >= 8), 0x8D, ModRm(0, reg, 5)); // lea reg, [rip + disp32]
+            _callFixups.Add((_code.Count, target));
+            EmitInt32(0);
+        }
 
         private void AllocateSlots()
         {
@@ -327,6 +381,7 @@ public sealed class WindowsX64CodeGenerator
                                 IsArray = false,
                                 Fields = instruction.FieldNames,
                                 Capacity = instruction.FieldNames.Count,
+                                ClassName = instruction.ObjectTypeName,
                             };
                             _regTypes[instruction.Result] = NumType.Int;
                             break;
@@ -363,6 +418,10 @@ public sealed class WindowsX64CodeGenerator
                                 && functionsByName.TryGetValue(target, out var calleeFunction)
                                 ? TypeOfRuntime(calleeFunction.ReturnType)
                                 : NumType.Unknown;
+                            // `new`: the call result is the allocated `this` (first argument), layout included.
+                            if (instruction.IsNew && instruction.Arguments.Count > 0
+                                && OperandLayout(instruction.Arguments[0].Operand) is { } newLayout)
+                                _regLayouts[instruction.Result] = newLayout;
                             break;
                     }
                 }
@@ -610,6 +669,9 @@ public sealed class WindowsX64CodeGenerator
                 case IrOperandKind.Register:
                 case IrOperandKind.Variable:
                     EmitMovRegFromMem(reg, SlotOf(operand));
+                    break;
+                case IrOperandKind.FunctionReference:
+                    EmitLeaFunction(reg, operand.Name!);
                     break;
                 case IrOperandKind.Constant:
                     switch (operand.Constant)
@@ -1060,15 +1122,8 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(resultOffset, Rax);
         }
 
-        private void EmitCall(IrInstruction instruction)
+        private void LoadCallArguments(IrInstruction instruction, ref int intClass, ref int floatClass)
         {
-            if (instruction.MethodName is not null || instruction.IsNew
-                || instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target })
-                throw Unsupported(instruction);
-            if (instruction.Arguments.Count > 4)
-                throw Unsupported($"{OperationName(instruction)} with {instruction.Arguments.Count} arguments (stack args unsupported)", instruction);
-
-            int intClass = 0, floatClass = 0;
             int[] intRegs = [Rcx, Rdx, R8, R9];
             foreach (IrArgument argument in instruction.Arguments)
             {
@@ -1083,20 +1138,52 @@ public sealed class WindowsX64CodeGenerator
                     LoadIntOperand(argument.Operand, intRegs[intClass++], OperationName(instruction));
                 }
             }
+        }
+
+        private void EmitCall(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count > 4 && !instruction.IsNew && instruction.MethodName is null)
+                throw Unsupported($"{OperationName(instruction)} with {instruction.Arguments.Count} arguments (stack args unsupported)", instruction);
+
+            if (instruction.MethodName is not null && !instruction.IsNew)
+            {
+                EmitMethodCall(instruction);
+                return;
+            }
+
+            IrOperand? thisOperand = instruction.IsNew && instruction.Arguments.Count > 0
+                ? instruction.Arguments[0].Operand
+                : null;
+            EmitCallWithCallee(instruction, thisOperand);
+        }
+
+        private void EmitCallWithCallee(IrInstruction instruction, IrOperand? thisOperand)
+        {
+            string? directTarget = instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } n } ? n : null;
+            if (directTarget is null && instruction.Left is not { Kind: IrOperandKind.Register or IrOperandKind.Variable })
+                throw Unsupported(instruction);
+
+            int intClass = 0, floatClass = 0;
+            LoadCallArguments(instruction, ref intClass, ref floatClass);
+
+            // Indirect callees: load the pointer into rax BEFORE adjusting rsp
+            // (slot offsets are relative to the pre-shadow rsp).
+            if (directTarget is null)
+                LoadIntOperand(instruction.Left!.Value, Rax, OperationName(instruction));
 
             Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow space)
-            if (functionsByName.ContainsKey(target))
+            if (directTarget is not null && functionsByName.ContainsKey(directTarget))
             {
                 Emit(0xE8);                   // call rel32
-                _callFixups.Add((_code.Count, target));
+                _callFixups.Add((_code.Count, directTarget));
                 EmitInt32(0);
             }
-            else if (externBindings.TryGetValue(target, out IntPtr externAddress))
+            else if (directTarget is not null && externBindings.TryGetValue(directTarget, out IntPtr externAddress))
             {
                 if (importExternCalls)
                 {
                     Emit(0xFF, 0x15);             // call qword ptr [rip + disp32] (PE import, TR-016)
-                    ExternCallSites.Add(new ExternCallSite(target, _code.Count));
+                    ExternCallSites.Add(new ExternCallSite(directTarget, _code.Count));
                     EmitInt32(0);
                 }
                 else
@@ -1105,14 +1192,82 @@ public sealed class WindowsX64CodeGenerator
                     Emit(0xFF, 0xD0);             // call rax (bound SDK extern, TR-015)
                 }
             }
-            else throw Unsupported(instruction); // unreachable: Compile resolves externs up front
+            else if (directTarget is not null)
+            {
+                throw Unsupported(instruction); // unreachable: Compile resolves externs up front
+            }
+            else
+            {
+                Emit(0xFF, 0xD0);                 // call rax (indirect function value, TR-018)
+            }
             Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
 
             if (instruction.Result is not null)
             {
                 int resultOffset = SlotOffset(instruction.Result);
-                bool calleeReturnsFloat = functionsByName.TryGetValue(target, out var calleeFunction)
-                    && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float;
+                if (instruction.IsNew && thisOperand is not null)
+                {
+                    LoadIntOperand(thisOperand.Value, Rax, OperationName(instruction));
+                    EmitMovMemFromReg(resultOffset, Rax);
+                }
+                else
+                {
+                    bool calleeReturnsFloat = directTarget is not null
+                        && functionsByName.TryGetValue(directTarget, out var calleeFunction)
+                        && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float;
+                    if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                    else EmitMovMemFromReg(resultOffset, Rax);
+                }
+            }
+        }
+
+        private void EmitMethodCall(IrInstruction instruction)
+        {
+            if (instruction.Left is null || instruction.MethodName is null) throw Unsupported(instruction);
+            IrOperand objOperand = instruction.Left.Value;
+            AllocLayout? layout = OperandLayout(objOperand);
+
+            string? directName = null;
+            if (layout?.ClassName is { } className)
+            {
+                string candidate = $"{className}.{instruction.MethodName}";
+                if (functionsByName.ContainsKey(candidate)) directName = candidate;
+            }
+
+            int intClass = 0, floatClass = 0;
+            LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = first int-class argument
+            intClass = 1;
+            LoadCallArguments(instruction, ref intClass, ref floatClass);
+
+            if (directName is null)
+            {
+                // Load the function-valued field into rax BEFORE adjusting rsp
+                // (slot offsets are relative to the pre-shadow rsp).
+                if (layout is null || !layout.Fields.Contains(instruction.MethodName))
+                    throw Unsupported($"{OperationName(instruction)} on a value without a known method layout", instruction);
+                int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
+                LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                EmitMovRegFromMemDisp(Rax, Rax, disp);
+            }
+
+            Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow space)
+            if (directName is not null)
+            {
+                Emit(0xE8);
+                _callFixups.Add((_code.Count, directName));
+                EmitInt32(0);
+            }
+            else
+            {
+                Emit(0xFF, 0xD0); // call rax (function-valued field, TR-018)
+            }
+            Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
+
+            if (instruction.Result is not null)
+            {
+                int resultOffset = SlotOffset(instruction.Result);
+                bool calleeReturnsFloat = directName is not null
+                    && TypeOfRuntime(functionsByName[directName].ReturnType) == NumType.Float;
                 if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
                 else EmitMovMemFromReg(resultOffset, Rax);
             }

@@ -98,6 +98,9 @@ public sealed class IrInstruction
     /// <summary>For AllocateArray: the literal element count (TR-017 capacity hint).</summary>
     public int ElementCount { get; init; }
 
+    /// <summary>For AllocateObject from <c>new</c>: the constructing class name, if any (TR-018).</summary>
+    public string? ObjectTypeName { get; init; }
+
     public bool IsTerminator => Opcode is IrOpcode.Return or IrOpcode.Branch
         or IrOpcode.ConditionalBranch or IrOpcode.Throw;
 }

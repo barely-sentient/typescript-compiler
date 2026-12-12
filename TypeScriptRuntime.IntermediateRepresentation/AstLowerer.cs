@@ -1570,20 +1570,68 @@ internal sealed class AstLowerer
 
     private IrOperand LowerCall(NewExpressionNode creation, bool isNew)
     {
-        var arguments = new List<IrArgument>();
+        // Evaluation order: callee, allocate `this`, then arguments, then construct.
+        IrOperand callee = LowerExpression(creation.Callee);
+
+        string? className = null;
+        string[] fieldNames = [];
+        if (creation.Callee is IdentifierNode id
+            && _context.Scopes!.TryResolve(id, out var declaration) && declaration is not null
+            && declaration.Node is ClassDeclarationNode or ClassExpressionNode)
+        {
+            className = declaration.Name;
+            fieldNames = CollectClassFieldNames(declaration.Node);
+        }
+
+        string thisRegister = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.AllocateObject, Result = thisRegister,
+            FieldNames = fieldNames, ObjectTypeName = className,
+        });
+
+        var arguments = new List<IrArgument> { new(IrOperand.Register(thisRegister)) };
         foreach (AstNode argument in creation.Arguments)
         {
             arguments.Add(argument is SpreadElementNode spread
                 ? new IrArgument(LowerExpression(spread.Argument), IsSpread: true)
                 : new IrArgument(LowerExpression(argument)));
         }
-        IrOperand callee = LowerExpression(creation.Callee);
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.Call, Result = result, Left = callee, Arguments = arguments, IsNew = true,
         });
         return IrOperand.Register(result);
+    }
+
+    /// <summary>
+    /// Static field names of a class: declared properties in order, then any
+    /// <c>this.&lt;field&gt;</c> assigned in constructor/method bodies
+    /// (nested classes and nested non-arrow functions excluded).
+    /// </summary>
+    private static string[] CollectClassFieldNames(AstNode classNode)
+    {
+        var members = classNode is ClassDeclarationNode decl ? decl.Members
+            : ((ClassExpressionNode)classNode).Members;
+        var names = new List<string>();
+        void Add(string name)
+        {
+            if (!names.Contains(name)) names.Add(name);
+        }
+        foreach (AstNode member in members)
+            if (member is PropertyDefinitionNode { Name.Length: > 0 } property) Add(property.Name);
+
+        void Scan(AstNode node)
+        {
+            if (node is ClassDeclarationNode or ClassExpressionNode) return; // nested class: separate layout
+            if (node is FunctionDeclarationNode or FunctionExpressionNode) return; // nested `this` is not ours (arrows capture this and are scanned)
+            if (node is AssignmentExpressionNode { Left: MemberExpressionNode { Object: ThisNode, PropertyName: { } field } })
+                Add(field);
+            foreach (AstNode child in node.Children) Scan(child);
+        }
+        foreach (AstNode member in members) Scan(member);
+        return [.. names];
     }
 
     private IrOperand LowerTemplateString(TemplateLiteralNode template)
