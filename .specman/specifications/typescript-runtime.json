@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 36,
-  "updatedAt": "2026-12-12T21:58:55.307889+00:00",
+  "revision": 51,
+  "updatedAt": "2026-12-12T22:32:13.9806908+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -869,6 +869,271 @@
       ],
       "id": "grp-55fe19f9",
       "title": "Promise Runtime"
+    },
+    {
+      "type": "group",
+      "description": "Closes core JavaScript/TypeScript runtime gaps that block real programs: heap environments (closures and cross-function globals), dynamic objects with prototypes, intrinsic string/number methods, a full array library with iteration, completed class semantics, generators, and Error objects. Deliberately separate from Node API surface (the Node.js API Expansion module) and from type-level semantics already covered by Semantic Completion.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "Variables live in heap environments so nested functions capture enclosing let/const/var/parameter bindings by reference, top-level bindings are shared across functions, and counters/closures mutate captured state correctly.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-036-A",
+              "description": "A nested function mutating a captured variable is observed by later calls when executed"
+            },
+            {
+              "id": "TR-036-B",
+              "description": "A top-level variable written inside one function is read back from another function when executed"
+            },
+            {
+              "id": "TR-036-C",
+              "description": "Independent closures created in a loop each retain their own captured binding when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-036",
+          "title": "Closures and cross-function globals via heap environments"
+        },
+        {
+          "type": "requirement",
+          "description": "Objects support computed and previously-unknown fields (not only statically-known layouts), prototype chains for member lookup, and instanceof checks against constructors.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-037-A",
+              "description": "Assigning and reading a computed property name defined at runtime works when executed"
+            },
+            {
+              "id": "TR-037-B",
+              "description": "A property added to a prototype object is visible through instances when executed"
+            },
+            {
+              "id": "TR-037-C",
+              "description": "instanceof operator reports true for instances and false for unrelated objects when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-037",
+          "title": "Dynamic objects, prototypes and computed properties"
+        },
+        {
+          "type": "requirement",
+          "description": "Common String.prototype methods (slice, substring, indexOf/includes, split/join, trim, toUpperCase/toLowerCase, replace, charAt/charCodeAt, repeat, padStart/padEnd), template literal interpolation of numbers, and number-to-string conversion (including console.log of non-strings) execute with Node-compatible results.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-038-A",
+              "description": "String slice/indexOf/split/trim methods return Node-identical results when executed"
+            },
+            {
+              "id": "TR-038-B",
+              "description": "Template literals interpolate numbers and booleans as decimal text when executed"
+            },
+            {
+              "id": "TR-038-C",
+              "description": "console.log of a number writes its decimal representation to stdout when the standalone executable runs"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-038",
+          "title": "String and number intrinsic methods and conversions"
+        },
+        {
+          "type": "requirement",
+          "description": "Arrays support dynamic length operations (push/pop/shift/unshift), higher-order methods (map/filter/reduce/forEach/find/some/every/includes/indexOf), spread, and for-of iteration via the iterator protocol over arrays and strings.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-039-A",
+              "description": "push/pop maintain length and contents observable through index reads when executed"
+            },
+            {
+              "id": "TR-039-B",
+              "description": "map/filter/reduce callbacks produce the expected aggregated values when executed"
+            },
+            {
+              "id": "TR-039-C",
+              "description": "for-of iterates array elements and string characters in order when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-039",
+          "title": "Array library, dynamic length and the iterator protocol"
+        },
+        {
+          "type": "requirement",
+          "description": "Classes support extends with super calls (constructors and methods), getters/setters, static members, and #private fields with access confined to the class body.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-040-A",
+              "description": "A subclass constructor calling super initializes inherited fields when executed"
+            },
+            {
+              "id": "TR-040-B",
+              "description": "Getter/setter properties intercept reads and writes when executed"
+            },
+            {
+              "id": "TR-040-C",
+              "description": "A #private field is readable inside the class and rejected outside it when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-040",
+          "title": "Completed class semantics (inheritance, accessors, statics, private fields)"
+        },
+        {
+          "type": "requirement",
+          "description": "function* generators yield values lazily through next() (return values complete iteration) and async generators yield awaited values in order; for-of consumes both.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-041-A",
+              "description": "A generator yields its sequence through next() calls and completes with its return value when executed"
+            },
+            {
+              "id": "TR-041-B",
+              "description": "for-of over a generator visits each yielded value when executed"
+            },
+            {
+              "id": "TR-041-C",
+              "description": "An async generator yields awaited values in order when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-041",
+          "title": "Generators and async generators"
+        },
+        {
+          "type": "requirement",
+          "description": "Error, TypeError and RangeError constructors produce objects with name/message; thrown errors propagate through frames preserving identity; catching binds the actual error object.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-042-A",
+              "description": "new Error(\u0027x\u0027) exposes name \u0027Error\u0027 and message \u0027x\u0027 when executed"
+            },
+            {
+              "id": "TR-042-B",
+              "description": "An error thrown in a callee is caught by the caller with identity preserved when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-042",
+          "title": "Error objects and throw semantics"
+        }
+      ],
+      "id": "grp-58ee53a2",
+      "title": "Language Runtime Completeness"
+    },
+    {
+      "type": "group",
+      "description": "Broadens Node compatibility beyond the initial surface: Buffer/binary data, the wider fs API with proper error delivery, timers and the event loop, process stdio and streams, multi-file modules with a compiler CLI driver, remaining Promise combinators, and a Node-comparison compatibility corpus. Builds on Language Runtime Completeness where features depend on closures, dynamic objects or intrinsics.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "Buffer.from(string, \u0027utf8\u0027|\u0027hex\u0027|\u0027base64\u0027), Buffer byte length, toString(encodings), and Buffer returns from fs reads without encoding interoperate with the string runtime.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-043-A",
+              "description": "Buffer.from(text) round-trips through toString(\u0027utf8\u0027) when executed"
+            },
+            {
+              "id": "TR-043-B",
+              "description": "fs.readFileSync without encoding returns bytes whose utf8 form matches the file when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-043",
+          "title": "Buffer and binary data interop"
+        },
+        {
+          "type": "requirement",
+          "description": "fs gains statSync/readdirSync/mkdirSync/appendFileSync/rmSync (sync, callback and promises forms); failures are delivered as Error values (throw for sync, rejection for promises, error-first callback) instead of trapping.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-044-A",
+              "description": "statSync reports size/type of an existing file and readdirSync lists created entries when executed"
+            },
+            {
+              "id": "TR-044-B",
+              "description": "Reading a missing file rejects in promises form and delivers an error-first callback argument in callback form when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-044",
+          "title": "Expanded fs API with error-first delivery"
+        },
+        {
+          "type": "requirement",
+          "description": "setTimeout/clearTimeout, setInterval/clearInterval and process.nextTick schedule callbacks on a timer queue that runs after microtasks when the stack empties; the process stays alive until timers are exhausted or cleared.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-045-A",
+              "description": "setTimeout callbacks fire after synchronous code and in expiry order when executed"
+            },
+            {
+              "id": "TR-045-B",
+              "description": "process.nextTick callbacks run before timer callbacks when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-045",
+          "title": "Timers, process.nextTick and event-loop ordering"
+        },
+        {
+          "type": "requirement",
+          "description": "process.stdout/stderr.write(string) write without an added newline, console.error writes to stderr, and fs.createReadStream delivers file chunks to data handlers (with end/error events).",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-046-A",
+              "description": "process.stdout.write emits the exact string with no newline when the standalone executable runs"
+            },
+            {
+              "id": "TR-046-B",
+              "description": "console.error writes to stderr while console.log writes to stdout when the standalone executable runs"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-046",
+          "title": "Process stdio and basic streams"
+        },
+        {
+          "type": "requirement",
+          "description": "Programs split across files resolve relative imports/exports through a module linker (named, default and namespace forms, circular imports handled), and a CLI compiles a TypeScript entry file to a standalone executable or runs it in-process.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-047-A",
+              "description": "A relative named import from a sibling file executes the exporter\u0027s implementation when compiled"
+            },
+            {
+              "id": "TR-047-B",
+              "description": "The CLI compiles an entry file to an executable that runs with the expected exit code when invoked"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-047",
+          "title": "Multi-file modules and a compiler CLI driver"
+        },
+        {
+          "type": "requirement",
+          "description": "Promise.allSettled and Promise.any settle per Node semantics over mixed inputs; rejected promises with no handler by drain time report an unhandled rejection diagnostic instead of failing silently.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-048-A",
+              "description": "Promise.allSettled reports fulfilled and rejected outcomes in input order when executed"
+            },
+            {
+              "id": "TR-048-B",
+              "description": "Promise.any fulfils with the first fulfillment despite earlier rejections when executed"
+            },
+            {
+              "id": "TR-048-C",
+              "description": "A promise rejected with no handler by program end produces an unhandled-rejection diagnostic when the executable runs"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-048",
+          "title": "Remaining Promise combinators and unhandled-rejection reporting"
+        }
+      ],
+      "id": "grp-56d65d3c",
+      "title": "Node.js API Expansion"
     }
   ]
 }
