@@ -923,9 +923,14 @@ public sealed class WindowsX64CodeGenerator
                                 {
                                     IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
                                 };
-                            // String intrinsics results (TR-038).
+                            // String intrinsics results (TR-038). Unannotated
+                            // receivers have no layout; the method name alone
+                            // seeds the result shape (runtime dispatch decides
+                            // the actual call path).
                             if (instruction.MethodName is { } strMethod
-                                && OperandLayout(instruction.Left) is { IsString: true })
+                                && (OperandLayout(instruction.Left) is { IsString: true }
+                                    || strMethod is "slice" or "substring" or "charAt" or "at" or "trim" or "trimStart" or "trimEnd"
+                                        or "toUpperCase" or "toLowerCase" or "replace" or "replaceAll" or "repeat" or "padStart" or "padEnd" or "split"))
                             {
                                 if (strMethod is "slice" or "substring" or "charAt" or "at" or "trim" or "trimStart" or "trimEnd"
                                     or "toUpperCase" or "toLowerCase" or "replace" or "replaceAll" or "repeat" or "padStart" or "padEnd" or "concat")
@@ -1019,15 +1024,16 @@ public sealed class WindowsX64CodeGenerator
                             // Promise-producing specials share the promise object layout (TR-033).
                             // A string-valued Promise.resolve keeps a string marker so await
                             // unwrapping restores the string layout (TR-034).
-                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$promiseNew" or "$promiseResolveStatic" or "$promiseRejectStatic" or "$promiseThen" })
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$promiseNew" or "$promiseResolveStatic" or "$promiseRejectStatic" or "$promiseThen" or "$nodeFsReadPromise" or "$nodeFsWritePromise" })
                                 _regLayouts[instruction.Result] = new AllocLayout
                                 {
                                     IsArray = false,
                                     Fields = ["state", "value", "head", "tail"],
                                     Capacity = 4,
-                                    ClassName = instruction.Left is { Name: "$promiseResolveStatic" }
+                                    ClassName = (instruction.Left is { Name: "$promiseResolveStatic" }
                                         && instruction.Arguments.Count == 1
-                                        && IsStringOperand(instruction.Arguments[0].Operand)
+                                        && IsStringOperand(instruction.Arguments[0].Operand))
+                                        || instruction.Left is { Name: "$nodeFsReadPromise" }
                                             ? "$PromiseString"
                                             : "$Promise",
                                 };
@@ -1817,6 +1823,34 @@ public sealed class WindowsX64CodeGenerator
             if (mayBeString) EmitJumpIfStringLike(missLabel);
         }
 
+        /// <summary>Jump to notHeapLabel unless rax is a non-null pointer at/above
+        /// the heap range (VirtualAlloc blocks and the interned string blob; blob
+        /// strings are not 8-aligned, so no alignment requirement). Checked before
+        /// any deref; values are untagged so small integers must never dereference.</summary>
+        private void EmitJumpIfNotHeapShaped(string notHeapLabel)
+        {
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, notHeapLabel);             // je not (null)
+            EmitMovRegImm64(Rcx, 0x10000);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x2, notHeapLabel);             // jb not (below heap range)
+        }
+
+        /// <summary>Jump to notStringLabel unless rax is string-shaped (heap pointer
+        /// with header[8] == 2*header[0] and a plausible char length).</summary>
+        private void EmitJumpIfNotStringShaped(string notStringLabel)
+        {
+            EmitJumpIfNotHeapShaped(notStringLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);          // char length
+            EmitMovRegImm64(Rdx, 0x100000);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x3, notStringLabel);           // jae not (implausible length)
+            EmitMovRegFromMemDisp(Rdx, Rax, 8);          // byte length
+            EmitRegReg(0x01, Rcx, Rcx);                  // chars*2
+            EmitRegReg(0x39, Rdx, Rcx);
+            EmitJccLocal(0x5, notStringLabel);           // jne not (header mismatch)
+        }
+
         /// <summary>Search $dynObj's dynamic map, then its prototype chain.
         /// $dynNode = found node or 0. $dynObj ends at the last object searched.</summary>
         private void EmitDynFindChain(bool mayBeString = false)
@@ -2010,6 +2044,18 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(resultSlot, Rcx);
             EmitJmp(doneLabel);
             MarkLocalLabel(missLabel);
+            if (instruction.Name == "length")
+            {
+                // Unannotated array/string receivers (layout unknown at compile
+                // time) miss the dynamic map; header[0] is still the length.
+                string notHeapLabel = NewLocalLabel("dyn-length-notheap");
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitJumpIfNotHeapShaped(notHeapLabel);
+                EmitMovRegFromMemDisp(Rax, Rax, 0);
+                EmitMovMemFromReg(resultSlot, Rax);
+                EmitJmp(doneLabel);
+                MarkLocalLabel(notHeapLabel);
+            }
             EmitXor32(Rax);
             EmitMovMemFromReg(resultSlot, Rax);
             MarkLocalLabel(doneLabel);
@@ -2161,8 +2207,36 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(dynResultSlot, Rcx);
             EmitJmp(dynDone);
             MarkLocalLabel(dynMiss);
-            EmitXor32(Rax);
-            EmitMovMemFromReg(dynResultSlot, Rax);
+            {
+                // Unannotated receivers (layout unknown): strings yield the char
+                // code, arrays the element, both bounded by header[0] length;
+                // anything else (or out of range) yields 0 (undefined).
+                string notStringLabel = NewLocalLabel("dyn-idx-notstring");
+                string zeroLabel = NewLocalLabel("dyn-idx-zero");
+                string idxDoneLabel = NewLocalLabel("dyn-idx-done");
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitJumpIfNotStringShaped(notStringLabel);
+                EmitMovRegFromMem(Rcx, DynKeySlot);          // index
+                EmitMovRegFromMemDisp(Rdx, Rax, 0);          // char length
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x3, zeroLabel);                // jae out of range
+                EmitMovzxRegFromIndex(Rax, Rax, Rcx, 16);    // char code
+                EmitJmp(idxDoneLabel);
+                MarkLocalLabel(notStringLabel);
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitJumpIfNotHeapShaped(zeroLabel);
+                EmitMovRegFromMem(Rcx, DynKeySlot);
+                EmitMovRegFromMemDisp(Rdx, Rax, 0);          // element count
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x3, zeroLabel);                // jae out of range
+                EmitMovRegFromIndex(Rax, Rax, Rcx, 16);      // element
+                EmitJmp(idxDoneLabel);
+                MarkLocalLabel(zeroLabel);
+                EmitXor32(Rax);
+                MarkLocalLabel(idxDoneLabel);
+                EmitMovMemFromReg(dynResultSlot, Rax);
+                EmitJmp(dynDone);
+            }
             MarkLocalLabel(dynDone);
         }
 
@@ -2232,6 +2306,43 @@ public sealed class WindowsX64CodeGenerator
                     EmitJmp(dynDone);
                     MarkLocalLabel(nextLabel);
                 }
+            }
+            if (layout is null)
+            {
+                // Unannotated receivers: an existing dynamic property wins;
+                // otherwise heap-shaped non-strings take the array store.
+                string dynStoreObjectLabel = NewLocalLabel("dyn-store-object2");
+                string notStringLabel = NewLocalLabel("dyn-store-notstring");
+                string bumpDone2Label = NewLocalLabel("dyn-store-bump-done");
+                EmitDynFindChain(mayBeString: true);
+                EmitMovRegFromMem(Rax, DynNodeSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x5, dynStoreObjectLabel);  // jne found → dynamic store below
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitMovMemFromReg(ArrObjSlot, Rax);
+                EmitJumpIfNotHeapShaped(dynDone);        // primitives: store ignored
+                EmitJumpIfNotStringShaped(notStringLabel);
+                EmitJmp(dynDone);                        // strings: store ignored (sloppy mode)
+                MarkLocalLabel(notStringLabel);
+                EmitMovRegFromMem(Rax, DynKeySlot);
+                EmitMovMemFromReg(ArrTmpSlot, Rax);      // index
+                Emit(0x48, 0xFF, 0xC0);                  // inc rax (required)
+                EmitMovMemFromReg(ArrTmp2Slot, Rax);
+                EmitGrowArrayIfNeeded(instruction.Left.Value);
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+                EmitMovRegFromMem(Rcx, ArrTmpSlot);
+                EmitMovRegFromMem(Rdx, DynValueSlot);
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+                EmitMovRegFromMemDisp(Rdx, Rax, 0);
+                EmitMovRegFromMem(Rcx, ArrTmpSlot);
+                Emit(0x48, 0xFF, 0xC1);                  // inc rcx
+                EmitRegReg(0x39, Rdx, Rcx);              // cmp len, index+1
+                EmitJccLocal(0x3, bumpDone2Label);       // jae done
+                EmitMovMemDispFromReg(0, Rax, Rcx);
+                MarkLocalLabel(bumpDone2Label);
+                EmitJmp(dynDone);
+                MarkLocalLabel(dynStoreObjectLabel);
             }
             EmitDynStore(mayBeString: layout is null);
             MarkLocalLabel(dynDone);
@@ -2329,6 +2440,56 @@ public sealed class WindowsX64CodeGenerator
             MarkLocalLabel(notEqualLabel);
             if (negate) { Emit(0xB8); EmitInt32(1); }
             else EmitXor32(Rax);
+            MarkLocalLabel(endLabel);
+            EmitMovMemFromReg(resultOffset, Rax);
+        }
+
+        /// <summary>Equality when at least one operand is statically a string but
+        /// the other has no layout (unannotated params, catch bindings): both
+        /// string-shaped → content compare, otherwise integer identity compare.</summary>
+        private void EmitBinaryEqualityRuntime(IrInstruction instruction, IrOperand left, IrOperand right, int resultOffset, bool negate)
+        {
+            string op = OperationName(instruction);
+            string intPathLabel = NewLocalLabel("bin-eq-intpath");
+            string notEqualLabel = NewLocalLabel("bin-eq-ne");
+            string endLabel = NewLocalLabel("bin-eq-end");
+            int concatL = SlotOffset("$concatL");
+            int concatR = SlotOffset("$concatR");
+            LoadIntOperand(left, Rax, op);
+            EmitMovMemFromReg(concatL, Rax);
+            LoadIntOperand(right, Rax, op);
+            EmitMovMemFromReg(concatR, Rax);
+            EmitMovRegFromMem(Rax, concatL);
+            EmitJumpIfNotStringShaped(intPathLabel);
+            EmitMovRegFromMem(Rax, concatR);
+            EmitJumpIfNotStringShaped(intPathLabel);
+            EmitMovRegFromMem(Rax, concatL);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);          // lenL
+            EmitMovRegFromMem(Rdx, concatR);
+            EmitMovRegFromMemDisp(R8, Rdx, 0);           // lenR
+            EmitRegReg(0x39, Rcx, R8);                   // cmp rcx, r8
+            EmitJccNotEqual(notEqualLabel);
+            EmitRegReg(0x01, Rcx, Rcx);                  // byte count
+            EmitMovRegFromMem(Rsi, concatL);
+            Emit(0x48, 0x83, 0xC6, 0x10);                // add rsi, 16
+            EmitMovRegFromMem(Rdi, concatR);
+            Emit(0x48, 0x83, 0xC7, 0x10);                // add rdi, 16
+            Emit(0xF3, 0xA6);                            // repe cmpsb
+            EmitJccNotEqual(notEqualLabel);
+            if (negate) EmitXor32(Rax);
+            else { Emit(0xB8); EmitInt32(1); }           // mov eax, 1
+            EmitJmp(endLabel);
+            MarkLocalLabel(notEqualLabel);
+            if (negate) { Emit(0xB8); EmitInt32(1); }
+            else EmitXor32(Rax);
+            EmitJmp(endLabel);
+            MarkLocalLabel(intPathLabel);
+            EmitMovRegFromMem(Rax, concatL);
+            EmitMovRegFromMem(Rcx, concatR);
+            EmitXor32(R10);
+            EmitRegReg(0x39, Rax, Rcx);                  // cmp rax, rcx
+            EmitSetcc(negate ? (byte)0x5 : (byte)0x4, R10);
+            EmitRegReg(0x89, Rax, R10);                  // mov rax, r10
             MarkLocalLabel(endLabel);
             EmitMovMemFromReg(resultOffset, Rax);
         }
@@ -2588,6 +2749,14 @@ public sealed class WindowsX64CodeGenerator
                     && IsStringOperand(left) && IsStringOperand(right))
                 {
                     EmitStringEquality(instruction, left, right, resultOffset,
+                        negate: op is TokenKind.NotEquals or TokenKind.StrictNotEquals);
+                    return;
+                }
+                if (op is TokenKind.EqualsEquals or TokenKind.StrictEquals or TokenKind.NotEquals or TokenKind.StrictNotEquals)
+                {
+                    // One side is statically a string, the other is not known:
+                    // dispatch at runtime on string shape (residual cleanup).
+                    EmitBinaryEqualityRuntime(instruction, left, right, resultOffset,
                         negate: op is TokenKind.NotEquals or TokenKind.StrictNotEquals);
                     return;
                 }
@@ -3977,9 +4146,11 @@ public sealed class WindowsX64CodeGenerator
             switch (target)
             {
                 case "$nodeFsExists": EmitFsExists(instruction); break;
-                case "$nodeFsWrite": EmitFsWrite(instruction); break;
-                case "$nodeFsReadUtf8": EmitFsReadUtf8(instruction, callbackMode: false); break;
-                case "$nodeFsReadCb": EmitFsReadUtf8(instruction, callbackMode: true); break;
+                case "$nodeFsWrite": EmitFsWrite(instruction, promiseMode: false); break;
+                case "$nodeFsWritePromise": EmitFsWrite(instruction, promiseMode: true); break;
+                case "$nodeFsReadUtf8": EmitFsReadUtf8(instruction, callbackMode: false, promiseMode: false); break;
+                case "$nodeFsReadCb": EmitFsReadUtf8(instruction, callbackMode: true, promiseMode: false); break;
+                case "$nodeFsReadPromise": EmitFsReadUtf8(instruction, callbackMode: false, promiseMode: true); break;
                 default: throw Unsupported(target, instruction);
             }
         }
@@ -3990,6 +4161,35 @@ public sealed class WindowsX64CodeGenerator
             return IsStringOperand(operand)
                 ? operand
                 : throw Unsupported($"{OperationName(instruction)} argument {argIndex} (string required)", instruction);
+        }
+
+        /// <summary>Throw a catchable fs error string when rax == INVALID_HANDLE_VALUE
+        /// (-1) instead of trapping, so sync fs failures behave like Node throws
+        /// (residual cleanup; Error objects proper arrive with TR-042).</summary>
+        private void EmitThrowOnInvalidHandle(string message)
+        {
+            string okLabel = NewLocalLabel("fs-handle-ok");
+            Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+            EmitJccLocal(0x5, okLabel);   // jne ok
+            EmitLeaString(Rax, internStringBlob(message));
+            EmitMovMemFromReg(SlotOffset("$fsErr"), Rax);
+            EmitThrowUnwind(new IrInstruction { Opcode = IrOpcode.Throw, Left = IrOperand.Variable("$fsErr") });
+            MarkLocalLabel(okLabel);
+        }
+
+        /// <summary>Build a settled promise in $promPtr (state 1 fulfilled / 2 rejected,
+        /// value from rcx) and store its pointer in resultOffset (fs.promises forms).</summary>
+        private void EmitSettleFsPromise(int resultOffset, int state, bool valueFromFsErr)
+        {
+            int promSlot = SlotOffset("$promPtr");
+            EmitAllocPromiseToSlot(promSlot);
+            EmitMovRegFromMem(Rax, promSlot);
+            EmitMovRegImm64(Rcx, state);
+            EmitMovMemDispFromReg(16, Rax, Rcx);          // state
+            if (valueFromFsErr) EmitMovRegFromMem(Rcx, SlotOffset("$fsErr"));
+            else EmitXor32(Rcx);                          // undefined value
+            EmitMovMemDispFromReg(24, Rax, Rcx);          // value / reason
+            EmitMovMemFromReg(resultOffset, Rax);
         }
 
         /// <summary>trap (ud2) when rax == INVALID_HANDLE_VALUE (-1).</summary>
@@ -4050,17 +4250,28 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(resultOffset, R10);
         }
 
-        private void EmitFsWrite(IrInstruction instruction)
+        private void EmitFsWrite(IrInstruction instruction, bool promiseMode)
         {
             if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+            if (promiseMode && instruction.Result is null) throw Unsupported(instruction);
             IrOperand path = RequireFsStringOperand(instruction, 0);
             IrOperand data = RequireFsStringOperand(instruction, 1);
             int handleSlot = SlotOffset("$fsHandle");
             int writtenSlot = SlotOffset("$utf8Len");
+            string promiseErrorLabel = NewLocalLabel("fs-write-promise-error");
+            string promiseDoneLabel = NewLocalLabel("fs-write-promise-done");
 
             // handle = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0x80, NULL)
             EmitCreateFileWCall(path, 0x40000000, shareMode: 0, disposition: 2);
-            EmitTrapOnInvalidHandle();
+            if (promiseMode)
+            {
+                Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+                EmitJccLocal(0x4, promiseErrorLabel); // je error → rejected promise
+            }
+            else
+            {
+                EmitThrowOnInvalidHandle("ENOENT: no such file or directory");
+            }
             EmitMovMemFromReg(handleSlot, Rax);
 
             // Node writes strings as UTF-8: convert WideCharToMultiByte(65001, ...)
@@ -4110,14 +4321,24 @@ public sealed class WindowsX64CodeGenerator
 
             EmitCloseFsHandle(handleSlot);
 
-            if (instruction.Result is not null)
+            if (promiseMode)
+            {
+                EmitSettleFsPromise(SlotOffset(instruction.Result!), state: 1, valueFromFsErr: false);
+                EmitJmp(promiseDoneLabel);
+                MarkLocalLabel(promiseErrorLabel);
+                EmitLeaString(Rax, internStringBlob("ENOENT: no such file or directory"));
+                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax);
+                EmitSettleFsPromise(SlotOffset(instruction.Result!), state: 2, valueFromFsErr: true);
+                MarkLocalLabel(promiseDoneLabel);
+            }
+            else if (instruction.Result is not null)
             {
                 EmitXor32(Rax);
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax); // writeFile returns undefined
             }
         }
 
-        private void EmitFsReadUtf8(IrInstruction instruction, bool callbackMode)
+        private void EmitFsReadUtf8(IrInstruction instruction, bool callbackMode, bool promiseMode)
         {
             if (instruction.Result is null || instruction.Arguments.Count != 1) throw Unsupported(instruction);
             IrOperand path = RequireFsStringOperand(instruction, 0);
@@ -4127,6 +4348,7 @@ public sealed class WindowsX64CodeGenerator
             int bufSlot = SlotOffset("$utf8Buf");
             int writtenSlot = SlotOffset("$utf8Len");
             string errorLabel = NewLocalLabel("fs-read-error");
+            string promiseErrorLabel = NewLocalLabel("fs-read-promise-error");
             string endLabel = NewLocalLabel("fs-read-end");
 
             // handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0x80, NULL)
@@ -4136,9 +4358,14 @@ public sealed class WindowsX64CodeGenerator
                 Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
                 EmitJccEqualLocal(errorLabel);
             }
+            else if (promiseMode)
+            {
+                Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+                EmitJccLocal(0x4, promiseErrorLabel); // je error → rejected promise
+            }
             else
             {
-                EmitTrapOnInvalidHandle();
+                EmitThrowOnInvalidHandle("ENOENT: no such file or directory");
             }
             EmitMovMemFromReg(handleSlot, Rax);
 
@@ -4201,7 +4428,20 @@ public sealed class WindowsX64CodeGenerator
             EmitRegReg(0x01, Rdx, Rdx);
             EmitMovMemDispFromReg(8, Rax, Rdx); // header[8] = byte length
 
-            if (callbackMode)
+            if (promiseMode)
+            {
+                // Wrap the string in a fulfilled promise; failures settle rejected.
+                EmitMovRegFromMem(Rax, resultOffset);
+                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax); // string value (reused slot)
+                EmitSettleFsPromise(resultOffset, state: 1, valueFromFsErr: true);
+                EmitJmp(endLabel);
+                MarkLocalLabel(promiseErrorLabel);
+                EmitLeaString(Rax, internStringBlob("ENOENT: no such file or directory"));
+                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax);
+                EmitSettleFsPromise(resultOffset, state: 2, valueFromFsErr: true);
+                MarkLocalLabel(endLabel);
+            }
+            else if (callbackMode)
             {
                 EmitXor32(Rax);
                 EmitMovMemFromReg(SlotOffset("$fsErr"), Rax); // err = null on success
@@ -4209,8 +4449,8 @@ public sealed class WindowsX64CodeGenerator
                 MarkLocalLabel(errorLabel);
                 EmitXor32(Rax);
                 EmitMovMemFromReg(resultOffset, Rax);        // data = undefined on failure
-                EmitLeaString(Rax, internStringBlob(""));
-                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax); // err = sentinel error value
+                EmitLeaString(Rax, internStringBlob("ENOENT: no such file or directory"));
+                EmitMovMemFromReg(SlotOffset("$fsErr"), Rax); // err = error value
                 MarkLocalLabel(endLabel);
             }
         }
@@ -6972,6 +7212,7 @@ public sealed class WindowsX64CodeGenerator
                 return;
             }
 
+            string callDoneLabel = NewLocalLabel("method-call-done");
             string? directName = null;
             if (layout?.ClassName is { } className)
             {
@@ -7034,6 +7275,36 @@ public sealed class WindowsX64CodeGenerator
                     MarkLocalLabel(legacyLabel);
                     EmitJmp(readyLabel);
                     MarkLocalLabel(trapLabel);
+                    {
+                        // Unannotated receivers (layout unknown at compile time)
+                        // miss the dynamic map; string-shaped values dispatch to
+                        // the string intrinsics, other heap-shaped values to the
+                        // array library (residual cleanup).
+                        string notStringLabel = NewLocalLabel("method-fb-notstring");
+                        string fbTrapLabel = NewLocalLabel("method-fb-trap");
+                        LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                        EmitJumpIfNotStringShaped(notStringLabel);
+                        if (instruction.MethodName is "slice" or "substring" or "charAt" or "at" or "charCodeAt"
+                            or "indexOf" or "includes" or "startsWith" or "endsWith" or "split"
+                            or "trim" or "trimStart" or "trimEnd" or "toUpperCase" or "toLowerCase"
+                            or "replace" or "replaceAll" or "repeat" or "padStart" or "padEnd" or "concat")
+                        {
+                            EmitStringMethodCall(instruction, instruction.MethodName);
+                            EmitJmp(callDoneLabel);
+                        }
+                        EmitJmp(fbTrapLabel);
+                        MarkLocalLabel(notStringLabel);
+                        LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                        EmitJumpIfNotHeapShaped(fbTrapLabel);
+                        if (instruction.MethodName is "push" or "pop" or "shift" or "unshift"
+                            or "includes" or "indexOf" or "map" or "filter" or "forEach"
+                            or "find" or "some" or "every" or "reduce")
+                        {
+                            EmitArrayMethodCall(instruction, objOperand);
+                            EmitJmp(callDoneLabel);
+                        }
+                        MarkLocalLabel(fbTrapLabel);
+                    }
                     Emit(0x0F, 0x0B);                      // ud2: calling an undefined method
                     MarkLocalLabel(readyLabel);
                     EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
@@ -7060,6 +7331,7 @@ public sealed class WindowsX64CodeGenerator
                 if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
                 else EmitMovMemFromReg(resultOffset, Rax);
             }
+            MarkLocalLabel(callDoneLabel);
         }
     }
 }

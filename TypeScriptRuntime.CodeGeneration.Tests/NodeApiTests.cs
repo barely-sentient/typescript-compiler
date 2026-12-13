@@ -171,6 +171,48 @@ public class NodeApiTests
     }
 
     [Fact]
+    [SpecificationTest("TR-023-A")]
+    public void SyncReadMissingFileThrowsCatchableError()
+    {
+        string missing = TempPath("sync-missing");
+        try
+        {
+            var image = Compile(
+                "function f() {\n" +
+                $"    try {{ fs.readFileSync(\"{missing}\", 'utf8'); return 9; }}\n" +
+                "    catch (e) { return 100 + e.length; }\n" +
+                "}\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+            Assert.Equal(133, result);
+        }
+        finally { TryDelete(missing); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-023-C")]
+    public void PromisesReadMissingFileRejectsInsteadOfThrowing()
+    {
+        string missing = TempPath("promises-missing");
+        string output = TempPath("promises-rejected");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    fs.promises.readFile(\"{missing}\", 'utf8').then(\n" +
+                $"        v => {{ fs.writeFileSync(\"{output}\", \"FULFILLED\"); }},\n" +
+                $"        e => {{ fs.writeFileSync(\"{output}\", \"REJECTED\"); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("REJECTED", File.ReadAllText(output));
+        }
+        finally { TryDelete(missing); TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-024-A")]
     public void PathJoinCombinesSegmentsWithSingleSeparators()
     {

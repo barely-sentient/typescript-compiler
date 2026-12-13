@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 52,
-  "updatedAt": "2026-12-12T23:48:28.1625136+00:00",
+  "revision": 53,
+  "updatedAt": "2026-12-12T23:59:07.3939882+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -956,6 +956,10 @@
             {
               "id": "TR-039-D",
               "description": "shift/unshift, forEach/find/some/every, includes/indexOf and array spread behave as in Node when executed"
+            },
+            {
+              "id": "TR-039-E",
+              "description": "Array and string parameters work without annotations (index reads, length, index stores and methods) when executed"
             }
           ],
           "verificationMode": "automated",

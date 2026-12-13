@@ -2511,9 +2511,10 @@ internal sealed class AstLowerer
 
     private IrOperand LowerFsPromisesCall(CallExpressionNode call, string prop) => prop switch
     {
-        // fs.promises operations return real fulfilled promises (TR-034).
-        "writeFile" => EmitFulfilledPromise(LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile")),
-        "readFile" => EmitFulfilledPromise(LowerFsReadSync(call, "fs.promises.readFile")),
+        // fs.promises operations settle a real promise; failures reject rather
+        // than throwing synchronously (residual cleanup, TR-044 semantics).
+        "writeFile" => LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile", "$nodeFsWritePromise"),
+        "readFile" => LowerFsReadSync(call, "fs.promises.readFile", "$nodeFsReadPromise"),
         _ => throw new IrLoweringException(call,
             $"fs.promises.{prop} is not supported in this runtime slice (TR-023 supports fs.promises.readFile/writeFile)."),
     };
@@ -2532,22 +2533,22 @@ internal sealed class AstLowerer
         return EmitFsSpecialCall("$nodeFsExists", path);
     }
 
-    private IrOperand LowerFsWrite(CallExpressionNode call, int argumentOffset, string api)
+    private IrOperand LowerFsWrite(CallExpressionNode call, int argumentOffset, string api, string special = "$nodeFsWrite")
     {
         RequireArgumentCount(call, argumentOffset + 2, argumentOffset + 3, api);
         if (call.Arguments.Count == argumentOffset + 3)
             RequireUtf8Encoding(call.Arguments[argumentOffset + 2], call, api);
         IrOperand path = LowerExpression(call.Arguments[argumentOffset]);
         IrOperand data = LowerExpression(call.Arguments[argumentOffset + 1]);
-        return EmitFsSpecialCall("$nodeFsWrite", path, data);
+        return EmitFsSpecialCall(special, path, data);
     }
 
-    private IrOperand LowerFsReadSync(CallExpressionNode call, string api = "fs.readFileSync")
+    private IrOperand LowerFsReadSync(CallExpressionNode call, string api = "fs.readFileSync", string special = "$nodeFsReadUtf8")
     {
         RequireArgumentCount(call, 2, 2, api);
         RequireUtf8Encoding(call.Arguments[1], call, api);
         IrOperand path = LowerExpression(call.Arguments[0]);
-        return EmitFsSpecialCall("$nodeFsReadUtf8", path);
+        return EmitFsSpecialCall(special, path);
     }
 
     private IrOperand LowerFsReadCallback(CallExpressionNode call)

@@ -55,6 +55,24 @@ public class StringIntrinsicTests
     }
 
     [Fact]
+    [SpecificationTest("TR-038-A")]
+    public void UnannotatedStringParameterSupportsMethods()
+    {
+        var image = Compile("""
+            function probe(s) {
+                return s.length * 10000 + s.charCodeAt(1) * 100
+                     + (s.toUpperCase() === "ABC" ? 10 : 0) + s[0]
+                     + (s === "abc" ? 100000 : 0) + (s === "abd" ? 1000000 : 0);
+            }
+            function run() { return probe("abc"); }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // length 3, 'b'=98, upper matches, s[0]='a'=97, s==="abc" true, s==="abd" false
+        Assert.Equal(139907, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-038-B")]
     public void TemplateLiteralsInterpolateNumbersAndBooleans()
     {

@@ -125,6 +125,25 @@ public class ArrayRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-039-E")]
+    public void UnannotatedArrayParameterSupportsReadsLengthPushAndStores()
+    {
+        var image = Compile("""
+            function probe(a) {
+                const before = a[1] * 100 + a.length;
+                a.push(40);
+                a[0] = 9;
+                return before * 1000 + a[3] * 10 + a[0];
+            }
+            function run() { return probe([10, 20, 30]); }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // before = 20*100+3 = 2003; then 2003*1000 + 40*10 + 9
+        Assert.Equal(2003409, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-039-D")]
     public void ArraySpreadCopiesElementsInOrder()
     {
