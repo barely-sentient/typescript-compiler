@@ -75,6 +75,48 @@ public class InvocationRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-018-C")]
+    public void SpreadCallsConvertElementsForFloatParametersByIdentity()
+    {
+        var image = Compile("""
+            function floatPair(a: number, b: number) { return (a * 1000 + b === 5006) ? 1 : 0; }
+            function mixed(a, b: number, c) { return (a * 10000 + b * 1000 + c === 12003) ? 1 : 0; }
+            function many(a: number, b: number, c: number, d: number, e: number) {
+                return (a * 10000 + b * 1000 + c * 100 + d * 10 + e === 12345) ? 1 : 0;
+            }
+            function f() {
+                const g1 = floatPair;
+                const g2 = mixed;
+                const g3 = many;
+                return g1(...[5, 6]) * 100 + g2(...[1, 2, 3]) * 10 + g3(...[1, 2, 3, 4, 5]);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+        Assert.Equal(111, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-018-A")]
+    public void MethodSpreadCallsConvertElementsForFloatParameters()
+    {
+        var image = Compile("""
+            function f() {
+                class C {
+                    constructor() { this.x = 100; }
+                    m(a, b: number) { return (this.x + a * 1000 + b === 5106) ? 1 : 0; }
+                }
+                function make() { return new C(); }
+                const o: any = make();
+                return o.m(...[5, 6]);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+        Assert.Equal(1, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-018-A")]
     public void IndirectMethodCallsDispatchMixedSignaturesByIdentity()
     {

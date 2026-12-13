@@ -447,6 +447,11 @@ public sealed class WindowsX64CodeGenerator
         public bool IsString { get; init; }
         public Dictionary<string, NumType> FieldTypes { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, AllocLayout> FieldLayouts { get; } = new(StringComparer.Ordinal);
+        /// <summary>Observed array element class for spread conversion
+        /// decisions (P1.3): Int elements convert to double bits for float
+        /// params; Float/Mixed/Unknown elements pass through unchanged.</summary>
+        public NumType ElementType { get; set; } = NumType.Unknown;
+        public bool ElementTypeMixed { get; set; }
     }
 
     /// <summary>Decode JS string escapes in raw inner literal text (TR-019).</summary>
@@ -970,6 +975,25 @@ public sealed class WindowsX64CodeGenerator
                                 Capacity = Math.Max(64, instruction.ElementCount + 16),
                             };
                             _regTypes[instruction.Result] = NumType.Int;
+                            break;
+                        case IrOpcode.StoreIndex when instruction.Left is not null && instruction.Arguments.Count > 0:
+                            // Track observed element class for spread conversion (P1.3).
+                            if (OperandLayout(instruction.Left.Value) is { IsArray: true } elemArrLayout)
+                            {
+                                IrOperand elem = instruction.Arguments[0].Operand;
+                                // Integral constants stay Unknown-typed; only
+                                // float-typed registers count as Float here.
+                                NumType elemType = OperandLayout(elem) is { IsString: true } ? NumType.Unknown
+                                    : IsFloatOperand(elem) ? NumType.Float
+                                    : NumType.Int;
+                                if (elemType != NumType.Unknown)
+                                {
+                                    if (elemArrLayout.ElementType == NumType.Unknown && !elemArrLayout.ElementTypeMixed)
+                                        elemArrLayout.ElementType = elemType;
+                                    else if (elemArrLayout.ElementType != elemType)
+                                        elemArrLayout.ElementTypeMixed = true;
+                                }
+                            }
                             break;
                         case IrOpcode.StoreMember when instruction.Left is not null && instruction.Name is not null:
                             if (OperandLayout(instruction.Left) is { } memberLayout)
@@ -9231,9 +9255,45 @@ public sealed class WindowsX64CodeGenerator
                 {
                     EmitMovRegFromMem(R10, envOff);
                 }
-                IReadOnlyList<NumType>? spreadParamClasses = directTarget is not null
-                    && functionsByName.TryGetValue(directTarget, out var spreadCallee)
-                    ? spreadCallee.Parameters.Select(p => TypeOfRuntime(p.Type)).ToArray()
+                if (directTarget is null)
+                {
+                    // Identity dispatch by signature group (P1.3): placement
+                    // flags follow the matched callee's parameter classes.
+                    string spreadCallDone = NewLocalLabel("spread-call-done");
+                    void EmitSpreadCallTail(int overallOffset, IReadOnlyList<NumType>? fullClasses, bool returnsFloat)
+                    {
+                        EmitSpreadPlacement(instruction, overallOffset, overallOffset, fullClasses);
+                        if (overallOffset == 1) EmitXor32(Rcx); // this = undefined
+                        EmitMovRegFromMem(Rax, ArrTmpSlot);
+                        EmitSubRsp(544);
+                        Emit(0xFF, 0xD0); // call rax
+                        EmitAddRsp(544);
+                        if (instruction.Result is not null)
+                        {
+                            int resultOffset = SlotOffset(instruction.Result);
+                            if (returnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                            else EmitMovMemFromReg(resultOffset, Rax);
+                        }
+                    }
+                    var spreadGroups = IndirectCallGroups(methodContext: false);
+                    var spreadGroupLabels = spreadGroups.Select(_ => NewLocalLabel("spread-call-sig")).ToList();
+                    for (int gi = 0; gi < spreadGroups.Count; gi++)
+                        EmitJumpIfCallableInGroup(spreadGroups[gi].Names, spreadGroupLabels[gi]);
+                    EmitSpreadCallTail(0, null, returnsFloat: false);
+                    EmitJmp(spreadCallDone);
+                    for (int gi = 0; gi < spreadGroups.Count; gi++)
+                    {
+                        MarkLocalLabel(spreadGroupLabels[gi]);
+                        var group = spreadGroups[gi];
+                        EmitSpreadCallTail(group.ExpectsThis ? 1 : 0,
+                            SpreadFullClasses(group.ExpectsThis, group.Classes), group.ReturnsFloat);
+                        EmitJmp(spreadCallDone);
+                    }
+                    MarkLocalLabel(spreadCallDone);
+                    return;
+                }
+                IReadOnlyList<NumType>? spreadParamClasses = signatureByFunction.TryGetValue(directTarget, out var directSpreadSig)
+                    ? directSpreadSig.Classes
                     : null;
                 EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0, spreadParamClasses);
                 if (directTarget is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
@@ -9657,16 +9717,24 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(countSlot, Rax);
             EmitMovMemFromReg(idxSlot, Rax);
 
+            int constPos = 0;
+            bool seenSpread = false;
             foreach (IrArgument argument in instruction.Arguments)
             {
                 if (!argument.IsSpread)
                 {
                     IrOperand value = argument.Operand;
+                    // Known float parameter at a compile-time position
+                    // converts int operands (P1.3); after a spread the
+                    // position is runtime-only and inference stands.
+                    bool wantFloat = paramClasses is not null && !seenSpread
+                        && overallOffset + constPos < paramClasses.Count
+                        && paramClasses[overallOffset + constPos] == NumType.Float;
                     EmitMovRegFromMem(Rcx, idxSlot);
                     EmitLeaRegRspDisp(Rax, bufOff);
-                    if (IsFloatOperand(value))
+                    if (wantFloat || IsFloatOperand(value))
                     {
-                        LoadFloatOperand(value, 0, op);
+                        LoadFloatConverted(value, 0, op);
                         EmitMovsdMemIndexFromXmm(Rax, Rcx, 0, 0);
                         EmitMovRegImm64(Rdx, 1);
                     }
@@ -9681,9 +9749,11 @@ public sealed class WindowsX64CodeGenerator
                     EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
                     EmitIncSlot("$spreadIdx");
                     EmitIncSlot("$spreadCount");
+                    constPos++;
                 }
                 else
                 {
+                    seenSpread = true;
                     IrOperand source = argument.Operand;
                     string loopLabel = NewLocalLabel("spread-call-loop");
                     string doneLabel = NewLocalLabel("spread-call-done");
@@ -9729,15 +9799,12 @@ public sealed class WindowsX64CodeGenerator
                         EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
                         EmitRegReg(0x89, Rdx, Rax);      // mov rdx, rax (value)
                     }
-                    EmitMovRegFromMem(Rcx, idxSlot);
-                    EmitLeaRegRspDisp(Rax, bufOff);
-                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
-                    EmitXor32(Rdx);
+                    // Float flag first (runtime index vs float positions),
+                    // then convert the element to double bits before storing
+                    // so placement never reinterprets int bits (P1.3).
+                    EmitXor32(11);
                     if (paramClasses is not null)
                     {
-                        // Float-class elements for known float params
-                        // (residual cleanup: spread elements were always
-                        // placed int-class).
                         for (int p = overallOffset; p < paramClasses.Count; p++)
                         {
                             if (paramClasses[p] != NumType.Float) continue;
@@ -9745,13 +9812,29 @@ public sealed class WindowsX64CodeGenerator
                             EmitMovRegFromMem(Rax, idxSlot);
                             Emit(0x48, 0x83, 0xF8, (byte)(p - overallOffset)); // cmp rax, pos
                             EmitJccLocal(0x5, floatNextLabel); // jne next
-                            EmitMovRegImm64(Rdx, 1);
+                            EmitMovRegImm64(11, 1);
                             MarkLocalLabel(floatNextLabel);
                         }
                     }
+                    // Convert only when elements are known ints: genuine
+                    // double elements already carry double bits (P1.3).
+                    bool convertElements = !IsStringOperand(source)
+                        && OperandLayout(source) is { ElementType: NumType.Int, ElementTypeMixed: false };
+                    if (convertElements)
+                    {
+                        string noConvLabel = NewLocalLabel("spread-elem-noconv");
+                        EmitRegReg(0x85, 11, 11);
+                        EmitJccLocal(0x4, noConvLabel); // je noconv (int element)
+                        Emit(0xF2, 0x48, 0x0F, 0x2A, ModRm(3, 0, Rdx)); // cvtsi2sd xmm0, rdx
+                        Emit(0x66, 0x48, 0x0F, 0x7E, ModRm(3, 0, Rdx)); // movq rdx, xmm0
+                        MarkLocalLabel(noConvLabel);
+                    }
+                    EmitMovRegFromMem(Rcx, idxSlot);
+                    EmitLeaRegRspDisp(Rax, bufOff);
+                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
                     EmitMovRegFromMem(Rcx, idxSlot);
                     EmitLeaRegRspDisp(Rax, flagOff);
-                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
+                    EmitMovMemIndexFromReg(Rax, Rcx, 11, 0);
                     EmitIncSlot("$spreadIdx");
                     EmitIncSlot("$spreadCount");
                     EmitIncSlot("$strJ");
@@ -12266,6 +12349,11 @@ public sealed class WindowsX64CodeGenerator
         /// plain functions whose bodies use `this` as expects-this (their
         /// prologue parks rcx, TR-037); plain-call contexts only count a
         /// real $this parameter.</summary>
+        /// <summary>Full parameter-class array for spread placement, indexed
+        /// by overall position (a leading Int slot for the implicit this).</summary>
+        private static NumType[] SpreadFullClasses(bool expectsThis, IReadOnlyList<NumType> explicitClasses) =>
+            expectsThis ? new[] { NumType.Int }.Concat(explicitClasses).ToArray() : explicitClasses.ToArray();
+
         private List<(bool ExpectsThis, NumType[] Classes, bool ReturnsFloat, List<string> Names)> IndirectCallGroups(bool methodContext)
         {
             var groups = new Dictionary<string, (bool, NumType[], bool, List<string>)>(StringComparer.Ordinal);
@@ -12431,22 +12519,52 @@ public sealed class WindowsX64CodeGenerator
                     EmitMovRegFromMem(R10, methodEnvOff2);
                 }
                 IReadOnlyList<NumType>? spreadParamClasses = directName is not null
-                    && functionsByName.TryGetValue(directName, out var spreadCallee)
-                    ? spreadCallee.Parameters.Select(p => TypeOfRuntime(p.Type)).ToArray()
+                    && signatureByFunction.TryGetValue(directName, out var directSpreadSig)
+                    ? directSpreadSig.Classes
                     : null;
                 if (directName is null)
                 {
+                    // Identity dispatch by signature group (P1.3): placement
+                    // flags follow the matched callee's parameter classes;
+                    // unknown callees keep the expects-this fallback tails.
                     // Plain functions/arrows called as methods take spread
                     // arguments from overall offset 0 (no `this` shift).
-                    string spreadThisLabel = NewLocalLabel("spread-method-this");
-                    string spreadCallLabel = NewLocalLabel("spread-method-call");
-                    EmitJumpIfCallableExpectsThis(spreadThisLabel);
-                    EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0, spreadParamClasses);
-                    EmitJmp(spreadCallLabel);
-                    MarkLocalLabel(spreadThisLabel);
-                    EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1, spreadParamClasses);
-                    EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
-                    MarkLocalLabel(spreadCallLabel);
+                    string spreadFallbackThis = NewLocalLabel("spread-method-fb-this");
+                    string spreadFallbackCall = NewLocalLabel("spread-method-fb-call");
+                    void EmitSpreadMethodTail(int overallOffset, IReadOnlyList<NumType>? fullClasses, bool returnsFloat)
+                    {
+                        EmitSpreadPlacement(instruction, overallOffset, overallOffset, fullClasses);
+                        if (overallOffset == 1) EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
+                        EmitMovRegFromMem(Rax, ArrTmpSlot);
+                        EmitSubRsp(544);
+                        Emit(0xFF, 0xD0); // call rax
+                        EmitAddRsp(544);
+                        if (instruction.Result is not null)
+                        {
+                            int resultOffset = SlotOffset(instruction.Result);
+                            if (returnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                            else EmitMovMemFromReg(resultOffset, Rax);
+                        }
+                    }
+                    var spreadGroups = IndirectCallGroups(methodContext: true);
+                    var spreadGroupLabels = spreadGroups.Select(_ => NewLocalLabel("spread-method-sig")).ToList();
+                    for (int gi = 0; gi < spreadGroups.Count; gi++)
+                        EmitJumpIfCallableInGroup(spreadGroups[gi].Names, spreadGroupLabels[gi]);
+                    EmitJumpIfCallableExpectsThis(spreadFallbackThis);
+                    EmitSpreadMethodTail(0, null, returnsFloat: false);
+                    EmitJmp(spreadFallbackCall);
+                    MarkLocalLabel(spreadFallbackThis);
+                    EmitSpreadMethodTail(1, null, returnsFloat: false);
+                    MarkLocalLabel(spreadFallbackCall);
+                    EmitJmp(spreadDoneLabel);
+                    for (int gi = 0; gi < spreadGroups.Count; gi++)
+                    {
+                        MarkLocalLabel(spreadGroupLabels[gi]);
+                        var group = spreadGroups[gi];
+                        EmitSpreadMethodTail(group.ExpectsThis ? 1 : 0,
+                            SpreadFullClasses(group.ExpectsThis, group.Classes), group.ReturnsFloat);
+                        EmitJmp(spreadDoneLabel);
+                    }
                 }
                 else
                 {
