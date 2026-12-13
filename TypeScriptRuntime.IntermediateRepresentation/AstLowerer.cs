@@ -5977,6 +5977,7 @@ internal sealed class AstLowerer
         "rmSync" => LowerFsRm(call, "fs.rmSync", "$nodeFsRm"),
         "appendFile" => LowerFsAppendCallback(call),
         "createReadStream" => LowerFsCreateReadStream(call),
+        "createWriteStream" => LowerFsCreateWriteStream(call),
         "stat" => LowerFsStatCallback(call),
         "readdir" => LowerFsReaddirCallback(call),
         "mkdir" => LowerFsMkdirCallback(call),
@@ -6136,6 +6137,14 @@ internal sealed class AstLowerer
             Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
         });
         return UndefinedOperand();
+    }
+
+    private IrOperand LowerFsCreateWriteStream(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 2, "fs.createWriteStream");
+        if (call.Arguments.Count == 2 && call.Arguments[1] is not ObjectLiteralNode)
+            throw new IrLoweringException(call, "fs.createWriteStream options must be an object literal in this slice.");
+        return EmitFsSpecialCall("$nodeFsCreateWriteStream", LowerExpression(call.Arguments[0]));
     }
 
     private IrOperand LowerFsCreateReadStream(CallExpressionNode call)

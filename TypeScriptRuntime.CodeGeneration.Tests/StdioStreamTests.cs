@@ -242,6 +242,62 @@ public class StdioStreamTests
         }
     }
 
+    [Fact]
+    [SpecificationTest("TR-046-A")]
+    public void CreateWriteStreamBuffersWritesAndFlushesOnEnd()
+    {
+        string output = Path.Combine(Path.GetTempPath(), $"tsrt-wstream-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        try
+        {
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    const w = fs.createWriteStream(\"{output}\");\n" +
+                    "    const r1 = w.write(\"hello \");\n" +
+                    "    w.write(\"world\");\n" +
+                    "    w.write(Buffer.from(\"!\"));\n" +
+                    "    w.end();\n" +
+                    "    w.end();\n" +
+                    "    return r1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("hello world!", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-046-A")]
+    public void ReadStreamPipesIntoWriteStream()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-wstream-src-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = data + ".out";
+        try
+        {
+            File.WriteAllText(data, "piped-file-data-456");
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    fs.createReadStream(\"{data}\").pipe(fs.createWriteStream(\"{output}\"));\n" +
+                    "    return 7;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(7, ran);
+            Assert.Equal("piped-file-data-456", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
     private static (string Stdout, string Stderr) RunExecutableCapturingBoth(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());

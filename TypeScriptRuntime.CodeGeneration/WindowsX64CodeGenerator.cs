@@ -5639,6 +5639,7 @@ public sealed class WindowsX64CodeGenerator
                 case "$nodeFsMkdirPromise": EmitFsMkdir(instruction, promiseMode: true, callbackMode: false); break;
                 case "$nodeFsMkdirCb": EmitFsMkdir(instruction, promiseMode: false, callbackMode: true); break;
                 case "$nodeFsCreateReadStream": EmitFsCreateReadStream(instruction); break;
+                case "$nodeFsCreateWriteStream": EmitFsCreateWriteStream(instruction); break;
                 case "$nodeFsRm": EmitFsRm(instruction, promiseMode: false, callbackMode: false); break;
                 case "$nodeFsRmPromise": EmitFsRm(instruction, promiseMode: true, callbackMode: false); break;
                 case "$nodeFsRmCb": EmitFsRm(instruction, promiseMode: false, callbackMode: true); break;
@@ -6708,6 +6709,7 @@ public sealed class WindowsX64CodeGenerator
         // late); open failures deliver 'error' with an fs Error object.
 
         private const long StreamMagic = 0x53545245414D3101;
+        private const long WriteStreamMagic = 0x5753545245414D01;
 
         private void EmitFsCreateReadStream(IrInstruction instruction)
         {
@@ -6723,6 +6725,194 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegImm64(Rax, instruction.Name == "bufsenc:utf8" ? 1 : 0);
             EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
             EmitFsDynStore(resultSlot, "_encMode", SlotOffset("$fsSize"));
+        }
+
+        /// <summary>fs.createWriteStream(path): buffered writable stream
+        /// (P3.16), header[8] = WriteStreamMagic. Bytes accumulate in a
+        /// grow-by-copy buffer (_buf/_len dyn props) and flush on end().</summary>
+        private void EmitFsCreateWriteStream(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            int resultSlot = SlotOffset(instruction.Result);
+            IrOperand path = RequireFsStringOperand(instruction, 0);
+            LoadIntOperand(path, Rax, OperationName(instruction));
+            EmitMovMemFromReg(StrArgSlot, Rax);
+            EmitAllocRaw(0, WriteStreamMagic, 32);
+            EmitMovMemFromReg(resultSlot, Rax);
+            EmitFsDynStore(resultSlot, "path", StrArgSlot);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
+            EmitFsDynStore(resultSlot, "_len", SlotOffset("$fsSize"));
+        }
+
+        /// <summary>Append chunkSlot's bytes to the write stream in
+        /// streamSlot (Buffer chunks raw; strings converted to UTF-8).</summary>
+        private void EmitWriteStreamWriteCore(int streamSlot, int chunkSlot)
+        {
+            int srcPtrSlot = SlotOffset("$pathSeg");
+            int srcLenSlot = SlotOffset("$fsSize");
+            int oldLenSlot = SlotOffset("$strJ");
+            int bufSlot = SlotOffset("$pathDst");
+            int tmpSlot = SlotOffset("$arrTmp2");
+            string isBufferLabel = NewLocalLabel("ws-write-buffer");
+            string convertedLabel = NewLocalLabel("ws-write-converted");
+            string doneLabel = NewLocalLabel("ws-write-done");
+            // Buffer magic? -> raw bytes at +16 with length header[0].
+            EmitMovRegFromMem(Rax, chunkSlot);
+            EmitJumpIfNotHeapShaped(doneLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+            EmitMovRegImm64(Rdx, BufferMagic);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x4, isBufferLabel); // je buffer
+            // String: convert to UTF-8 into $utf8Buf (scratch).
+            {
+                int utf8BufSlot = SlotOffset("$utf8Buf");
+                EmitMovRegFromMem(Rax, chunkSlot);
+                EmitMovRegFromMemDisp(Rdx, Rax, 0);      // char length
+                EmitMovMemFromReg(srcLenSlot, Rdx);      // temp: char count
+                EmitRegReg(0x01, Rdx, Rdx);
+                EmitRegReg(0x01, Rdx, Rdx);
+                Emit(0x48, 0x83, 0xC2, 0x04);            // capacity = len*4+4
+                EmitXor32(Rcx);
+                Emit(0x41, 0xB8); EmitInt32(0x3000);
+                Emit(0x41, 0xB9); EmitInt32(0x40);
+                EmitCallVirtualAllocRaw();
+                EmitMovMemFromReg(utf8BufSlot, Rax);
+                EmitMovRegImm64(Rcx, 65001);
+                EmitXor32(Rdx);
+                EmitMovRegFromMem(R8, chunkSlot);
+                EmitMovRegFromMemDisp(R9, R8, 0);
+                Emit(0x49, 0x83, 0xC0, 0x10);            // add r8, 16
+                EmitMovRegFromMem(Rax, utf8BufSlot);
+                EmitMovRegFromMem(R10, srcLenSlot);
+                EmitRegReg(0x01, R10, R10);
+                EmitRegReg(0x01, R10, R10);
+                Emit(0x49, 0x83, 0xC2, 0x04);            // capacity
+                EmitSubRsp(80);
+                EmitMovMemFromReg(32, Rax);
+                EmitMovMemFromReg(40, R10);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(48, Rax);
+                EmitMovMemFromReg(56, Rax);
+                EmitBinderCall("WideCharToMultiByte");
+                EmitAddRsp(80);
+                EmitMovMemFromReg(srcLenSlot, Rax);      // byte length
+                EmitMovRegFromMem(Rax, utf8BufSlot);
+                EmitMovMemFromReg(srcPtrSlot, Rax);
+                EmitJmp(convertedLabel);
+            }
+            MarkLocalLabel(isBufferLabel);
+            EmitMovRegFromMem(Rax, chunkSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);          // byte length
+            EmitMovMemFromReg(srcLenSlot, Rcx);
+            Emit(0x48, 0x83, 0xC0, 0x10);                // add rax, 16 (payload)
+            EmitMovMemFromReg(srcPtrSlot, Rax);
+            MarkLocalLabel(convertedLabel);
+            // Append: newBuf = alloc(oldLen + srcLen + 16); copy old, copy new.
+            EmitStreamLoadProp(streamSlot, "_len", oldLenSlot);
+            EmitStreamLoadProp(streamSlot, "_buf", bufSlot);
+            EmitMovRegFromMem(Rdx, oldLenSlot);
+            EmitMovRegFromMem(Rcx, srcLenSlot);
+            EmitRegReg(0x01, Rdx, Rcx);                  // rdx = total
+            EmitMovMemFromReg(tmpSlot, Rdx);
+            Emit(0x48, 0x83, 0xC2, 0x10);                // add rdx, 16
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            int newBufSlot = SlotOffset("$pathBase");    // staging (unused by pump)
+            EmitMovMemFromReg(newBufSlot, Rax);
+            string skipOldLabel = NewLocalLabel("ws-write-skipold");
+            EmitMovRegFromMem(Rax, oldLenSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, skipOldLabel);             // je skipold
+            EmitMovRegFromMem(Rsi, bufSlot);
+            EmitMovRegFromMem(Rdi, newBufSlot);
+            EmitMovRegFromMem(Rcx, oldLenSlot);
+            Emit(0xFC);                                  // cld
+            Emit(0xF3, 0xA4);                            // rep movsb
+            MarkLocalLabel(skipOldLabel);
+            EmitMovRegFromMem(Rsi, srcPtrSlot);
+            EmitMovRegFromMem(Rdi, newBufSlot);
+            EmitMovRegFromMem(Rdx, oldLenSlot);
+            Emit(0x48, 0x01, 0xD7);                      // add rdi, rdx
+            EmitMovRegFromMem(Rcx, srcLenSlot);
+            Emit(0xFC);                                  // cld
+            Emit(0xF3, 0xA4);                            // rep movsb
+            EmitFsDynStore(streamSlot, "_buf", newBufSlot);
+            EmitFsDynStore(streamSlot, "_len", tmpSlot);
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Flush the write stream in streamSlot to its path and
+        /// mark it ended (idempotent). Best-effort like the rm walker.</summary>
+        private void EmitWriteStreamEndCore(int streamSlot)
+        {
+            int tmpSlot = ArrTmp2Slot;
+            string endDoneLabel = NewLocalLabel("ws-end-done");
+            string skipWriteLabel = NewLocalLabel("ws-end-skipwrite");
+            EmitStreamLoadProp(streamSlot, "_ended", tmpSlot);
+            EmitMovRegFromMem(Rax, tmpSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccNotEqual(endDoneLabel);
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(tmpSlot, Rax);
+            EmitFsDynStore(streamSlot, "_ended", tmpSlot);
+            EmitStreamLoadProp(streamSlot, "path", StrArgSlot);
+            EmitStreamLoadProp(streamSlot, "_buf", SlotOffset("$pathDst"));
+            EmitStreamLoadProp(streamSlot, "_len", SlotOffset("$fsSize"));
+            int handleSlot = SlotOffset("$fsHandle");
+            EmitCreateFileWCall(IrOperand.Variable("$strArg"), unchecked((long)0x40000000), shareMode: 0, disposition: 2);
+            Emit(0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+            EmitJccEqualLocal(endDoneLabel);
+            EmitMovMemFromReg(handleSlot, Rax);
+            EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, skipWriteLabel); // je skip (nothing buffered)
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitMovRegFromMem(Rdx, SlotOffset("$pathDst"));
+            EmitMovRegFromMem(R8, SlotOffset("$fsSize"));
+            EmitLeaRegRspDisp(R9, SlotOffset("$utf8Len"));
+            EmitSubRsp(48);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(32, Rax);
+            EmitBinderCall("WriteFile");
+            EmitAddRsp(48);
+            MarkLocalLabel(skipWriteLabel);
+            EmitCloseFsHandle(handleSlot);
+            MarkLocalLabel(endDoneLabel);
+        }
+
+        private void EmitWriteStreamWrite(IrInstruction instruction, IrOperand objOperand)
+        {
+            int streamSlot = ArrObjSlot;
+            int chunkSlot = ArrElemSlot;
+            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+            EmitMovMemFromReg(streamSlot, Rax);
+            if (instruction.Arguments.Count > 0)
+                LoadIntOperand(instruction.Arguments[0].Operand, Rax, OperationName(instruction));
+            else
+                EmitXor32(Rax);
+            EmitMovMemFromReg(chunkSlot, Rax);
+            EmitWriteStreamWriteCore(streamSlot, chunkSlot);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegImm64(Rax, 1);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        private void EmitWriteStreamEnd(IrInstruction instruction, IrOperand objOperand)
+        {
+            int streamSlot = ArrObjSlot;
+            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+            EmitMovMemFromReg(streamSlot, Rax);
+            EmitWriteStreamEndCore(streamSlot);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegFromMem(Rax, streamSlot);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
         }
 
         /// <summary>Load a dyn property of a stream object into valueSlot
@@ -7140,6 +7330,32 @@ public sealed class WindowsX64CodeGenerator
         /// <summary>Invoke dest[method](arg) for pipe destinations (no-op
         /// when the method is missing). argSlot &lt; 0 passes no argument.</summary>
         private void EmitStreamInvokeDestMethod(int destSlot, string methodName, int argSlot)
+        {
+            // Write-stream destinations (P3.16): magic-checked shortcut.
+            if (methodName is "write" or "end")
+            {
+                string notWriteLabel = NewLocalLabel("stream-dest-notwrite");
+                string wsDoneLabel = NewLocalLabel("stream-dest-wsdone");
+                EmitMovRegFromMem(Rax, destSlot);
+                EmitJumpIfNotHeapShaped(notWriteLabel);
+                EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                EmitMovRegImm64(Rdx, WriteStreamMagic);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notWriteLabel); // jne notWrite
+                if (methodName == "write")
+                    EmitWriteStreamWriteCore(destSlot, argSlot);
+                else
+                    EmitWriteStreamEndCore(destSlot);
+                EmitJmp(wsDoneLabel);
+                MarkLocalLabel(notWriteLabel);
+                EmitStreamInvokeDestMethodCore(destSlot, methodName, argSlot);
+                MarkLocalLabel(wsDoneLabel);
+                return;
+            }
+            EmitStreamInvokeDestMethodCore(destSlot, methodName, argSlot);
+        }
+
+        private void EmitStreamInvokeDestMethodCore(int destSlot, string methodName, int argSlot)
         {
             string skipLabel = NewLocalLabel("stream-dest-skip");
             string legacyLabel = NewLocalLabel("stream-dest-legacy");
@@ -13140,6 +13356,31 @@ public sealed class WindowsX64CodeGenerator
                                 EmitJmp(callDoneLabel);
                             }
                             MarkLocalLabel(streamMissLabel);
+                        }
+                        // Write-stream receivers (P3.16): header[8] ==
+                        // WriteStreamMagic answers write/end.
+                        {
+                            string writeMissLabel = NewLocalLabel("method-writestream-miss");
+                            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                            EmitJumpIfNotHeapShaped(writeMissLabel);
+                            EmitRegReg(0x89, Rcx, Rax);
+                            Emit(0x48, 0x83, 0xE1, 0x07); // and rcx, 7
+                            EmitJccLocal(0x5, writeMissLabel);
+                            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                            EmitMovRegImm64(Rdx, WriteStreamMagic);
+                            EmitRegReg(0x39, Rcx, Rdx);
+                            EmitJccLocal(0x5, writeMissLabel); // header8 != write-stream magic
+                            if (instruction.MethodName == "write")
+                            {
+                                EmitWriteStreamWrite(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "end")
+                            {
+                                EmitWriteStreamEnd(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            MarkLocalLabel(writeMissLabel);
                         }
                         MarkLocalLabel(fbTrapLabel);
                     }
