@@ -49,10 +49,15 @@ jobs:
       - name: Restore
         run: dotnet restore TypeScriptRuntime.slnx
 
+      - name: Prebuild tsexe CLI (for the nested `dotnet run` test)
+        run: dotnet build TypeScriptRuntime.Cli/TypeScriptRuntime.Cli.csproj --nologo -v minimal
+
       - name: Test
+        # Normal verbosity: per-test progress (the suite spawns many
+        # processes and can run several silent minutes at minimal).
         # --blame-hang-timeout: fail (with a dump naming the test) instead
         # of hanging until the job timeout if a test ever wedges.
-        run: dotnet test TypeScriptRuntime.slnx --nologo -v minimal --blame-hang-timeout 180s
+        run: dotnet test TypeScriptRuntime.slnx --nologo -v normal --blame-hang-timeout 180s
 
       - name: Pack tsexe tool
         run: dotnet pack TypeScriptRuntime.Cli/TypeScriptRuntime.Cli.csproj -c Release -o artifacts /p:Version=${{ steps.version.outputs.version }}
