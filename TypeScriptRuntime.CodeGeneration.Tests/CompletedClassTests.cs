@@ -1,0 +1,131 @@
+using Specman.Testing;
+using TypeScriptRuntime.IntermediateRepresentation;
+using TypeScriptRuntime.Parsing;
+
+namespace TypeScriptRuntime.CodeGeneration.Tests;
+
+/// <summary>Completed class semantics (TR-040): inheritance with super,
+/// accessors, statics and #private members, executed in-process.</summary>
+public class CompletedClassTests
+{
+    private static MachineCodeImage Compile(string source) =>
+        new WindowsX64CodeGenerator().Compile(
+            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+
+    [Fact]
+    [SpecificationTest("TR-040-A")]
+    public void SubclassSuperCallInitializesInheritedFields()
+    {
+        var image = Compile("""
+            function run() {
+                class A { constructor(v) { this.x = v; } }
+                class B extends A {
+                    constructor() { super(41); this.y = 2; }
+                    m() { return super.m() + 1; }
+                }
+                A.prototype.m = function () { return 5; };
+                const b = new B();
+                return b.x * 100 + b.y * 10 + b.m() + (b instanceof A ? 1000 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // x=41 (via super), y=2, super.m()=5 -> 6, instanceof A true
+        Assert.Equal(4126 + 1000, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-A")]
+    public void InheritedMethodsAndFieldInitializersWork()
+    {
+        var image = Compile("""
+            function run() {
+                class A { hello() { return 7; } }
+                class B extends A { a = 3; b = this.a + 1; }
+                const b = new B();
+                return b.hello() * 100 + b.a * 10 + b.b;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(734, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-B")]
+    public void GetterSetterPropertiesInterceptReadsAndWrites()
+    {
+        var image = Compile("""
+            function run() {
+                class C {
+                    constructor() { this._v = 3; }
+                    get v() { return this._v; }
+                    set v(x) { this._v = x * 2; }
+                }
+                const c = new C();
+                const before = c.v;
+                c.v = 10;
+                return before * 100 + c.v;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(320, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-B")]
+    public void StaticMethodsAndFieldsWork()
+    {
+        var image = Compile("""
+            function run() {
+                class C {
+                    static count = 5;
+                    static sm() { return 42; }
+                }
+                C.count = 9;
+                return C.sm() * 100 + C.count;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(4209, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-C")]
+    public void PrivateFieldReadableInsideClass()
+    {
+        var image = Compile("""
+            function run() {
+                class C {
+                    #p = 9;
+                    #secret() { return 11; }
+                    getP() { return this.#p; }
+                    reveal() { return this.#secret(); }
+                }
+                const c = new C();
+                return c.getP() * 100 + c.reveal();
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(911, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-C")]
+    public void PrivateAccessOutsideClassIsRejected()
+    {
+        string source = """
+            function run() {
+                class C { #p = 9; getP() { return this.#p; } }
+                const c = new C();
+                return c.#p;
+            }
+            """;
+
+        var ex = Assert.ThrowsAny<Exception>(() => Compile(source));
+        Assert.Contains("Private member", ex.Message);
+    }
+}

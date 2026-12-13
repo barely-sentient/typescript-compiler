@@ -168,6 +168,21 @@ internal sealed class AstLowerer
     // Synthetic prototype cells for class expressions and function-as-constructor
     // declarations (TR-037 completion): node -> env field name.
     private readonly Dictionary<AstNode, string> _syntheticProtoFieldByNode = new(ReferenceEqualityComparer.Instance);
+    // Class semantics (TR-040): method/ctor node -> owning class node; class
+    // node -> (static cell slot, mangled static field names); lowering context.
+    private readonly Dictionary<AstNode, AstNode> _classOfFunction = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<AstNode, (string Slot, HashSet<string> Names)> _staticFieldsByClass = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<AstNode, HashSet<string>> _privateNamesByClass = new(ReferenceEqualityComparer.Instance);
+    private AstNode? _currentClass;
+    private AstNode? _currentCtorClass;
+
+    /// <summary>#private names are mangled with the declaring class's token
+    /// offset so they cannot collide with ordinary properties (TR-040).</summary>
+    private static string MangleFieldName(AstNode classNode, string name) =>
+        name.StartsWith('#') ? name + "$" + classNode.Token.Start : name;
+
+    private static IReadOnlyList<AstNode> ClassMembersOf(AstNode classNode) =>
+        classNode is ClassDeclarationNode cd ? cd.Members : ((ClassExpressionNode)classNode).Members;
     private readonly Dictionary<AstNode, List<string>> _ownSyntheticByFunction = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<AstNode, AstNode> _varInitializerByPattern = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<AstNode> _functionCtors = new(ReferenceEqualityComparer.Instance);
@@ -201,14 +216,19 @@ internal sealed class AstLowerer
         // enclosing function-like node for every declaration pattern node.
         var enclosingByDeclNode = new Dictionary<AstNode, AstNode?>(ReferenceEqualityComparer.Instance);
         var stack = new List<AstNode>();
+        var classStack = new List<AstNode>();
         void Walk(AstNode node)
         {
             bool isFunctionLike = node is FunctionDeclarationNode or FunctionExpressionNode
                 or ArrowFunctionExpressionNode or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode;
+            bool isClass = node is ClassDeclarationNode or ClassExpressionNode;
+            if (isClass) classStack.Add(node);
             if (isFunctionLike)
             {
                 _functionDepth[node] = stack.Count;
                 stack.Add(node);
+                if ((node is MethodDefinitionNode or ConstructorDefinitionNode) && classStack.Count > 0)
+                    _classOfFunction[node] = classStack[^1];
             }
             if (node is IdentifierNode && _declByNode.ContainsKey(node))
                 enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
@@ -222,6 +242,33 @@ internal sealed class AstLowerer
                 _syntheticProtoFieldByNode[node] = field;
                 _heapSlots.Add(field);
                 if (stack.Count > 0) AddOwnSynthetic(stack[^1], field);
+            }
+            if (isClass)
+            {
+                var classMembers = node is ClassDeclarationNode cd ? cd.Members : ((ClassExpressionNode)node).Members;
+                var privateNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (AstNode member in classMembers)
+                {
+                    string? memberName = member switch
+                    {
+                        MethodDefinitionNode md => md.Name,
+                        PropertyDefinitionNode pd => pd.Name,
+                        _ => null,
+                    };
+                    if (memberName is not null && memberName.StartsWith('#')) privateNames.Add(memberName);
+                }
+                if (privateNames.Count > 0) _privateNamesByClass[node] = privateNames;
+                var staticProps = classMembers.OfType<PropertyDefinitionNode>()
+                    .Where(p => p.Modifiers.Contains(TokenKind.KeywordStatic)).ToList();
+                if (staticProps.Count > 0)
+                {
+                    string field = $"$static@{node.Token.Start}";
+                    _heapSlots.Add(field);
+                    if (stack.Count > 0) AddOwnSynthetic(stack[^1], field);
+                    var names = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var p in staticProps) names.Add(MangleFieldName(node, p.Name));
+                    _staticFieldsByClass[node] = (field, names);
+                }
             }
             if (node is NewExpressionNode creationNode && creationNode.Callee is IdentifierNode newId
                 && _scopes.TryResolve(newId, out var newDecl) && newDecl is not null)
@@ -246,6 +293,7 @@ internal sealed class AstLowerer
                 RegisterSyntheticFnProto(protoFn, stack.Count > 0 ? stack[^1] : null);
             foreach (AstNode child in node.Children) Walk(child);
             if (isFunctionLike) stack.RemoveAt(stack.Count - 1);
+            if (isClass) classStack.RemoveAt(classStack.Count - 1);
         }
         Walk(program);
 
@@ -362,10 +410,26 @@ internal sealed class AstLowerer
         foreach (string synthetic in _context.SyntheticConstructors)
         {
             if (!lowered.Add(synthetic)) continue;
+            AstNode? classNode = _context.FunctionNames
+                .FirstOrDefault(kv => kv.Value == synthetic && kv.Key is ClassDeclarationNode or ClassExpressionNode).Key;
             _builder = new FunctionBuilder(synthetic, returnType: null);
             _builder.InitCurrent();
+            _builder.Parameters.Add(new IrParameter("$this", "$this", null));
+            _entrySkipCount = 0;
+            if (classNode is not null)
+            {
+                EmitEnvironmentInit(classNode, isMain: false);
+                _currentClass = classNode;
+                _currentCtorClass = classNode;
+                EmitSuperSlotSetup(classNode);
+                if (BaseInfoOf(classNode) is not null)
+                    EmitSuperCall([], classNode);
+                EmitInstanceFieldInits(classNode);
+                _currentCtorClass = null;
+                _currentClass = null;
+            }
             EmitReturn(UndefinedOperand());
-            _functions.Add(_builder.Build());
+            FinishFunction();
         }
         _context.Module = new IrModule(_functions);
     }
@@ -389,6 +453,9 @@ internal sealed class AstLowerer
 
     private void LowerFunctionNode(AstNode node, string name)
     {
+        AstNode? ownerClass = _classOfFunction.GetValueOrDefault(node);
+        AstNode? prevClass = _currentClass;
+        _currentClass = ownerClass;
         switch (node)
         {
             case FunctionDeclarationNode function:
@@ -432,6 +499,7 @@ internal sealed class AstLowerer
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
+                EmitSuperSlotSetup(ownerClass);
                 LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method, method.Body);
                 break;
             case MethodPropertyNode method:
@@ -441,6 +509,7 @@ internal sealed class AstLowerer
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
+                EmitSuperSlotSetup(ownerClass);
                 LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method, method.Body);
                 break;
             case ConstructorDefinitionNode ctor:
@@ -450,12 +519,113 @@ internal sealed class AstLowerer
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(ctor, isMain: false);
                 SetupParameters(ctor.Parameters);
-                LowerBody(ctor.Body);
+                EmitSuperSlotSetup(ownerClass);
+                _currentCtorClass = ownerClass;
+                LowerConstructorBody(ctor, ownerClass);
+                _currentCtorClass = null;
                 break;
             default:
                 throw new IrLoweringException(node, $"Node kind {node.Kind} is not a function-like node.");
         }
+        _currentClass = prevClass;
         FinishFunction();
+    }
+
+    /// <summary>Base-class (slot, ctor name) for a class node, when it extends
+    /// a resolvable class-like identifier (TR-040).</summary>
+    private (string SlotName, string CtorName)? BaseInfoOf(AstNode? classNode)
+    {
+        AstNode? baseType = classNode switch
+        {
+            ClassDeclarationNode c => c.BaseType,
+            ClassExpressionNode c => c.BaseType,
+            _ => null,
+        };
+        switch (baseType)
+        {
+            case IdentifierNode id when ResolveClassLikeNode(id) is { } info:
+                return (info.SlotName, info.CtorName);
+            case TypeReferenceNode tr when !tr.Name.Contains('.'):
+                // Parser shapes `extends A` as a type reference by name.
+                foreach (SymbolDeclaration decl in _declByNode.Values)
+                {
+                    if (decl.Name == tr.Name && decl.Node is ClassDeclarationNode cd
+                        && _context.FunctionNames.TryGetValue(cd, out string? ctorName))
+                        return (SlotForDecl(decl), ctorName);
+                }
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Publish the base prototype into the $super slot so super.*
+    /// lookups start at the home object's parent (TR-040).</summary>
+    private void EmitSuperSlotSetup(AstNode? classNode)
+    {
+        if (classNode is null || BaseInfoOf(classNode) is not { } info) return;
+        IrOperand proto = EmitProtoOfCall(info.SlotName);
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$super", Left = proto });
+    }
+
+    /// <summary>Emit `super(args)` against the current constructor's base
+    /// (TR-040): a direct call to the base constructor with $this first.</summary>
+    private IrOperand EmitSuperCall(List<IrArgument> args, AstNode node)
+    {
+        if (_currentCtorClass is null || BaseInfoOf(_currentCtorClass) is not { } info)
+            throw new IrLoweringException(node, "super() is only valid in a derived constructor (TR-040).");
+        var all = new List<IrArgument> { new(LowerExpression(new ThisNode(node.Token))) };
+        all.AddRange(args);
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function(info.CtorName),
+            Arguments = all, CalleeIsClosure = false,
+        });
+        return IrOperand.Register(result);
+    }
+
+    /// <summary>Instance field initializers in declaration order (TR-040):
+    /// base-class fields at construction start; derived fields right after the
+    /// super() call statement.</summary>
+    private void EmitInstanceFieldInits(AstNode classNode)
+    {
+        foreach (AstNode member in ClassMembersOf(classNode))
+        {
+            if (member is PropertyDefinitionNode prop
+                && !prop.Modifiers.Contains(TokenKind.KeywordStatic)
+                && prop.Initializer is not null)
+            {
+                IrOperand thisOp = LowerExpression(new ThisNode(prop.Token));
+                IrOperand value = LowerExpression(prop.Initializer);
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreMember, Left = thisOp, Right = value,
+                    Name = MangleFieldName(classNode, prop.Name),
+                });
+            }
+        }
+    }
+
+    private void LowerConstructorBody(ConstructorDefinitionNode ctor, AstNode? classNode)
+    {
+        if (classNode is null || BaseInfoOf(classNode) is null)
+        {
+            if (classNode is not null) EmitInstanceFieldInits(classNode);
+            LowerBody(ctor.Body);
+            return;
+        }
+        bool emitted = false;
+        foreach (AstNode stmt in ctor.Body.Statements)
+        {
+            LowerStatement(stmt);
+            if (!emitted && stmt is ExpressionStatementNode { Expression: CallExpressionNode { Callee: SuperNode } })
+            {
+                EmitInstanceFieldInits(classNode);
+                emitted = true;
+            }
+        }
+        if (!emitted) EmitInstanceFieldInits(classNode);
     }
 
     private void LowerBody(BlockNode? body)
@@ -1575,20 +1745,90 @@ internal sealed class AstLowerer
             ObjectTypeName = name, Name = slotNameForMap,
         });
         var proto = IrOperand.Register(protoReg);
-        var members = classNode is ClassDeclarationNode c ? c.Members : ((ClassExpressionNode)classNode).Members;
-        foreach (AstNode member in members)
+        foreach (AstNode member in ClassMembersOf(classNode))
         {
             if (member is not MethodDefinitionNode method) continue;
-            if (method.Accessor is TokenKind.KeywordGet or TokenKind.KeywordSet) continue;
             if (method.Modifiers.Contains(TokenKind.KeywordStatic)) continue;
             string fullName = _context.FunctionNames.GetValueOrDefault(member, $"{name}.{method.Name}");
+            string key = MangleFieldName(classNode, method.Name);
+            if (method.Accessor is TokenKind.KeywordGet or TokenKind.KeywordSet)
+            {
+                // Accessor wrapper {code, env, tag=5 getter / 6 setter}: the
+                // member-access emitters recognise the tag and invoke it
+                // instead of returning/storing the value (TR-040).
+                bool isGet = method.Accessor == TokenKind.KeywordGet;
+                string wrapReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.AllocateObject, Result = wrapReg, FieldNames = ["code", "env", "tag"],
+                });
+                var wrap = IrOperand.Register(wrapReg);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = wrap, Right = IrOperand.Function(fullName), Name = "code" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = wrap, Right = EmitLoadSlotOperand("$envSelf"), Name = "env" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = wrap, Right = EmitConstantOperand(IrConstant.Numeric(isGet ? "5" : "6")), Name = "tag" });
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreMember, Left = proto, Right = wrap,
+                    Name = isGet ? key : key + "$setter",
+                });
+                continue;
+            }
             _builder.Emit(new IrInstruction
             {
                 Opcode = IrOpcode.StoreMember, Left = proto,
-                Right = IrOperand.Function(fullName), Name = method.Name,
+                Right = IrOperand.Function(fullName), Name = key,
             });
         }
+        // Prototype chain to the base class prototype (TR-040 extends).
+        if (BaseInfoOf(classNode) is { } baseInfo)
+        {
+            IrOperand baseProto = EmitProtoOfCall(baseInfo.SlotName);
+            string result = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function("$protoSet"),
+                Arguments = [new IrArgument(proto), new IrArgument(baseProto)],
+            });
+        }
+        EmitStaticFieldDefinitions(classNode);
         return proto;
+    }
+
+    /// <summary>Static field storage (TR-040): one object per class in a
+    /// synthetic env cell, initializers evaluated at class definition.</summary>
+    private void EmitStaticFieldDefinitions(AstNode classNode)
+    {
+        if (!_staticFieldsByClass.TryGetValue(classNode, out var info)) return;
+        string reg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = reg, FieldNames = [] });
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = info.Slot, Left = IrOperand.Register(reg) });
+        foreach (AstNode member in ClassMembersOf(classNode))
+        {
+            if (member is PropertyDefinitionNode prop && prop.Modifiers.Contains(TokenKind.KeywordStatic))
+            {
+                IrOperand init = prop.Initializer is not null
+                    ? LowerExpression(prop.Initializer)
+                    : UndefinedOperand();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(reg), Right = init,
+                    Name = MangleFieldName(classNode, prop.Name),
+                });
+            }
+        }
+    }
+
+    /// <summary>#private access gate (TR-040): inside the declaring class the
+    /// name mangles to its class-unique form; anywhere else it is rejected at
+    /// lowering time, matching the SyntaxError behaviour.</summary>
+    private string RequirePrivateAccess(AstNode node, string prop)
+    {
+        if (_currentClass is null
+            || !_privateNamesByClass.TryGetValue(_currentClass, out var names)
+            || !names.Contains(prop))
+            throw new IrLoweringException(node,
+                $"Private member '{prop}' is only accessible inside its declaring class (TR-040).");
+        return MangleFieldName(_currentClass, prop);
     }
 
     private void LowerClassStatement(AstNode classNode, string? name)
@@ -2454,9 +2694,18 @@ internal sealed class AstLowerer
         }
         else
         {
+            string effectiveName = member.PropertyName ?? "";
+            if (effectiveName.StartsWith('#'))
+                effectiveName = RequirePrivateAccess(member, effectiveName);
+            // Static field read via the class name loads from the static cell (TR-040).
+            if (member.Object is IdentifierNode staticId
+                && ResolveClassLikeNode(staticId) is { } staticInfo
+                && _staticFieldsByClass.TryGetValue(staticInfo.ClassNode, out var staticInfo2)
+                && staticInfo2.Names.Contains(effectiveName))
+                obj = EmitLoadSlotOperand(staticInfo2.Slot);
             _builder.Emit(new IrInstruction
             {
-                Opcode = IrOpcode.LoadMember, Result = result, Left = obj, Name = member.PropertyName, IsOptional = member.IsOptional,
+                Opcode = IrOpcode.LoadMember, Result = result, Left = obj, Name = effectiveName, IsOptional = member.IsOptional,
             });
         }
         return IrOperand.Register(result);
@@ -2656,10 +2905,20 @@ internal sealed class AstLowerer
             }
             case MemberExpressionNode member:
             {
-                IrOperand obj = LowerExpression(member.Object);
+                string effectiveName = member.PropertyName ?? "";
+                if (effectiveName.StartsWith('#'))
+                    effectiveName = RequirePrivateAccess(member, effectiveName);
+                IrOperand obj;
+                if (member.Object is IdentifierNode staticId
+                    && ResolveClassLikeNode(staticId) is { } staticInfo
+                    && _staticFieldsByClass.TryGetValue(staticInfo.ClassNode, out var staticInfo2)
+                    && staticInfo2.Names.Contains(effectiveName))
+                    obj = EmitLoadSlotOperand(staticInfo2.Slot);
+                else
+                    obj = LowerExpression(member.Object);
                 _builder.Emit(new IrInstruction
                 {
-                    Opcode = IrOpcode.StoreMember, Left = obj, Right = value, Name = member.PropertyName,
+                    Opcode = IrOpcode.StoreMember, Left = obj, Right = value, Name = effectiveName,
                 });
                 break;
             }
@@ -2847,14 +3106,42 @@ internal sealed class AstLowerer
                 : new IrArgument(LowerExpression(argument)));
         }
 
+        if (!isNew && call.Callee is SuperNode)
+            return EmitSuperCall(arguments, call);
+
         IrInstruction instruction;
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } member && member.PropertyName is not null)
         {
-            IrOperand obj = LowerExpression(member.Object);
+            IrOperand obj;
+            string methodName = member.PropertyName;
+            string? instrName = null;
+            if (member.Object is SuperNode)
+            {
+                // super.m(...) (TR-040): lookup starts at the base prototype
+                // ($super slot), but `this` is the current instance.
+                obj = LowerExpression(new ThisNode(member.Token));
+                instrName = "super";
+                if (methodName.StartsWith('#'))
+                    methodName = RequirePrivateAccess(member, methodName);
+            }
+            else
+            {
+                obj = LowerExpression(member.Object);
+                if (methodName.StartsWith('#'))
+                {
+                    // Private static method of this class via the class name:
+                    // keep the raw "#m" so codegen dispatch finds "C.#m".
+                    bool ownStatic = member.Object is IdentifierNode classId
+                        && ResolveClassLikeNode(classId) is { } classInfo
+                        && classInfo.ClassNode == _currentClass;
+                    if (!ownStatic)
+                        methodName = RequirePrivateAccess(member, methodName);
+                }
+            }
             instruction = new IrInstruction
             {
                 Opcode = IrOpcode.Call, Result = _builder.NewRegister(), Left = obj,
-                MethodName = member.PropertyName, Arguments = arguments, IsOptional = call.IsOptional,
+                MethodName = methodName, Arguments = arguments, IsOptional = call.IsOptional, Name = instrName,
             };
         }
         else
@@ -3229,7 +3516,7 @@ internal sealed class AstLowerer
                 if (node is ClassDeclarationNode or ClassExpressionNode) return;
                 if (node is FunctionDeclarationNode or FunctionExpressionNode) return;
                 if (node is AssignmentExpressionNode { Left: MemberExpressionNode { Object: ThisNode, PropertyName: { } field } })
-                    Add(field);
+                    Add(MangleFieldName(classNode, field));
                 foreach (AstNode child in node.Children) ScanFunctionBody(child);
             }
             if (function.Body is not null) ScanFunctionBody(function.Body);
@@ -3248,14 +3535,16 @@ internal sealed class AstLowerer
             if (!names.Contains(name)) names.Add(name);
         }
         foreach (AstNode member in members)
-            if (member is PropertyDefinitionNode { Name.Length: > 0 } property) Add(property.Name);
+            if (member is PropertyDefinitionNode { Name.Length: > 0 } property
+                && !property.Modifiers.Contains(TokenKind.KeywordStatic))
+                Add(MangleFieldName(classNode, property.Name));
 
         void Scan(AstNode node)
         {
             if (node is ClassDeclarationNode or ClassExpressionNode) return; // nested class: separate layout
             if (node is FunctionDeclarationNode or FunctionExpressionNode) return; // nested `this` is not ours (arrows capture this and are scanned)
             if (node is AssignmentExpressionNode { Left: MemberExpressionNode { Object: ThisNode, PropertyName: { } field } })
-                Add(field);
+                Add(MangleFieldName(classNode, field));
             foreach (AstNode child in node.Children) Scan(child);
         }
         foreach (AstNode member in members) Scan(member);

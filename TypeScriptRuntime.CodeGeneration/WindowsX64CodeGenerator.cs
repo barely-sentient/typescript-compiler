@@ -303,7 +303,7 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target }) continue;
             if (functionsByName.ContainsKey(target)) continue;
             if (target == "$nodeConsoleLog") { needsConsoleLog = true; continue; } // codegen-special-cased (TR-022)
-            if (target == "$protoOf") continue; // codegen-special-cased (TR-037)
+            if (target == "$protoOf" || target == "$protoSet") continue; // codegen-special-cased (TR-037/TR-040)
             if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
             if (target.StartsWith("$promise", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // promise allocations (TR-033)
             if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
@@ -2240,6 +2240,27 @@ public sealed class WindowsX64CodeGenerator
             EmitRegReg(0x85, Rax, Rax);
             EmitJccLocal(0x4, missLabel);              // je miss (undefined)
             EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            // Getter intercept (TR-040): wrapper objects tagged 5 are invoked.
+            {
+                string notGetterLabel = NewLocalLabel("dyn-get-notgetter");
+                EmitMovMemFromReg(ArrElemSlot, Rcx);       // park value
+                EmitRegReg(0x89, Rax, Rcx);                // mov rax, rcx
+                EmitJumpIfNotHeapShaped(notGetterLabel);
+                EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
+                EmitMovRegImm64(Rdx, 5);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notGetterLabel);         // jne notGetter
+                EmitMovRegFromMemDisp(R10, Rax, 24);       // env
+                EmitMovRegFromMemDisp(Rax, Rax, 16);       // code
+                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction)); // this
+                Emit(0x48, 0x83, 0xEC, 0x20);
+                Emit(0xFF, 0xD0);                          // call rax
+                Emit(0x48, 0x83, 0xC4, 0x20);
+                EmitMovMemFromReg(resultSlot, Rax);
+                EmitJmp(doneLabel);
+                MarkLocalLabel(notGetterLabel);
+                EmitMovRegFromMem(Rcx, ArrElemSlot);
+            }
             EmitMovMemFromReg(resultSlot, Rcx);
             EmitJmp(doneLabel);
             MarkLocalLabel(missLabel);
@@ -2313,7 +2334,43 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaString(Rax, internStringBlob(instruction.Name));
             EmitMovMemFromReg(DynKeySlot, Rax);
             EmitStoreDynValue(instruction.Right.Value, OperationName(instruction));
+            // Setter intercept (TR-040): a "$setter" wrapper (tag 6) on the
+            // chain intercepts the write instead of storing a data property.
+            string setterDoneLabel = NewLocalLabel("dyn-setter-done");
+            {
+                string noSetterLabel = NewLocalLabel("dyn-setter-none");
+                EmitLeaString(Rax, internStringBlob(instruction.Name + "$setter"));
+                EmitMovMemFromReg(DynKeySlot, Rax);
+                EmitDynFindChain(mayBeString: false);
+                EmitMovRegFromMem(Rax, DynNodeSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, noSetterLabel);          // je noSetter
+                EmitMovRegFromMemDisp(Rcx, Rax, 24);
+                EmitMovMemFromReg(ArrElemSlot, Rcx);
+                EmitRegReg(0x89, Rax, Rcx);
+                EmitJumpIfNotHeapShaped(noSetterLabel);
+                EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
+                EmitMovRegImm64(Rdx, 6);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, noSetterLabel);          // jne noSetter
+                EmitMovRegFromMemDisp(R10, Rax, 24);       // env
+                EmitMovRegFromMemDisp(Rax, Rax, 16);       // code
+                if (IsFloatOperand(instruction.Right.Value))
+                    EmitMovsdXmmFromMem(0, DynValueSlot);
+                else
+                    EmitMovRegFromMem(Rdx, DynValueSlot);
+                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction)); // this
+                Emit(0x48, 0x83, 0xEC, 0x20);
+                Emit(0xFF, 0xD0);                          // call rax
+                Emit(0x48, 0x83, 0xC4, 0x20);
+                EmitJmp(setterDoneLabel);
+                MarkLocalLabel(noSetterLabel);
+                EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
+                EmitLeaString(Rax, internStringBlob(instruction.Name));
+                EmitMovMemFromReg(DynKeySlot, Rax);
+            }
             EmitDynStore(mayBeString: layout is null);
+            MarkLocalLabel(setterDoneLabel);
         }
 
         private bool TryStaticIndex(IrOperand index, out int staticIndex)
@@ -2403,6 +2460,27 @@ public sealed class WindowsX64CodeGenerator
             EmitRegReg(0x85, Rax, Rax);
             EmitJccLocal(0x4, dynMiss);                // je miss (undefined)
             EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            // Getter intercept for computed access (TR-040): tagged wrappers invoke.
+            {
+                string notGetterLabel2 = NewLocalLabel("dyn-idx-get-notgetter");
+                EmitMovMemFromReg(ArrElemSlot, Rcx);
+                EmitRegReg(0x89, Rax, Rcx);
+                EmitJumpIfNotHeapShaped(notGetterLabel2);
+                EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
+                EmitMovRegImm64(Rdx, 5);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notGetterLabel2);        // jne notGetter
+                EmitMovRegFromMemDisp(R10, Rax, 24);       // env
+                EmitMovRegFromMemDisp(Rax, Rax, 16);       // code
+                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction)); // this
+                Emit(0x48, 0x83, 0xEC, 0x20);
+                Emit(0xFF, 0xD0);                          // call rax
+                Emit(0x48, 0x83, 0xC4, 0x20);
+                EmitMovMemFromReg(dynResultSlot, Rax);
+                EmitJmp(dynDone);
+                MarkLocalLabel(notGetterLabel2);
+                EmitMovRegFromMem(Rcx, ArrElemSlot);
+            }
             EmitMovMemFromReg(dynResultSlot, Rcx);
             EmitJmp(dynDone);
             MarkLocalLabel(dynMiss);
@@ -6133,6 +6211,22 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$protoSet" })
+            {
+                // obj.proto = baseProto (TR-040 extends): slot at (header0+3)*8.
+                if (instruction.Arguments.Count != 2) throw Unsupported(instruction);
+                LoadIntOperand(instruction.Arguments[0].Operand, Rax, "$protoSet");
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);
+                Emit(0x48, 0x83, 0xC1, 0x03);            // add rcx, 3
+                LoadIntOperand(instruction.Arguments[1].Operand, Rdx, "$protoSet");
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
+                if (instruction.Result is not null)
+                {
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+                }
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } promiseTarget }
                 && promiseTarget.StartsWith("$promise", StringComparison.Ordinal))
             {
@@ -9107,6 +9201,17 @@ public sealed class WindowsX64CodeGenerator
                 string candidate = $"{className}.{instruction.MethodName}";
                 if (functionsByName.ContainsKey(candidate)) directName = candidate;
             }
+            if (instruction.Name == "super")
+            {
+                // super.m(): lookup starts at the base prototype, never direct.
+                directName = null;
+            }
+            else if (directName is null && objOperand is { Kind: IrOperandKind.FunctionReference, Name: { } ctorRef }
+                && functionsByName.ContainsKey($"{ctorRef}.{instruction.MethodName}"))
+            {
+                // Static method call on the class name (TR-040).
+                directName = $"{ctorRef}.{instruction.MethodName}";
+            }
 
             if (instruction.Arguments.Any(a => a.IsSpread))
             {
@@ -9133,7 +9238,10 @@ public sealed class WindowsX64CodeGenerator
                         string legacyLabel = NewLocalLabel("spread-method-legacy");
                         string readyLabel = NewLocalLabel("spread-method-ready");
                         string missLabel = NewLocalLabel("spread-method-miss");
-                        LoadIntOperand(objOperand, Rax, op);
+                        if (instruction.Name == "super" && _slotOffsets.TryGetValue("$super", out int superSlotOff))
+                            EmitMovRegFromMem(Rax, superSlotOff);
+                        else
+                            LoadIntOperand(objOperand, Rax, op);
                         EmitMovMemFromReg(DynObjSlot, Rax);
                         EmitLeaString(Rax, internStringBlob(instruction.MethodName));
                         EmitMovMemFromReg(DynKeySlot, Rax);
@@ -9247,7 +9355,10 @@ public sealed class WindowsX64CodeGenerator
                     // The find sequence clobbers rcx; park `this` across it (TR-037).
                     LoadIntOperand(objOperand, Rcx, OperationName(instruction));
                     EmitMovMemFromReg(SlotOffset("$concatL"), Rcx);
-                    LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                    if (instruction.Name == "super" && _slotOffsets.TryGetValue("$super", out int superSlotOff2))
+                        EmitMovRegFromMem(Rax, superSlotOff2); // lookup starts at base prototype (TR-040)
+                    else
+                        LoadIntOperand(objOperand, Rax, OperationName(instruction));
                     EmitMovMemFromReg(DynObjSlot, Rax);
                     EmitLeaString(Rax, internStringBlob(instruction.MethodName));
                     EmitMovMemFromReg(DynKeySlot, Rax);

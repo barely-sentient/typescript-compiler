@@ -102,11 +102,13 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
                 activeSlots.Add(instruction.Name);
             // The environment slot is also read by generated code that IR
             // liveness cannot see (prototype loads, closure env capture) (TR-037).
-            if (instruction.Opcode == IrOpcode.StoreVariable && instruction.Name == "$envSelf")
-                activeSlots.Add("$envSelf");
+            // $super is likewise read directly by super-dispatch codegen (TR-040).
+            if (instruction.Opcode == IrOpcode.StoreVariable && instruction.Name is "$envSelf" or "$super")
+                activeSlots.Add(instruction.Name);
         }
 
         bool envPinned = activeSlots.Contains("$envSelf");
+        bool superPinned = activeSlots.Contains("$super");
         HashSet<IrInstruction> live;
         while (true)
         {
@@ -116,6 +118,7 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
                 if (instruction.Opcode == IrOpcode.LoadVariable && instruction.Name is not null)
                     loadedNow.Add(instruction.Name);
             if (envPinned) loadedNow.Add("$envSelf");
+            if (superPinned) loadedNow.Add("$super");
             if (loadedNow.SetEquals(activeSlots)) break;
             activeSlots = loadedNow;
         }
