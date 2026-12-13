@@ -21,7 +21,26 @@ public sealed class IrLoweringContext(ProgramNode program)
 
     /// <summary>Namespace import bindings: local name → (exported name, final
     /// IR function name) list for building namespace objects (TR-047).</summary>
-    public Dictionary<string, IReadOnlyList<(string ExportedName, string IrName)>> ExternalNamespaces { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, IReadOnlyList<(string ExportedName, string IrName, string? ValueSlot)>> ExternalNamespaces { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Imported value bindings (exported consts of relative modules):
+    /// local name → final global-env field slot holding the value cell
+    /// (residual cleanup, TR-047).</summary>
+    public Dictionary<string, string> ExternalValues { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Imported class bindings: local name → (final constructor IR
+    /// name, final prototype cell slot) for materializing constructor
+    /// objects like local classes (residual cleanup, TR-047).</summary>
+    public Dictionary<string, (string CtorIrName, string ProtoSlot)> ExternalClasses { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Own exported-value/class slots renamed with the module prefix
+    /// so cross-module env fields cannot collide (residual cleanup).</summary>
+    public Dictionary<string, string> SlotRenames { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Slots (post-rename) forced into heap cells even when no
+    /// intra-module reference would capture them: exported consts are read
+    /// by importing modules through the global env (residual cleanup).</summary>
+    public HashSet<string> ForcedHeapSlots { get; } = new(StringComparer.Ordinal);
 
     public IrModule? Module { get; set; }
 }

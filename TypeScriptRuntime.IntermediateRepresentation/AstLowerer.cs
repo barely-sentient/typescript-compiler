@@ -318,6 +318,13 @@ internal sealed class AstLowerer
             if (declaration.Kind == DeclarationKind.Class)
                 _heapDecls.Add(declaration);
 
+        // Exported consts of linked modules are read by importers through
+        // the global env, so they are heap-backed even when this module
+        // never reads them itself (residual cleanup).
+        foreach (SymbolDeclaration declaration in _declByNode.Values)
+            if (_context.ForcedHeapSlots.Contains(SlotForDecl(declaration)))
+                _heapDecls.Add(declaration);
+
         // Segmented async functions (await deferral): every local becomes a
         // heap cell so segments share state through the closure environment,
         // and the result promise lives in a synthetic env field.
@@ -3024,6 +3031,9 @@ internal sealed class AstLowerer
         // SymbolDeclaration instances (e.g. a class also declared in its own
         // class scope) must map to the same heap cell (TR-037).
         string slot = $"{declaration.Name}@{declaration.Node.Token.Start}";
+        // Exported slots of linked modules carry the module prefix so
+        // cross-module env fields cannot collide (residual cleanup).
+        if (_context.SlotRenames.TryGetValue(slot, out string? renamed)) slot = renamed;
         _slots[declaration] = slot;
         return slot;
     }
@@ -4513,13 +4523,37 @@ internal sealed class AstLowerer
                 string objReg = _builder.NewRegister();
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = objReg, FieldNames = [] });
                 var nsObj = IrOperand.Register(objReg);
-                foreach (var (exportedName, irName) in nsExports)
+                foreach (var (exportedName, irName, nsValueSlot) in nsExports)
                 {
-                    IrOperand fn = _needsClosures ? EmitClosureValue(IrOperand.Function(irName)) : IrOperand.Function(irName);
+                    IrOperand fn = nsValueSlot is not null
+                        ? EmitExternalValueLoad(nsValueSlot)
+                        : _needsClosures ? EmitClosureValue(IrOperand.Function(irName)) : IrOperand.Function(irName);
                     _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = nsObj, Right = fn, Name = exportedName });
                 }
                 return nsObj;
             }
+            if (_context.ExternalClasses.TryGetValue(declaration.Name, out var externalClass))
+            {
+                // Imported classes materialize like local ones (residual
+                // cleanup): ctor object {code, proto, env, tag=1}.
+                if (!_needsClosures) return IrOperand.Function(externalClass.CtorIrName);
+                IrOperand proto = EmitProtoOfCall(externalClass.ProtoSlot);
+                string ctorReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.AllocateObject, Result = ctorReg,
+                    FieldNames = ["code", "proto", "env", "tag"],
+                });
+                var ctorTarget = IrOperand.Register(ctorReg);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = IrOperand.Function(externalClass.CtorIrName), Name = "code" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = proto, Name = "proto" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = EmitLoadSlotOperand("$envSelf"), Name = "env" });
+                IrOperand tag = EmitConstantOperand(IrConstant.Numeric("1"));
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = tag, Name = "tag" });
+                return ctorTarget;
+            }
+            if (_context.ExternalValues.TryGetValue(declaration.Name, out string? valueSlot))
+                return EmitExternalValueLoad(valueSlot);
             if (_context.ExternalBindings.TryGetValue(declaration.Name, out string? externalName))
             {
                 var codeOperand = IrOperand.Function(externalName);
@@ -4547,6 +4581,31 @@ internal sealed class AstLowerer
             Opcode = IrOpcode.LoadVariable, Result = result, Name = SlotForDecl(ResolveDecl(identifier)),
         });
         return IrOperand.Register(result);
+    }
+
+    /// <summary>Load an exported const's value cell from the shared global
+    /// environment (linker-resolved slot, residual cleanup).</summary>
+    private IrOperand EmitExternalValueLoad(string slotName)
+    {
+        string envReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = envReg,
+            Left = IrOperand.Function("$envGlobal"),
+        });
+        string cellReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.LoadMember, Result = cellReg, Name = slotName,
+            Left = IrOperand.Register(envReg),
+        });
+        string valueReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.LoadMember, Result = valueReg, Name = "value",
+            Left = IrOperand.Register(cellReg),
+        });
+        return IrOperand.Register(valueReg);
     }
 
     /// <summary>$protoOf call: loads (lazily creating) the prototype object in the

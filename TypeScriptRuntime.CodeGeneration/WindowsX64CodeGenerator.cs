@@ -1983,22 +1983,60 @@ public sealed class WindowsX64CodeGenerator
         {
             if (!_slotOffsets.TryGetValue("$envSelf", out int envOff))
                 throw Unsupported($"prototype load for '{slotName}' without an environment slot", null);
-            string allocLabel = NewLocalLabel("proto-obj-alloc");
+            string allocLocalLabel = NewLocalLabel("proto-obj-alloc-local");
+            string allocGlobalLabel = NewLocalLabel("proto-obj-alloc-global");
+            string globalLabel = NewLocalLabel("proto-obj-global");
+            string syncLabel = NewLocalLabel("proto-obj-sync");
+            string rememberLabel = NewLocalLabel("proto-obj-remember");
             string doneLabel = NewLocalLabel("proto-obj-done");
+            int fieldDisp = 16 + EnvFieldIndex(slotName) * 8;
             EmitMovRegFromMem(Rax, envOff);
-            EmitMovRegFromMemDisp(Rcx, Rax, 16 + EnvFieldIndex(slotName) * 8); // cell
+            EmitMovRegFromMemDisp(Rcx, Rax, fieldDisp); // local cell
+            EmitMovMemFromReg(DynNodeSlot, Rcx);       // park local cell (or 0)
             EmitRegReg(0x85, Rcx, Rcx);
-            EmitJccLocal(0x4, allocLabel);             // je alloc (no cell)
+            EmitJccLocal(0x4, globalLabel);            // je global (no local cell)
             EmitMovRegFromMemDisp(Rax, Rcx, 16);       // cell.value
             EmitRegReg(0x85, Rax, Rax);
             EmitJccLocal(0x5, doneLabel);              // jne done (exists)
-            MarkLocalLabel(allocLabel);
-            EmitMovMemFromReg(DynNodeSlot, Rcx);       // preserve cell pointer
+            // Local cell exists but is empty. Another module may own the
+            // prototype in the global env cell (imported classes): consult
+            // it, and whichever prototype wins is synced back into the
+            // local cell so later loads in this env agree (residual cleanup).
+            MarkLocalLabel(globalLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rdx, Rax, 56);       // global env or 0
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccLocal(0x4, allocLocalLabel);        // je allocLocal (no global env)
+            EmitMovRegFromMemDisp(Rcx, Rdx, fieldDisp); // global cell
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, allocLocalLabel);        // je allocLocal (no global cell)
+            EmitMovRegFromMemDisp(Rax, Rcx, 16);       // global cell.value
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, syncLabel);              // jne sync (module-owned proto in rax, cell in rcx)
+            EmitJmp(allocGlobalLabel);                 // global cell empty: allocate there too
+            MarkLocalLabel(allocLocalLabel);
             EmitAllocRaw(0, 0, 32);                    // empty proto with dyn+proto slots
-            EmitMovRegFromMem(Rcx, DynNodeSlot);
+            EmitMovRegFromMem(Rcx, DynNodeSlot);       // local cell (or 0)
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccLocal(0x4, doneLabel);              // je done (nowhere to publish)
             EmitMovMemDispFromReg(16, Rcx, Rax);       // cell.value = new proto
+            EmitJmp(doneLabel);
+            MarkLocalLabel(allocGlobalLabel);
+            EmitMovMemFromReg(SlotOffset("$concatL"), Rcx); // park global cell across alloc
+            EmitAllocRaw(0, 0, 32);
+            EmitMovRegFromMem(Rcx, SlotOffset("$concatL"));
+            EmitMovMemDispFromReg(16, Rcx, Rax);       // global cell.value = new proto
+            MarkLocalLabel(syncLabel);                 // rax = proto, rcx = global cell
+            EmitMovRegFromMem(Rdx, DynNodeSlot);       // local cell (or 0)
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccLocal(0x4, rememberLabel);          // je remember (adopt global cell pointer)
+            EmitRegReg(0x39, Rdx, Rcx);
+            EmitJccLocal(0x4, doneLabel);              // je done (shared cell already)
+            EmitMovMemDispFromReg(16, Rdx, Rax);       // local cell.value = proto
+            EmitJmp(doneLabel);
+            MarkLocalLabel(rememberLabel);
+            EmitMovRegFromMem(Rdx, envOff);
+            EmitMovMemDispFromReg(fieldDisp, Rdx, Rcx); // env.field = global cell
             MarkLocalLabel(doneLabel);
         }
 

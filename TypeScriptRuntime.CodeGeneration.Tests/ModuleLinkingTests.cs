@@ -149,6 +149,94 @@ public class ModuleLinkingTests
         finally { TryDeleteDir(dir); }
     }
 
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void ImportedConstValuesResolveAndStayLive()
+    {
+        string dir = TempDir("mod-consts");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts",
+                "export const x = 42;\n" +
+                "export let counter = 100;\n" +
+                "export function bump() { counter += 1; }\n" +
+                "export const s = \"hello\";\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import { x, s, counter, bump } from './lib';\n" +
+                "bump(); bump();\n" +
+                "console.log(`${x},${counter},${s}`);\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("42,102,hello", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void ImportedClassConstructsAndDispatchesMethods()
+    {
+        string dir = TempDir("mod-class");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts",
+                "export class C { constructor() { this.v = 7; } get() { return this.v * 1000 + 3; } }\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import { C } from './lib';\n" +
+                "const c = new C();\n" +
+                "console.log(`${c.get()},${c instanceof C ? 77 : 99}`);\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("7003,77", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void DefaultConstAndReExportedConstResolve()
+    {
+        string dir = TempDir("mod-const-default");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts", "const y = 33;\nexport default y;\n");
+            File.WriteAllText(dir + "/mid.ts", "export const z = 8;\n");
+            File.WriteAllText(dir + "/re.ts", "export { z } from './mid';\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import y from './lib';\n" +
+                "import { z } from './re';\n" +
+                "console.log(`${y},${z}`);\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("33,8", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void SameNamedConstExportsFromTwoModulesDoNotCollide()
+    {
+        string dir = TempDir("mod-collide");
+        try
+        {
+            File.WriteAllText(dir + "/a.ts", "export const x = 1;\n");
+            File.WriteAllText(dir + "/b.ts", "export const x = 2;\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import { x as xa } from './a';\n" +
+                "import { x as xb } from './b';\n" +
+                "console.log(`${xa},${xb}`);\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("1,2", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

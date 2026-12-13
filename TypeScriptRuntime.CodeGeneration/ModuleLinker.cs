@@ -22,6 +22,14 @@ public static class ModuleLinker
         /// <summary>Exported name → (owning module index, pre-rename IR name).</summary>
         public Dictionary<string, (int ModuleIndex, string IrName)> Exports { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>Exported const name → (owning module index, pre-rename env
+        /// slot) for values shared through the global env (residual cleanup).</summary>
+        public Dictionary<string, (int ModuleIndex, string Slot)> Values { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Exported class name → (owning module index, pre-rename IR
+        /// constructor name, pre-rename prototype cell slot) (residual cleanup).</summary>
+        public Dictionary<string, (int ModuleIndex, string IrName, string Slot)> Classes { get; } = new(StringComparer.Ordinal);
+
         /// <summary>Relative imports found in this module: (declaration, resolved absolute path).</summary>
         public List<(ImportDeclarationNode Import, string ResolvedPath)> Imports { get; } = [];
     }
@@ -81,10 +89,30 @@ public static class ModuleLinker
         // before every module's exports are complete (residual cleanup).
         for (int pass = 0; pass <= modules.Count; pass++)
         {
-            int before = modules.Sum(m => m.Exports.Count);
+            int before = modules.Sum(m => m.Exports.Count + m.Values.Count + m.Classes.Count);
             foreach (LoadedModule module in modules)
                 CollectExports(module, modules, indexByPath);
-            if (modules.Sum(m => m.Exports.Count) == before) break;
+            if (modules.Sum(m => m.Exports.Count + m.Values.Count + m.Classes.Count) == before) break;
+        }
+
+        // Owned exported slots are renamed with the module prefix in each
+        // module's own lowering, and exported consts are forced heap-backed
+        // so importers can read them from the global env (residual cleanup).
+        for (int i = 0; i < modules.Count; i++)
+        {
+            LoadedModule owner = modules[i];
+            foreach ((_, (int ownerIndex, string slot0)) in owner.Values)
+            {
+                if (ownerIndex != i) continue;
+                string renamed = $"m{i}${slot0}";
+                owner.Context.SlotRenames[slot0] = renamed;
+                owner.Context.ForcedHeapSlots.Add(renamed);
+            }
+            foreach ((_, (int ownerIndex, string _, string slot0)) in owner.Classes)
+            {
+                if (ownerIndex != i) continue;
+                owner.Context.SlotRenames[slot0] = $"m{i}${slot0}";
+            }
         }
 
         var pipeline = new IrLoweringPipeline();
@@ -95,7 +123,8 @@ public static class ModuleLinker
             foreach ((ImportDeclarationNode import, string resolvedPath) in module.Imports)
             {
                 int targetIndex = indexByPath[Path.GetFullPath(resolvedPath)];
-                Dictionary<string, (int ModuleIndex, string IrName)> targetExports = modules[targetIndex].Exports;
+                LoadedModule target = modules[targetIndex];
+                Dictionary<string, (int ModuleIndex, string IrName)> targetExports = target.Exports;
                 string Final(string exported)
                 {
                     if (!targetExports.TryGetValue(exported, out var found))
@@ -103,17 +132,47 @@ public static class ModuleLinker
                             $"Module '{resolvedPath}' does not export '{exported}' (imported by '{module.Path}').");
                     return $"m{found.ModuleIndex}${found.IrName}";
                 }
+                // Classes first (they also appear in Exports): importers get
+                // constructor-object materialization like local classes.
+                // Then functions, then shared const values (residual cleanup).
+                void Bind(string localName, string exported)
+                {
+                    if (target.Classes.TryGetValue(exported, out var klass))
+                    {
+                        module.Context.ExternalClasses[localName] =
+                            ($"m{klass.ModuleIndex}${klass.IrName}", $"m{klass.ModuleIndex}${klass.Slot}");
+                    }
+                    else if (targetExports.ContainsKey(exported))
+                    {
+                        module.Context.ExternalBindings[localName] = Final(exported);
+                    }
+                    else if (target.Values.TryGetValue(exported, out var value))
+                    {
+                        module.Context.ExternalValues[localName] = $"m{value.ModuleIndex}${value.Slot}";
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            $"Module '{resolvedPath}' does not export '{exported}' (imported by '{module.Path}').");
+                    }
+                }
                 if (import.DefaultName is not null)
-                    module.Context.ExternalBindings[import.DefaultName] = Final("default");
+                    Bind(import.DefaultName, "default");
                 if (import.NamespaceName is not null)
                 {
-                    module.Context.ExternalNamespaces[import.NamespaceName] = targetExports
+                    var entries = targetExports
                         .Where(kv => kv.Key != "default")
-                        .Select(kv => (ExportedName: kv.Key, IrName: $"m{kv.Value.ModuleIndex}${kv.Value.IrName}"))
-                        .ToArray();
+                        .Select(kv => (ExportedName: kv.Key, IrName: $"m{kv.Value.ModuleIndex}${kv.Value.IrName}", ValueSlot: (string?)null))
+                        .ToList();
+                    foreach ((string exportedName, (int ownerIndex, string slot0)) in target.Values)
+                    {
+                        if (exportedName == "default" || entries.Any(e => e.ExportedName == exportedName)) continue;
+                        entries.Add((exportedName, "", $"m{ownerIndex}${slot0}"));
+                    }
+                    module.Context.ExternalNamespaces[import.NamespaceName] = entries;
                 }
                 foreach (ImportSpecifierNode specifier in import.Specifiers)
-                    module.Context.ExternalBindings[specifier.LocalName] = Final(specifier.ImportedName);
+                    Bind(specifier.LocalName, specifier.ImportedName);
             }
             lowered.Add(pipeline.Lower(module.Program, module.Context));
         }
@@ -205,6 +264,30 @@ public static class ModuleLinker
             return null;
         }
 
+        // Pre-rename env slot of a top-level declaration, mirroring
+        // AstLowerer.SlotForDecl's name@offset formula (residual cleanup).
+        string? LocalSlotOf(string localName, TypeScriptRuntime.SemanticAnalysis.DeclarationKind kind)
+        {
+            if (module.Context.Scopes is { } scopes
+                && scopes.GlobalScope.TryResolve(localName, out var declaration)
+                && declaration is not null && declaration.Kind == kind)
+                return $"{declaration.Name}@{declaration.Node.Token.Start}";
+            return null;
+        }
+
+        void AddValue(string exportedName, string localName)
+        {
+            if (LocalSlotOf(localName, TypeScriptRuntime.SemanticAnalysis.DeclarationKind.Variable) is { } slot0
+                && !module.Exports.ContainsKey(exportedName))
+                module.Values[exportedName] = (modules.IndexOf(module), slot0);
+        }
+
+        void AddClass(string exportedName, string localName, string irName)
+        {
+            if (LocalSlotOf(localName, TypeScriptRuntime.SemanticAnalysis.DeclarationKind.Class) is { } slot0)
+                module.Classes[exportedName] = (modules.IndexOf(module), irName, slot0);
+        }
+
         foreach (AstNode statement in module.Program.Statements)
         {
             switch (statement)
@@ -215,7 +298,10 @@ public static class ModuleLinker
                         AddLocal(function.Name ?? "", functionIrName);
                     else if (named.Declaration is ClassDeclarationNode klass
                         && module.Context.FunctionNames.TryGetValue(klass, out string? classIrName))
+                    {
                         AddLocal(klass.Name ?? "", classIrName);
+                        AddClass(klass.Name ?? "", klass.Name ?? "", classIrName);
+                    }
                     else if (named.Declaration is VariableDeclarationNode variables)
                     {
                         foreach (VariableDeclaratorNode declarator in variables.Declarations)
@@ -223,6 +309,8 @@ public static class ModuleLinker
                             if (declarator.Name is IdentifierNode id
                                 && module.Context.FunctionNames.TryGetValue(declarator.Name, out string? varIrName))
                                 AddLocal(id.Name, varIrName);
+                            else if (declarator.Name is IdentifierNode valueId)
+                                AddValue(valueId.Name, valueId.Name);
                         }
                     }
                     else if (named.Source is { } source)
@@ -236,6 +324,10 @@ public static class ModuleLinker
                             {
                                 if (modules[targetIndex].Exports.TryGetValue(spec.LocalName, out var found))
                                     module.Exports[spec.ExportedName] = found;
+                                if (modules[targetIndex].Values.TryGetValue(spec.LocalName, out var foundValue))
+                                    module.Values[spec.ExportedName] = foundValue;
+                                if (modules[targetIndex].Classes.TryGetValue(spec.LocalName, out var foundClass))
+                                    module.Classes[spec.ExportedName] = foundClass;
                             }
                         }
                     }
@@ -244,7 +336,14 @@ public static class ModuleLinker
                         foreach (ExportSpecifierNode spec in named.Specifiers)
                         {
                             if (FindLocalIrName(spec.LocalName) is { } irName)
+                            {
                                 AddLocal(spec.ExportedName, irName);
+                                AddClass(spec.ExportedName, spec.LocalName, irName);
+                            }
+                            else
+                            {
+                                AddValue(spec.ExportedName, spec.LocalName);
+                            }
                         }
                     }
                     break;
@@ -254,10 +353,18 @@ public static class ModuleLinker
                         AddLocal("default", defIrName);
                     else if (def.Declaration is ClassDeclarationNode defClass
                         && module.Context.FunctionNames.TryGetValue(defClass, out string? defClassIrName))
+                    {
                         AddLocal("default", defClassIrName);
+                        AddClass("default", defClass.Name ?? "", defClassIrName);
+                    }
                     else if (def.Expression is IdentifierNode defId
                         && FindLocalIrName(defId.Name) is { } defExprIrName)
+                    {
                         AddLocal("default", defExprIrName);
+                        AddClass("default", defId.Name, defExprIrName);
+                    }
+                    else if (def.Expression is IdentifierNode defValueId)
+                        AddValue("default", defValueId.Name);
                     else if (def.Expression is not null
                         && module.Context.FunctionNames.TryGetValue(def.Expression, out string? defAnonIrName))
                         AddLocal("default", defAnonIrName);
@@ -272,6 +379,16 @@ public static class ModuleLinker
                             {
                                 if (exportedName != "default" && !module.Exports.ContainsKey(exportedName))
                                     module.Exports[exportedName] = found;
+                            }
+                            foreach ((string exportedName, var found) in modules[targetIndex].Values)
+                            {
+                                if (exportedName != "default" && !module.Values.ContainsKey(exportedName))
+                                    module.Values[exportedName] = found;
+                            }
+                            foreach ((string exportedName, var found) in modules[targetIndex].Classes)
+                            {
+                                if (exportedName != "default" && !module.Classes.ContainsKey(exportedName))
+                                    module.Classes[exportedName] = found;
                             }
                         }
                         break;
