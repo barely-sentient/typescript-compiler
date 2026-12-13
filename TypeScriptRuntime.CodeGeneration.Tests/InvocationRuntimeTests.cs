@@ -119,6 +119,49 @@ public class InvocationRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-018-C")]
+    public void ExtractedFloatReturningCallsTypeTheirResults()
+    {
+        string output = Path.Combine(Path.GetTempPath(), $"tsrt-float-ret-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        try
+        {
+            var image = Compile(
+                "function g(a: number): number { return a * 1000 + 0.5; }\n" +
+                "function run() {\n" +
+                "    const f = g;\n" +
+                "    const r = f(5);\n" +
+                $"    fs.writeFileSync(\"{output}\", `${{r}}`);\n" +
+                "    return r === 5000.5 ? 1 : 0;\n" +
+                "}\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, result);
+            Assert.Equal("5000.5", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-018-C")]
+    public void HeterogeneousLiteralArraysSpreadWithPerIndexConversion()
+    {
+        var image = Compile("""
+            function g(a: number, b: number, c: number) { return (a * 100 + b * 10 + c === 530) ? 1 : 0; }
+            function run() {
+                const f = g;
+                const arr = [5, 2.5, 5];
+                return f(...arr) * 10 + g(...arr);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(11, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-018-C")]
     public void IndirectCallsDispatchMixedIntFloatSignaturesByIdentity()
     {
         var image = Compile("""

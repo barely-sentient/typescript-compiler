@@ -247,6 +247,24 @@ public sealed class WindowsX64CodeGenerator
                 };
             });
             if (allString) stringReturningFunctions.Add(function.Name);
+            // Float-returning functions (P3.15): annotated float returns, or
+            // every return operand statically float-typed.
+            bool allFloat = returns.All(ret =>
+            {
+                if (ret.Left is not { } operand) return false;
+                return operand.Kind switch
+                {
+                    IrOperandKind.Constant => operand.Constant is { Kind: IrConstantKind.Numeric, Number: { } n }
+                        && n != Math.Truncate(n),
+                    IrOperandKind.Register => operand.Name is { } reg
+                        && compiler.RegTypesSnapshot.TryGetValue(reg, out var t) && t == NumType.Float,
+                    IrOperandKind.Variable => operand.Name is { } slot
+                        && compiler.SlotTypesSnapshot.TryGetValue(slot, out var st) && st == NumType.Float,
+                    _ => false,
+                };
+            });
+            if (allFloat && signatureByFunction.TryGetValue(function.Name, out var sig))
+                signatureByFunction[function.Name] = (sig.ExpectsThisParam, sig.ExpectsThisAny, sig.Classes, true);
         }
         void HarvestLayout(string slot, AllocLayout layout)
         {
@@ -453,6 +471,9 @@ public sealed class WindowsX64CodeGenerator
         /// params; Float/Mixed/Unknown elements pass through unchanged.</summary>
         public NumType ElementType { get; set; } = NumType.Unknown;
         public bool ElementTypeMixed { get; set; }
+        /// <summary>Per-index element classes from literal stores, for
+        /// heterogeneous literal arrays (P3.15).</summary>
+        public Dictionary<int, NumType> ElementTypesByIndex { get; } = [];
     }
 
     /// <summary>Decode JS string escapes in raw inner literal text (TR-019).</summary>
@@ -553,6 +574,8 @@ public sealed class WindowsX64CodeGenerator
         public IReadOnlyDictionary<string, AllocLayout> SlotLayoutsSnapshot => _slotLayouts;
 
         public IReadOnlyDictionary<string, NumType> SlotTypesSnapshot => _slotTypes;
+
+        public IReadOnlyDictionary<string, NumType> RegTypesSnapshot => _regTypes;
 
         public IReadOnlyDictionary<string, AllocLayout> RegLayoutsSnapshot => _regLayouts;
 
@@ -869,6 +892,19 @@ public sealed class WindowsX64CodeGenerator
         private void InferTypes()
         {
             bool returnIsFloat = TypeOfRuntime(function.ReturnType) == NumType.Float;
+            // Function-value provenance for indirect-call result typing
+            // (P3.15): register/slot -> candidate IR function names.
+            var regFnCandidates = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var slotFnCandidates = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var objFieldCandidates = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var regConstInts = new Dictionary<string, int>(StringComparer.Ordinal);
+            HashSet<string>? CandidatesOf(IrOperand? operand) => operand switch
+            {
+                { Kind: IrOperandKind.FunctionReference, Name: { } fn } => [fn],
+                { Kind: IrOperandKind.Register, Name: { } rn } => regFnCandidates.TryGetValue(rn, out var rc) ? new HashSet<string>(rc, StringComparer.Ordinal) : null,
+                { Kind: IrOperandKind.Variable, Name: { } sn } => slotFnCandidates.TryGetValue(sn, out var sc) ? new HashSet<string>(sc, StringComparer.Ordinal) : null,
+                _ => null,
+            };
             for (int round = 0; round < 6; round++)
             {
                 // Float demand: registers used where a float is required (other
@@ -921,6 +957,9 @@ public sealed class WindowsX64CodeGenerator
                     switch (instruction.Opcode)
                     {
                         case IrOpcode.Constant when instruction.Result is not null:
+                            if (instruction.Constant is { Kind: IrConstantKind.Numeric, Number: { } cnum }
+                                && cnum == Math.Truncate(cnum) && cnum >= 0 && cnum <= int.MaxValue)
+                                regConstInts[instruction.Result] = (int)cnum;
                             if (instruction.Constant?.Kind == IrConstantKind.String)
                                 _regLayouts[instruction.Result] = new AllocLayout
                                 {
@@ -950,6 +989,8 @@ public sealed class WindowsX64CodeGenerator
                                 _regTypes[instruction.Result] = slotType;
                             if (_slotLayouts.TryGetValue(instruction.Name, out var loadedLayout))
                                 _regLayouts[instruction.Result] = loadedLayout;
+                            if (slotFnCandidates.TryGetValue(instruction.Name, out var loadCands))
+                                regFnCandidates[instruction.Result] = new HashSet<string>(loadCands, StringComparer.Ordinal);
                             break;
                         case IrOpcode.StoreVariable when instruction.Name is not null:
                             NumType valueType = OperandType(instruction.Left);
@@ -957,6 +998,8 @@ public sealed class WindowsX64CodeGenerator
                                 _slotTypes[instruction.Name] = valueType;
                             if (OperandLayout(instruction.Left) is { } storedLayout)
                                 _slotLayouts[instruction.Name] = storedLayout;
+                            if (CandidatesOf(instruction.Left) is { } storeCands)
+                                slotFnCandidates[instruction.Name] = storeCands;
                             break;
                         case IrOpcode.AllocateObject when instruction.Result is not null:
                             _regLayouts[instruction.Result] = new AllocLayout
@@ -993,6 +1036,15 @@ public sealed class WindowsX64CodeGenerator
                                         elemArrLayout.ElementType = elemType;
                                     else if (elemArrLayout.ElementType != elemType)
                                         elemArrLayout.ElementTypeMixed = true;
+                                    int? elemIndex = null;
+                                    if (instruction.Right is { } rightOp)
+                                    {
+                                        if (TryStaticIndex(rightOp, out int staticElemIndex)) elemIndex = staticElemIndex;
+                                        else if (rightOp is { Kind: IrOperandKind.Register, Name: { } elemReg }
+                                            && regConstInts.TryGetValue(elemReg, out int regElemIndex)) elemIndex = regElemIndex;
+                                    }
+                                    if (elemIndex is { } ei)
+                                        elemArrLayout.ElementTypesByIndex[ei] = elemType;
                                 }
                             }
                             break;
@@ -1005,6 +1057,16 @@ public sealed class WindowsX64CodeGenerator
                                 if (OperandLayout(instruction.Right) is { } memberValueLayout)
                                     memberLayout.FieldLayouts[instruction.Name] = memberValueLayout;
                             }
+                            if (instruction.Name == "code" && instruction.Right is { Kind: IrOperandKind.FunctionReference, Name: { } codeFn }
+                                && instruction.Left.Value is { Kind: IrOperandKind.Register, Name: { } codeReg })
+                                regFnCandidates[codeReg] = [codeFn];
+                            if (instruction.Left.Value is { Kind: IrOperandKind.Register, Name: { } fieldObjReg }
+                                && CandidatesOf(instruction.Right) is { } fieldCands)
+                                objFieldCandidates[fieldObjReg + "|" + instruction.Name] = fieldCands;
+                            if (instruction.Name == "value" && instruction.Left.Value is { Kind: IrOperandKind.Register, Name: { } vCellReg }
+                                && CellRegisters.TryGetValue(vCellReg, out string? vField)
+                                && CandidatesOf(instruction.Right) is { } vCands)
+                                slotFnCandidates[vField] = vCands;
                             break;
                         case IrOpcode.LoadIndex when instruction.Result is not null && instruction.Left is not null:
                             // argv / string-array elements are runtime strings (TR-026/TR-035).
@@ -1043,6 +1105,13 @@ public sealed class WindowsX64CodeGenerator
                                     cellLayout.FieldLayouts["value"] = cellValueLayout;
                                 _regLayouts[instruction.Result] = cellLayout;
                             }
+                            if (instruction.Name == "value" && instruction.Left is { Kind: IrOperandKind.Register, Name: { } cellReg2 }
+                                && CellRegisters.TryGetValue(cellReg2, out string? cellField2)
+                                && slotFnCandidates.TryGetValue(cellField2, out var cellCands))
+                                regFnCandidates[instruction.Result] = new HashSet<string>(cellCands, StringComparer.Ordinal);
+                            if (instruction.Left is { Kind: IrOperandKind.Register, Name: { } fieldSrcReg }
+                                && objFieldCandidates.TryGetValue(fieldSrcReg + "|" + instruction.Name, out var fieldCands2))
+                                regFnCandidates[instruction.Result] = new HashSet<string>(fieldCands2, StringComparer.Ordinal);
                             break;
                         case IrOpcode.Binary when instruction.Result is not null && instruction.Operator is { } binOp:
                             _regTypes[instruction.Result] = IsComparison(binOp) ? NumType.Bool : BinaryResultType(instruction);
@@ -1104,6 +1173,39 @@ public sealed class WindowsX64CodeGenerator
                                 && functionsByName.TryGetValue(target, out var calleeFunction)
                                 ? TypeOfRuntime(calleeFunction.ReturnType)
                                 : NumType.Unknown;
+                            // Indirect calls: unanimous float-returning
+                            // candidates type the result Float (P3.15).
+                            {
+                                HashSet<string>? callCands = CandidatesOf(instruction.Left);
+                                if (callCands is null && instruction.MethodName is { } callMethod
+                                    && instruction.Left is { } callObj
+                                    && OperandLayout(callObj) is { ClassName: { } callClassName })
+                                {
+                                    string candName = $"{callClassName}.{callMethod}";
+                                    if (signatureByFunction.ContainsKey(candName)) callCands = [candName];
+                                }
+                                if (callCands is { Count: > 0 }
+                                    && callCands.All(cn => signatureByFunction.TryGetValue(cn, out var csig) && csig.ReturnsFloat))
+                                    _regTypes[instruction.Result] = NumType.Float;
+                                // Method calls on unknown receivers: if every
+                                // function with this method name returns float,
+                                // the result is float regardless of receiver (P3.15).
+                                if (instruction.MethodName is { } suffixMethod && _regTypes[instruction.Result] != NumType.Float)
+                                {
+                                    bool anySuffix = false;
+                                    bool allSuffixFloat = true;
+                                    foreach ((string fname, var fsig) in signatureByFunction)
+                                    {
+                                        if (fname != suffixMethod
+                                            && !fname.EndsWith("." + suffixMethod, StringComparison.Ordinal)
+                                            && !fname.EndsWith("$" + suffixMethod, StringComparison.Ordinal)) continue;
+                                        anySuffix = true;
+                                        if (!fsig.ReturnsFloat) { allSuffixFloat = false; break; }
+                                    }
+                                    if (anySuffix && allSuffixFloat)
+                                        _regTypes[instruction.Result] = NumType.Float;
+                                }
+                            }
                             // `new`: the call result is the allocated `this` (first argument), layout included.
                             if (instruction.IsNew && instruction.Arguments.Count > 0
                                 && OperandLayout(instruction.Arguments[0].Operand) is { } newLayout)
@@ -9586,8 +9688,9 @@ public sealed class WindowsX64CodeGenerator
                 {
                     int resultOffset = SlotOffset(instruction.Result);
                     bool calleeReturnsFloat = directTarget is not null
-                        && functionsByName.TryGetValue(directTarget, out var calleeFunction)
-                        && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float;
+                        && ((signatureByFunction.TryGetValue(directTarget, out var calleeSig) && calleeSig.ReturnsFloat)
+                            || (functionsByName.TryGetValue(directTarget, out var calleeFunction)
+                                && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float));
                     if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
                     else EmitMovMemFromReg(resultOffset, Rax);
                 }
@@ -9768,8 +9871,9 @@ public sealed class WindowsX64CodeGenerator
                 else
                 {
                     bool calleeReturnsFloat = directTarget is not null
-                        && functionsByName.TryGetValue(directTarget, out var calleeFunction)
-                        && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float;
+                        && ((signatureByFunction.TryGetValue(directTarget, out var calleeSig) && calleeSig.ReturnsFloat)
+                            || (functionsByName.TryGetValue(directTarget, out var calleeFunction)
+                                && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float));
                     if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
                     else EmitMovMemFromReg(resultOffset, Rax);
                 }
@@ -10084,13 +10188,26 @@ public sealed class WindowsX64CodeGenerator
                     }
                     // Convert only when elements are known ints: genuine
                     // double elements already carry double bits (P1.3).
-                    bool convertElements = !IsStringOperand(source)
-                        && OperandLayout(source) is { ElementType: NumType.Int, ElementTypeMixed: false };
+                    // Heterogeneous literals convert per-index (P3.15).
+                    AllocLayout? sourceLayoutForConv = OperandLayout(source);
+                    bool convertElements = !IsStringOperand(source) && sourceLayoutForConv is not null
+                        && ((sourceLayoutForConv.ElementType == NumType.Int && !sourceLayoutForConv.ElementTypeMixed)
+                            || sourceLayoutForConv.ElementTypesByIndex.Count > 0);
                     if (convertElements)
                     {
                         string noConvLabel = NewLocalLabel("spread-elem-noconv");
                         EmitRegReg(0x85, 11, 11);
                         EmitJccLocal(0x4, noConvLabel); // je noconv (int element)
+                        if (sourceLayoutForConv!.ElementTypesByIndex is { Count: > 0 } byIdx)
+                        {
+                            foreach ((int floatIdx, NumType elemT) in byIdx)
+                            {
+                                if (elemT != NumType.Float) continue;
+                                EmitMovRegFromMem(Rax, idxSlot);
+                                Emit(0x48, 0x83, 0xF8, (byte)floatIdx); // cmp rax, idx
+                                EmitJccLocal(0x4, noConvLabel); // je noconv (known float element)
+                            }
+                        }
                         Emit(0xF2, 0x48, 0x0F, 0x2A, ModRm(3, 0, Rdx)); // cvtsi2sd xmm0, rdx
                         Emit(0x66, 0x48, 0x0F, 0x7E, ModRm(3, 0, Rdx)); // movq rdx, xmm0
                         MarkLocalLabel(noConvLabel);
