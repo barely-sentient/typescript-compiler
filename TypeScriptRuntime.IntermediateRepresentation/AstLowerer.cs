@@ -382,12 +382,12 @@ internal sealed class AstLowerer
             && ExecutorParameterIds(creation) is { } ids)
         {
             _executorParams[ids.Resolve] = true;
-            _executorParams[ids.Reject] = false;
+            if (ids.Reject is not null) _executorParams[ids.Reject] = false;
         }
         foreach (AstNode child in node.Children) CollectExecutorParams(child);
     }
 
-    private (IdentifierNode Resolve, IdentifierNode Reject)? ExecutorParameterIds(NewExpressionNode creation)
+    private (IdentifierNode Resolve, IdentifierNode? Reject)? ExecutorParameterIds(NewExpressionNode creation)
     {
         AstNode? executorNode = creation.Arguments[0] switch
         {
@@ -404,10 +404,12 @@ internal sealed class AstLowerer
             FunctionDeclarationNode function => function.Parameters,
             _ => null,
         };
-        if (parameters is null || parameters.Count < 2) return null;
-        return parameters[0].Name is IdentifierNode resolve && parameters[1].Name is IdentifierNode reject
-            ? (resolve, reject)
-            : null;
+        // One parameter (resolve only) is enough: the executor is still
+        // invoked with both bound settlers and ignores the second.
+        if (parameters is null || parameters.Count < 1) return null;
+        if (parameters[0].Name is not IdentifierNode resolve) return null;
+        IdentifierNode? reject = parameters.Count >= 2 && parameters[1].Name is IdentifierNode rejectId ? rejectId : null;
+        return (resolve, reject);
     }
 
     private static string UnquoteModuleSpecifier(string text) =>
@@ -4687,7 +4689,7 @@ internal sealed class AstLowerer
             throw new IrLoweringException(creation,
                 "Promise executor must be an inline function or named function declaration with plain resolve/reject identifier parameters (TR-034).");
         _executorParams[ids.Resolve] = true;
-        _executorParams[ids.Reject] = false;
+        if (ids.Reject is not null) _executorParams[ids.Reject] = false;
 
         IrOperand executor = LowerExpression(creation.Arguments[0]);
         IrOperand promise = EmitFsSpecialCall("$promiseNew");

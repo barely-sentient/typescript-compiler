@@ -71,6 +71,25 @@ public class BufferRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-043-A")]
+    public void BufferFromArrayCopiesElementBytes()
+    {
+        var image = Compile("""
+            function run() {
+                const b = Buffer.from([104, 105]);
+                const s = Buffer.from('AB');
+                s[0] = 67;
+                s[9] = 65;
+                return b[0] * 100000 + b[1] * 1000 + b.length * 100 + (s.toString() === 'CB' ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // bytes [104,105]; s[0] store writes 'C', out-of-range store ignored
+        Assert.Equal(10505201, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-043-B")]
     public void ReadFileSyncWithoutEncodingReturnsBuffer()
     {

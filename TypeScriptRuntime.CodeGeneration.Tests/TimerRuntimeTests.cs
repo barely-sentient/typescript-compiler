@@ -109,6 +109,26 @@ public class TimerRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-045-A")]
+    public void InlineAwaitOnTimerPromiseInsideConditionalResumes()
+    {
+        string output = TempPath("timer-await-inline");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ if (true) {{ await new Promise((res, rej) => setTimeout(res, 5)); }} fs.writeFileSync(\"{output}\", \"ok\"); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("ok", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-045-B")]
     public void NextTickRunsBeforeTimersWithArguments()
     {

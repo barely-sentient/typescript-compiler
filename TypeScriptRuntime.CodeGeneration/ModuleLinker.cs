@@ -77,8 +77,15 @@ public static class ModuleLinker
         int entryIndex = Visit(entryPath);
         _ = entryIndex;
 
-        foreach (LoadedModule module in modules)
-            CollectExports(module, modules, indexByPath);
+        // Fixpoint: re-export and export-all chains may need several passes
+        // before every module's exports are complete (residual cleanup).
+        for (int pass = 0; pass <= modules.Count; pass++)
+        {
+            int before = modules.Sum(m => m.Exports.Count);
+            foreach (LoadedModule module in modules)
+                CollectExports(module, modules, indexByPath);
+            if (modules.Sum(m => m.Exports.Count) == before) break;
+        }
 
         var pipeline = new IrLoweringPipeline();
         var lowered = new List<IrModule>();

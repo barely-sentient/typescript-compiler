@@ -87,6 +87,26 @@ public class ModuleLinkingTests
     }
 
     [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void ReExportChainResolvesThroughMiddleModule()
+    {
+        string dir = TempDir("mod-reexport");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts", "export function greet() { return \"via-lib\"; }\n");
+            File.WriteAllText(dir + "/mid.ts", "export { greet } from './lib';\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import { greet } from './mid';\n" +
+                "console.log(greet());\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("via-lib", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-047-B")]
     public void CliCompilesEntryFileToRunnableExecutable()
     {

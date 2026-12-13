@@ -2708,6 +2708,26 @@ public sealed class WindowsX64CodeGenerator
                 EmitJumpIfNotStringShaped(notStringLabel);
                 EmitJmp(dynDone);                        // strings: store ignored (sloppy mode)
                 MarkLocalLabel(notStringLabel);
+                // Buffer receivers (TR-043 residual): magic header -> byte store.
+                {
+                    string notBufferLabel = NewLocalLabel("dyn-store-notbuffer");
+                    EmitMovRegFromMem(Rax, ArrObjSlot);
+                    EmitRegReg(0x89, Rcx, Rax);
+                    Emit(0x48, 0x83, 0xE1, 0x07); // and rcx, 7
+                    EmitJccLocal(0x5, notBufferLabel);
+                    EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                    EmitMovRegImm64(Rdx, BufferMagic);
+                    EmitRegReg(0x39, Rcx, Rdx);
+                    EmitJccLocal(0x5, notBufferLabel); // header8 != buffer magic
+                    EmitMovRegFromMem(Rcx, DynKeySlot);
+                    EmitMovRegFromMemDisp(Rdx, Rax, 0);
+                    EmitRegReg(0x39, Rcx, Rdx);
+                    EmitJccLocal(0x3, dynDone); // jae done (out-of-range store ignored)
+                    EmitMovRegFromMem(Rdx, DynValueSlot);
+                    Emit(0x88, 0x94, 0x08); EmitInt32(16); // mov [rax+rcx+16], dl
+                    EmitJmp(dynDone);
+                    MarkLocalLabel(notBufferLabel);
+                }
                 EmitMovRegFromMem(Rax, DynKeySlot);
                 EmitMovMemFromReg(ArrTmpSlot, Rax);      // index
                 Emit(0x48, 0xFF, 0xC0);                  // inc rax (required)
@@ -3256,11 +3276,25 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegImm64(Rdx, 2);
             EmitRegReg(0x39, Rcx, Rdx);
             EmitJccLocal(0x4, rejectedLabel);          // je rejected
-            // Pending: drain microtasks until settled; empty queue = deadlock trap.
+            // Pending: drain microtasks until settled; when the microtask
+            // queue is empty but timers/nextTick may settle it, run the
+            // event loop (residual cleanup); no work left = deadlock trap.
+            string drainMtLabel = NewLocalLabel("await-drain-mt");
             EmitLeaString(Rcx, 0);
             EmitMovRegFromMemDisp(Rcx, Rcx, 16);       // mt head
             EmitRegReg(0x85, Rcx, Rcx);
-            EmitJccLocal(0x4, trapLabel);              // je trap (queue empty, still pending)
+            EmitJccLocal(0x5, drainMtLabel);           // jne drainMt
+            if (emitEventLoop)
+            {
+                EmitDrainEventLoop();
+                LoadIntOperand(operand, Rax, OperationName(instruction));
+                EmitMovRegFromMemDisp(Rcx, Rax, 16);   // state
+                EmitRegReg(0x85, Rcx, Rcx);
+                EmitJccLocal(0x4, trapLabel);          // je trap (still pending, no work left)
+            }
+            else EmitJmp(trapLabel);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(drainMtLabel);
             EmitDrainMicrotasks();
             EmitJmp(loopLabel);
 
@@ -6563,8 +6597,9 @@ public sealed class WindowsX64CodeGenerator
             LoadIntOperand(instruction.Arguments[0].Operand, Rax, OperationName(instruction));
             EmitMovMemFromReg(StrArgSlot, Rax);
             string trapLabel = NewLocalLabel("buf-from-trap");
+            string notStringLabel = NewLocalLabel("buf-from-notstring");
             string doneLabel = NewLocalLabel("buf-from-done");
-            EmitJumpIfNotStringShaped(trapLabel);
+            EmitJumpIfNotStringShaped(notStringLabel);
             switch (BufferEncodingOf(instruction))
             {
                 case "hex": EmitBufferFromHex(resultSlot); break;
@@ -6572,8 +6607,31 @@ public sealed class WindowsX64CodeGenerator
                 default: EmitBufferFromUtf8(resultSlot); break;
             }
             EmitJmp(doneLabel);
+            // Array input (residual cleanup): copy each element's low byte.
+            MarkLocalLabel(notStringLabel);
+            EmitMovRegFromMem(Rax, StrArgSlot);
+            EmitJumpIfNotHeapShaped(trapLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovMemFromReg(StrNum2Slot, Rcx); // element count
+            EmitAllocBufferSized(StrNum2Slot, resultSlot);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(StrNumSlot, Rax); // i = 0
+            string loopLabel = NewLocalLabel("buf-from-arr-loop");
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, StrArgSlot);
+            EmitMovRegFromMem(Rcx, StrNumSlot);
+            EmitMovRegFromMemDisp(Rdx, Rax, 0);
+            EmitRegReg(0x39, Rcx, Rdx); // cmp i, count
+            EmitJccLocal(0x3, doneLabel); // jae done
+            EmitMovRegFromMem(Rax, StrArgSlot);
+            EmitMovRegFromMem(Rcx, StrNumSlot);
+            Emit(0x0F, 0xB6, 0x94, 0xC8); EmitInt32(16); // movzx edx, byte [rax+rcx*8+16]
+            EmitMovRegFromMem(Rax, resultSlot);
+            Emit(0x88, 0x94, 0x08); EmitInt32(16);       // mov [rax+rcx+16], dl
+            EmitIncSlot("$strNum");
+            EmitJmp(loopLabel);
             MarkLocalLabel(trapLabel);
-            Emit(0x0F, 0x0B); // ud2: Buffer.from on a non-string (array inputs unsupported)
+            Emit(0x0F, 0x0B); // ud2: Buffer.from on a non-string/non-array value
             MarkLocalLabel(doneLabel);
         }
 

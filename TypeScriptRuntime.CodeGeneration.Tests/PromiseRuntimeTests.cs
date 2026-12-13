@@ -225,6 +225,28 @@ public class PromiseRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-034-D")]
+    public void SingleParameterExecutorResolvesPromise()
+    {
+        string output = TempPath("executor-single");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    new Promise(res => setTimeout(res, 1)).then(() => {{\n" +
+                $"        fs.writeFileSync(\"{output}\", \"resolved\");\n" +
+                "    });\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("resolved", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-D")]
     public void ExecutorThrowRejectsPromise()
     {
         string output = TempPath("executor-throw");
