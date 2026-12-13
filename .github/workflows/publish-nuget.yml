@@ -75,4 +75,16 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Push to NuGet.org
-        run: dotnet nuget push artifacts/*.nupkg --api-key ${{ steps.login.outputs.nuget-api-key }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+        shell: pwsh
+        run: |
+          $apiKey = "${{ steps.login.outputs.nuget-api-key }}"
+          if ([string]::IsNullOrWhiteSpace($apiKey)) {
+            throw "Trusted Publishing login produced no API key. Check the NUGET_USER secret and the nuget.org trusted-publishing policy for this repo/workflow."
+          }
+          $pkg = Get-ChildItem artifacts/*.nupkg | Select-Object -First 1
+          if (-not $pkg) {
+            Get-ChildItem -Recurse artifacts | ForEach-Object { Write-Host $_.FullName }
+            throw "No .nupkg found under artifacts/ (pack step output above)."
+          }
+          Write-Host "Pushing $($pkg.Name)"
+          dotnet nuget push $pkg.FullName --api-key $apiKey --source https://api.nuget.org/v3/index.json --skip-duplicate
