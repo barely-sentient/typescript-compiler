@@ -407,6 +407,26 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideFinallyRunsOnThrowAndNormalExits()
+    {
+        string output = TempPath("await-finally-susp");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = \"\"; try {{ await Promise.resolve(1); s += \"A\"; throw new Error(\"z\"); }} catch (e) {{ await Promise.resolve(2); s += \"C\"; }} finally {{ await Promise.resolve(3); s += \"F\"; }} s += \"E\"; fs.writeFileSync(\"{output}\", s); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("ACFE", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {

@@ -2375,12 +2375,12 @@ internal sealed class AstLowerer
                         // Try/catch segmentation (residual cleanup): try-body
                         // segments carry a catch target; segment lowering
                         // wraps them in a handler shim that transfers the
-                        // thrown value to the catch entry segment. Nested
-                        // try, try/finally without catch, suspensions in
-                        // finally, and returns in the try body abort.
+                        // thrown value to the catch entry segment; the finally
+                        // block segments on both exits. Nested try,
+                        // try/finally without catch, and returns in the try
+                        // body abort.
                         if (tryContexts.Count > 0) throw new SegmentAbortException();
                         if (tryStmt.Catch is null) throw new SegmentAbortException();
-                        if (tryStmt.FinallyBlock is not null && ContainsSusp(tryStmt.FinallyBlock)) throw new SegmentAbortException();
                         if (ContainsTryNode(tryStmt.Block) || ContainsTryNode(tryStmt.Catch.Body)
                             || (tryStmt.FinallyBlock is not null && ContainsTryNode(tryStmt.FinallyBlock))) throw new SegmentAbortException();
                         if (ContainsReturnNode(tryStmt.Block)) throw new SegmentAbortException();
@@ -2409,7 +2409,7 @@ internal sealed class AstLowerer
                         if (tryStmt.FinallyBlock is not null)
                         {
                             int finallySegIndex = segments.Count;
-                            cur.Add(tryStmt.FinallyBlock);
+                            ProcessStmt(tryStmt.FinallyBlock);
                             PlanSegment finExit = CloseCurrent(PlanEndKind.Jump);
                             int afterSeg = segments.Count;
                             normalExit.JumpTarget = finallySegIndex;

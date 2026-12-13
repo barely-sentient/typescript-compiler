@@ -274,6 +274,33 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorSuspensionInsideFinallyOnBothExits()
+    {
+        var image = Compile("""
+            function* g() { try { yield 1; throw 5; } catch (e) { yield e; } finally { yield 77; } yield 3; }
+            function* h() { try { yield 1; } catch (e) { yield 9; } finally { yield 7; } yield 3; }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const d = it.next();
+                const it2 = h();
+                const p = it2.next();
+                const q = it2.next();
+                const r = it2.next();
+                return a.value * 100000000 + b.value * 1000000 + c.value * 10000 + d.value * 100
+                    + p.value * 10000 + q.value * 100 + r.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // g: 1,5,77,3 ; h: 1,7,3 (finally suspends on the normal exit too)
+        Assert.Equal(1L * 100000000 + 5L * 1000000 + 77L * 10000 + 3L * 100 + 1L * 10000 + 7L * 100 + 3, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void GeneratorYieldsAndThrowsInsideTryCatch()
     {
         var image = Compile("""
