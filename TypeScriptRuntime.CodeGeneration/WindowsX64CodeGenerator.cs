@@ -3465,6 +3465,54 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        /// <summary>Argument loads for indirect callees whose parameter classes
+        /// are unknown at the call site (residual cleanup): in addition to the
+        /// operand-inferred plans, shadow-load each register argument into
+        /// BOTH banks by position, so uniform int or uniform float signatures
+        /// bind correctly either way. Int shadows use xmm5 as the conversion
+        /// temp so float argument registers are never clobbered.</summary>
+        private void LoadRegisterArgumentsDual(IrInstruction instruction, IReadOnlyList<ArgPlan> plans, int overallOffset)
+        {
+            LoadRegisterArguments(instruction, plans);
+            int[] intRegs = [Rcx, Rdx, R8, R9];
+            string op = OperationName(instruction);
+            // Int bank by overall position (xmm5 temp for float conversions
+            // so float argument registers survive until the float loop).
+            for (int i = 0; i < plans.Count; i++)
+            {
+                if (plans[i].IsStack) continue;
+                int intPos = overallOffset + i;
+                if (intPos > 3) continue;
+                if (plans[i].IsFloat)
+                {
+                    LoadFloatOperand(instruction.Arguments[i].Operand, 5, op);
+                    Emit(0xF2, Rex(w: true, r: intRegs[intPos] >= 8), 0x0F, 0x2C, ModRm(3, intRegs[intPos], 5)); // cvttsd2si
+                }
+                else if (plans[i].ClassIndex != intPos)
+                {
+                    LoadIntOperand(instruction.Arguments[i].Operand, intRegs[intPos], op);
+                }
+            }
+            // Float bank by explicit position, descending so position reloads
+            // never clobber a later argument's sequence-placed register:
+            // xmm[i] ends holding argument i's float conversion. (Mixed
+            // int-before-float signatures on indirect callees would need
+            // identity dispatch; uniform signatures are exact.)
+            for (int i = plans.Count - 1; i >= 0; i--)
+            {
+                if (plans[i].IsStack || i > 3) continue;
+                if (plans[i].IsFloat)
+                {
+                    if (plans[i].ClassIndex != i)
+                        LoadFloatOperand(instruction.Arguments[i].Operand, i, op);
+                }
+                else
+                {
+                    LoadFloatConverted(instruction.Arguments[i].Operand, i, op);
+                }
+            }
+        }
+
         private static int CallFrameSubAmount(IReadOnlyList<ArgPlan> plans) =>
             Align16(32 + plans.Count(p => p.IsStack) * 8);
 
@@ -8981,7 +9029,10 @@ public sealed class WindowsX64CodeGenerator
             }
 
             var plans = PlanArguments(instruction, overallOffset: 0, intClassStart: 0);
-            LoadRegisterArguments(instruction, plans);
+            if (directTarget is null)
+                LoadRegisterArgumentsDual(instruction, plans, overallOffset: 0);
+            else
+                LoadRegisterArguments(instruction, plans);
             int subAmount = CallFrameSubAmount(plans);
             EmitStackArguments(instruction, plans, subAmount);
 
@@ -12258,7 +12309,10 @@ public sealed class WindowsX64CodeGenerator
                 if (overallOffset == 1)
                     LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
                 var plans = PlanArguments(instruction, overallOffset, overallOffset);
-                LoadRegisterArguments(instruction, plans);
+                if (directName is null)
+                    LoadRegisterArgumentsDual(instruction, plans, overallOffset);
+                else
+                    LoadRegisterArguments(instruction, plans);
                 int subAmount = CallFrameSubAmount(plans);
                 EmitStackArguments(instruction, plans, subAmount);
 

@@ -151,6 +151,27 @@ public class ModuleLinkingTests
 
     [Fact]
     [SpecificationTest("TR-047-A")]
+    public void NamespaceCallsPassAnnotatedNumberArguments()
+    {
+        string dir = TempDir("mod-ns-args");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts",
+                "export function f(a: number, b: number) { return a * 1000 + b; }\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import * as ns from './lib';\n" +
+                "const g = ns.f;\n" +
+                "console.log(`${ns.f(5, 6)},${g(5, 6)}`);\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("5006,5006", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
     public void ImportedConstValuesResolveAndStayLive()
     {
         string dir = TempDir("mod-consts");
