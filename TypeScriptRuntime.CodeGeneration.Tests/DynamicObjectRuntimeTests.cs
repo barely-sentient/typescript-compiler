@@ -101,6 +101,28 @@ public class DynamicObjectRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-037-B")]
+    public void PlainFunctionsAndArrowsCalledAsMethodsDoNotShiftArguments()
+    {
+        var image = Compile("""
+            function add(a, b) { return a * 1000 + b; }
+            function sum5(a, b, c, d, e) { return a * 10000 + b * 1000 + c * 100 + d * 10 + e; }
+            function run() {
+                const o = { x: 5 };
+                o.plain = add;
+                o.arrow = (a, b) => a * 1000 + b;
+                const lit = { m: add };
+                const args = [1, 2, 3, 4, 5];
+                return o.plain(3, 4) * 1000000 + o.arrow(3, 4) * 1000 + lit.m(3, 4) + o.plain(...[7, 8]) * 100000000 + sum5(...args) * 100;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // plain 3004 *10^6 + arrow 3004 *10^3 + lit 3004 + spread(7,8)=7008 *10^8 + sum5 12345*100
+        Assert.Equal(3004L * 1000000 + 3004L * 1000 + 3004 + 7008L * 100000000 + 12345L * 100, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-037-A")]
     public void DynamicAccessOnPrimitivesMissesSafely()
     {

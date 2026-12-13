@@ -11830,6 +11830,29 @@ public sealed class WindowsX64CodeGenerator
         }
 
 
+        /// <summary>Jump to <paramref name="expectsThisLabel"/> when the code
+        /// pointer parked in $arrTmp is a $this-first function (class methods,
+        /// constructors, generator dispatchers). Plain functions and arrows
+        /// called as methods take explicit arguments from overall offset 0
+        /// instead of shifting behind `this` (residual cleanup).</summary>
+        private void EmitJumpIfCallableExpectsThis(string expectsThisLabel)
+        {
+            foreach ((string name, IrFunction callee) in functionsByName)
+            {
+                // $this-first functions (methods/ctors/dispatchers) and plain
+                // functions whose bodies use `this` (their prologue parks rcx
+                // into the $this slot, TR-037) both expect the receiver in rcx.
+                bool expectsThis = callee.Parameters.Count > 0 && callee.Parameters[0].Name == "$this"
+                    || callee.AllInstructions.Any(i => i.Name == "$this"
+                        && i.Opcode is IrOpcode.LoadVariable or IrOpcode.StoreVariable);
+                if (!expectsThis) continue;
+                EmitLeaFunction(Rax, name);
+                Emit(0x48, 0x3B, 0x84, 0x24); // cmp rax, [rsp + disp32] ($arrTmp; mod=10)
+                EmitInt32(ArrTmpSlot);
+                EmitJccLocal(0x4, expectsThisLabel); // je expectsThis
+            }
+        }
+
         private void EmitMethodCall(IrInstruction instruction)
         {
             if (instruction.Left is null || instruction.MethodName is null) throw Unsupported(instruction);
@@ -11892,9 +11915,24 @@ public sealed class WindowsX64CodeGenerator
                         int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
                         LoadIntOperand(objOperand, Rax, op);
                         EmitMovRegFromMemDisp(Rax, Rax, disp);
+                        // Unwrap closure-valued fields like the dyn path.
+                        string spreadFieldLegacyLabel = NewLocalLabel("spread-field-method-legacy");
+                        string spreadFieldReadyLabel = NewLocalLabel("spread-field-method-ready");
+                        EmitMovRegFromMemDisp(Rcx, Rax, 0);
+                        EmitMovRegImm64(Rdx, 2);
+                        EmitRegReg(0x39, Rcx, Rdx);
+                        EmitJccLocal(0x5, spreadFieldLegacyLabel);
+                        EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                        EmitRegReg(0x39, Rcx, Rdx);
+                        EmitJccLocal(0x5, spreadFieldLegacyLabel);
+                        EmitMovRegFromMemDisp(R10, Rax, 24);        // closure env
+                        EmitMovRegFromMemDisp(Rax, Rax, 16);        // closure code
+                        EmitJmp(spreadFieldReadyLabel);
+                        MarkLocalLabel(spreadFieldLegacyLabel);
+                        if (_slotOffsets.TryGetValue("$envSelf", out int spreadFieldEnvOff))
+                            EmitMovRegFromMem(R10, spreadFieldEnvOff);
+                        MarkLocalLabel(spreadFieldReadyLabel);
                         EmitMovMemFromReg(ArrTmpSlot, Rax);
-                        if (_slotOffsets.TryGetValue("$envSelf", out int fixedEnvOff))
-                            EmitMovRegFromMem(R10, fixedEnvOff);
                     }
                     else
                     {
@@ -11968,8 +12006,25 @@ public sealed class WindowsX64CodeGenerator
                     && functionsByName.TryGetValue(directName, out var spreadCallee)
                     ? spreadCallee.Parameters.Select(p => TypeOfRuntime(p.Type)).ToArray()
                     : null;
-                EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1, spreadParamClasses);
-                EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
+                if (directName is null)
+                {
+                    // Plain functions/arrows called as methods take spread
+                    // arguments from overall offset 0 (no `this` shift).
+                    string spreadThisLabel = NewLocalLabel("spread-method-this");
+                    string spreadCallLabel = NewLocalLabel("spread-method-call");
+                    EmitJumpIfCallableExpectsThis(spreadThisLabel);
+                    EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0, spreadParamClasses);
+                    EmitJmp(spreadCallLabel);
+                    MarkLocalLabel(spreadThisLabel);
+                    EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1, spreadParamClasses);
+                    EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
+                    MarkLocalLabel(spreadCallLabel);
+                }
+                else
+                {
+                    EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1, spreadParamClasses);
+                    EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
+                }
                 if (directName is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
                 EmitSubRsp(544); // fixed spread frame: stack args were placed at this depth
                 if (directName is not null)
@@ -12008,6 +12063,24 @@ public sealed class WindowsX64CodeGenerator
                     int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
                     LoadIntOperand(objOperand, Rax, OperationName(instruction));
                     EmitMovRegFromMemDisp(Rax, Rax, disp);
+                    // Function-valued fields may hold closures (capturing
+                    // arrows/functions): unwrap {code, env} like the dyn path.
+                    string fieldLegacyLabel = NewLocalLabel("field-method-legacy");
+                    string fieldReadyLabel = NewLocalLabel("field-method-ready");
+                    EmitMovRegFromMemDisp(Rcx, Rax, 0);
+                    EmitMovRegImm64(Rdx, 2);
+                    EmitRegReg(0x39, Rcx, Rdx);
+                    EmitJccLocal(0x5, fieldLegacyLabel);        // jne legacy (raw code pointer)
+                    EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                    EmitRegReg(0x39, Rcx, Rdx);
+                    EmitJccLocal(0x5, fieldLegacyLabel);        // jne legacy
+                    EmitMovRegFromMemDisp(R10, Rax, 24);        // closure env
+                    EmitMovRegFromMemDisp(Rax, Rax, 16);        // closure code
+                    EmitJmp(fieldReadyLabel);
+                    MarkLocalLabel(fieldLegacyLabel);
+                    if (_slotOffsets.TryGetValue("$envSelf", out int fieldEnvOff))
+                        EmitMovRegFromMem(R10, fieldEnvOff); // caller env for raw function values
+                    MarkLocalLabel(fieldReadyLabel);
                     EmitMovMemFromReg(ArrTmpSlot, Rax); // park code pointer across argument loads
                 }
                 else
@@ -12126,41 +12199,64 @@ public sealed class WindowsX64CodeGenerator
                 }
             }
 
-            LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
-            var plans = PlanArguments(instruction, overallOffset: 1, intClassStart: 1);
-            LoadRegisterArguments(instruction, plans);
-            int subAmount = CallFrameSubAmount(plans);
-            EmitStackArguments(instruction, plans, subAmount);
+            // Emit one argument-load + call tail. $this-first callees receive
+            // `this` as overall argument 0 (offset 1); plain functions and
+            // arrows called as methods receive explicit arguments from
+            // offset 0 (residual cleanup). Direct callees are known
+            // $this-first methods/statics (offset 1); indirect callees are
+            // discriminated by code-pointer identity against the module's
+            // $this-first functions.
+            void EmitMethodCallTail(int overallOffset)
+            {
+                if (overallOffset == 1)
+                    LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
+                var plans = PlanArguments(instruction, overallOffset, overallOffset);
+                LoadRegisterArguments(instruction, plans);
+                int subAmount = CallFrameSubAmount(plans);
+                EmitStackArguments(instruction, plans, subAmount);
 
-            // Method activations receive the caller's environment in r10 (TR-036);
-            // closure env was already loaded by the dynamic find above.
-            if (directName is not null && _slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
-                EmitMovRegFromMem(R10, methodEnvOff);
-            if (directName is null && layout is not null && layout.Fields.Contains(instruction.MethodName)
-                && _slotOffsets.TryGetValue("$envSelf", out int fixedEnvOff2))
-                EmitMovRegFromMem(R10, fixedEnvOff2);
-            if (directName is null) EmitMovRegFromMem(Rax, ArrTmpSlot);
+                // Method activations receive the caller's environment in r10 (TR-036);
+                // closure env was already loaded by the dynamic find above (the
+                // layout-field unwrap sets r10 itself now, so no reload here).
+                if (directName is not null && _slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
+                    EmitMovRegFromMem(R10, methodEnvOff);
+                if (directName is null) EmitMovRegFromMem(Rax, ArrTmpSlot);
 
-            EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
+                EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
+                if (directName is not null)
+                {
+                    Emit(0xE8);
+                    _callFixups.Add((_code.Count, directName));
+                    EmitInt32(0);
+                }
+                else
+                {
+                    Emit(0xFF, 0xD0); // call rax (function-valued field, TR-018)
+                }
+                EmitAddRsp(subAmount);
+
+                if (instruction.Result is not null)
+                {
+                    int resultOffset = SlotOffset(instruction.Result);
+                    bool calleeReturnsFloat = directName is not null
+                        && TypeOfRuntime(functionsByName[directName].ReturnType) == NumType.Float;
+                    if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                    else EmitMovMemFromReg(resultOffset, Rax);
+                }
+            }
+
             if (directName is not null)
             {
-                Emit(0xE8);
-                _callFixups.Add((_code.Count, directName));
-                EmitInt32(0);
+                EmitMethodCallTail(1);
             }
             else
             {
-                Emit(0xFF, 0xD0); // call rax (function-valued field, TR-018)
-            }
-            EmitAddRsp(subAmount);
-
-            if (instruction.Result is not null)
-            {
-                int resultOffset = SlotOffset(instruction.Result);
-                bool calleeReturnsFloat = directName is not null
-                    && TypeOfRuntime(functionsByName[directName].ReturnType) == NumType.Float;
-                if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
-                else EmitMovMemFromReg(resultOffset, Rax);
+                string expectsThisLabel = NewLocalLabel("method-this");
+                EmitJumpIfCallableExpectsThis(expectsThisLabel);
+                EmitMethodCallTail(0);
+                EmitJmp(callDoneLabel);
+                MarkLocalLabel(expectsThisLabel);
+                EmitMethodCallTail(1);
             }
             MarkLocalLabel(callDoneLabel);
         }
