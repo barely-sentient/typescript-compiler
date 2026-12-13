@@ -236,6 +236,19 @@ internal sealed class AstLowerer
                 stack.Add(node);
                 if ((node is MethodDefinitionNode or ConstructorDefinitionNode) && classStack.Count > 0)
                     _classOfFunction[node] = classStack[^1];
+                // Arrow-this capture (P3.14): arrows using `this` read a
+                // synthetic heap cell owned by the nearest non-arrow function.
+                if (node is ArrowFunctionExpressionNode arrowNode && BodyUsesThis(arrowNode.Body))
+                {
+                    for (int si = stack.Count - 2; si >= 0; si--)
+                    {
+                        if (stack[si] is ArrowFunctionExpressionNode) continue;
+                        _heapSlots.Add("$arrowThis");
+                        AddOwnSynthetic(stack[si], "$arrowThis");
+                        _arrowThisOwners.Add(stack[si]);
+                        break;
+                    }
+                }
             }
             if (node is IdentifierNode && _declByNode.ContainsKey(node))
                 enclosingByDeclNode[node] = stack.Count > 0 ? stack[^1] : null;
@@ -517,6 +530,8 @@ internal sealed class AstLowerer
     {
         AstNode? ownerClass = _classOfFunction.GetValueOrDefault(node);
         AstNode? prevClass = _currentClass;
+        AstNode? prevFunction = _currentFunctionNode;
+        _currentFunctionNode = node;
         _currentClass = ownerClass;
         switch (node)
         {
@@ -551,11 +566,16 @@ internal sealed class AstLowerer
                 _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(arrow, isMain: false);
                 SetupParameters(arrow.Parameters);
-                LowerFunctionBody(arrow.IsAsync, () =>
+                _arrowDepth++;
+                try
                 {
-                    if (arrow.Body is BlockNode blockBody) LowerBody(blockBody);
-                    else EmitReturn(LowerExpression(arrow.Body));
-                }, arrow, arrow.Body as BlockNode);
+                    LowerFunctionBody(arrow.IsAsync, () =>
+                    {
+                        if (arrow.Body is BlockNode blockBody) LowerBody(blockBody);
+                        else EmitReturn(LowerExpression(arrow.Body));
+                    }, arrow, arrow.Body as BlockNode);
+                }
+                finally { _arrowDepth--; }
                 break;
             case MethodDefinitionNode method:
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
@@ -593,6 +613,7 @@ internal sealed class AstLowerer
                 throw new IrLoweringException(node, $"Node kind {node.Kind} is not a function-like node.");
         }
         _currentClass = prevClass;
+        _currentFunctionNode = prevFunction;
         FinishFunction();
     }
 
@@ -862,6 +883,9 @@ internal sealed class AstLowerer
     private readonly HashSet<AstNode> _generatorFns = new(ReferenceEqualityComparer.Instance);
     private int _genSegmentCounter;
     private GenSegmentMode _genMode;
+    private int _arrowDepth;
+    private AstNode? _currentFunctionNode;
+    private readonly HashSet<AstNode> _arrowThisOwners = new(ReferenceEqualityComparer.Instance);
     private string? _genFieldSlot;
     private string? _genHandlerSlot;
 
@@ -4650,7 +4674,9 @@ internal sealed class AstLowerer
             case ThisNode:
             {
                 string result = _builder.NewRegister();
-                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = result, Name = "$this" });
+                // Inside arrows, `this` is the lexical capture cell (P3.14).
+                string thisSlot = _arrowDepth > 0 ? "$arrowThis" : "$this";
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = result, Name = thisSlot });
                 return IrOperand.Register(result);
             }
             case SuperNode:
@@ -4874,7 +4900,11 @@ internal sealed class AstLowerer
             case FunctionExpressionNode or ArrowFunctionExpressionNode:
             {
                 var codeOperand = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
-                return _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+                IrOperand arrowValue = _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+                if (node is ArrowFunctionExpressionNode arrowExpr && BodyUsesThis(arrowExpr.Body)
+                    && (_arrowDepth > 0 || (_currentFunctionNode is not null && _arrowThisOwners.Contains(_currentFunctionNode))))
+                    EmitArrowThisCapture();
+                return arrowValue;
             }
             case ClassExpressionNode classExpr:
             {
@@ -4971,6 +5001,21 @@ internal sealed class AstLowerer
         || identifier.Name.StartsWith("catchTemp", StringComparison.Ordinal)
             ? EmitLoadSlotOperand("$" + identifier.Name)
             : LowerIdentifierFromDecl(ResolveDecl(identifier));
+
+    /// <summary>Seed the lexical-this capture cell at arrow creation time
+    /// (P3.14): the cell lives in the shared closure env and is owned
+    /// (fresh per activation) by the enclosing non-arrow function.</summary>
+    private void EmitArrowThisCapture()
+    {
+        string envReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = envReg, Name = "$envSelf" });
+        string cellReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = cellReg, Left = IrOperand.Register(envReg), Name = "$arrowThis" });
+        string thisReg = _builder.NewRegister();
+        string enclosingSlot = _arrowDepth > 0 ? "$arrowThis" : "$this";
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadVariable, Result = thisReg, Name = enclosingSlot });
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(cellReg), Name = "value", Right = IrOperand.Register(thisReg) });
+    }
 
     /// <summary>Materialize a function value as a closure object {code, env}
     /// capturing the current environment (TR-036).</summary>

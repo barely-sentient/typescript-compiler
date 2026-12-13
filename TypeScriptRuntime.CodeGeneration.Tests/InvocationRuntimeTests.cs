@@ -56,6 +56,34 @@ public class InvocationRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-018-A")]
+    public void ArrowFunctionsCaptureLexicalThis()
+    {
+        var image = Compile("""
+            class C {
+                constructor() { this.x = 7; }
+                immediate() { const f = () => this.x; return f(); }
+                detached() { return () => this.x; }
+                nested() { const g = () => () => this.x; return g()(); }
+                later() { const f = () => this.x; this.x = 42; return f(); }
+            }
+            function f2(a) { const g = () => this.x + a; return g(); }
+            function run() {
+                const c = new C();
+                const detached = c.detached();
+                const o = { x: 5 };
+                o.m = f2;
+                return c.immediate() * 100000 + detached() * 10000 + c.nested() * 1000
+                    + c.later() * 10 + o.m(3);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // 7, 7 (detached), 9? no: nested x=7 -> digits: 7*100000 + 7*10000 + 7*1000 + 42*10 + 8
+        Assert.Equal(700000 + 70000 + 7000 + 420 + 8, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-018-A")]
     public void PlainFunctionUsingThisBindsReceiverBeforeArguments()
     {
         var image = Compile("""
