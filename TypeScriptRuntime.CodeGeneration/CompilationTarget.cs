@@ -46,6 +46,19 @@ public sealed class WindowsX64Backend : IExecutableBackend
     public byte[] EmitExecutable(IrModule module) => WindowsPeEmitter.Emit(_importGenerator.Compile(module));
 }
 
+/// <summary>The Linux x64 backend (TR-049): same code generation in Linux
+/// mode (extern calls route to syscall thunks) wrapped in an ELF64 image.</summary>
+public sealed class LinuxX64Backend : IExecutableBackend
+{
+    private readonly WindowsX64CodeGenerator _generator = new(linuxTarget: true);
+
+    public string TargetName => "linux";
+
+    public MachineCodeImage Compile(IrModule module) => _generator.Compile(module);
+
+    public byte[] EmitExecutable(IrModule module) => LinuxElfEmitter.Emit(_generator.Compile(module));
+}
+
 /// <summary>
 /// Registry of compilation-target backends by name (TR-013). Names compare
 /// case-insensitively; registering a second backend under the same name
@@ -58,11 +71,13 @@ public sealed class CompilationTargetRegistry
     /// <summary>Registered target names (as registered, first-seen casing).</summary>
     public IEnumerable<string> TargetNames => _backends.Keys;
 
-    /// <summary>The default registry: the Windows x64 backend under "windows".</summary>
+    /// <summary>The default registry: the Windows x64 backend under "windows"
+    /// and the Linux x64 backend under "linux" (TR-049).</summary>
     public static CompilationTargetRegistry CreateDefault()
     {
         var registry = new CompilationTargetRegistry();
         registry.Register(new WindowsX64Backend());
+        registry.Register(new LinuxX64Backend());
         return registry;
     }
 

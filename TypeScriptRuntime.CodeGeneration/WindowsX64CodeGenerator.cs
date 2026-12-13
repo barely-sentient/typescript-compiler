@@ -75,6 +75,7 @@ public sealed class WindowsX64CodeGenerator
 
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
+    private readonly bool _linuxMode;
 
     /// <param name="importExternCalls">
     /// False (default): extern calls go through the bound absolute pointer
@@ -82,17 +83,24 @@ public sealed class WindowsX64CodeGenerator
     /// placeholders recorded in <see cref="MachineCodeImage.ExternCallSites"/>
     /// for PE import emission (TR-016).
     /// </param>
-    public WindowsX64CodeGenerator(SdkExternBinder? binder = null, bool importExternCalls = false)
+    /// <param name="linuxTarget">
+    /// True: Linux ELF mode (TR-049) — extern calls go to per-API syscall
+    /// thunks appended to the image; no host binder resolution happens.
+    /// </param>
+    public WindowsX64CodeGenerator(SdkExternBinder? binder = null, bool importExternCalls = false, bool linuxTarget = false)
     {
         _binder = binder ?? new SdkExternBinder();
         _importExternCalls = importExternCalls;
+        _linuxMode = linuxTarget;
     }
 
     public MachineCodeImage Compile(IrModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
         var returnTypes = module.Functions.ToDictionary(f => f.Name, f => f, StringComparer.Ordinal);
-        var (externBindings, externImports) = ResolveExterns(module, returnTypes);
+        var (externBindings, externImports) = _linuxMode
+            ? (new Dictionary<string, IntPtr>(StringComparer.Ordinal), new Dictionary<string, SdkExternInfo>(StringComparer.Ordinal))
+            : ResolveExterns(module, returnTypes);
         var externCallSites = new List<ExternCallSite>();
         var classLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
         var thisLayoutsByFunction = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
@@ -204,7 +212,7 @@ public sealed class WindowsX64CodeGenerator
         // function's inferred slot types.
         var signatureByFunction = new Dictionary<string, (bool ExpectsThisParam, bool ExpectsThisAny, NumType[] Classes, bool ReturnsFloat)>(StringComparer.Ordinal);
         var compilers = module.Functions.Select(function => new FunctionCompiler(
-            function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts,
+            function, returnTypes, externBindings, _importExternCalls, _linuxMode, _binder, classLayouts,
             thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers, moduleUsesTimers, envFields, envValueTypes, protoSlotByClass,
             envFieldLayouts, stringReturningFunctions, signatureByFunction)).ToList();
         foreach (var analysing in compilers) analysing.AnalyseLayouts();
@@ -315,6 +323,23 @@ public sealed class WindowsX64CodeGenerator
             total += bytes.Length;
         }
 
+        // Linux (TR-049): append per-API syscall thunks after the functions,
+        // in first-use order, so rel32 binder calls resolve like functions.
+        var thunkBlobs = new List<(string Name, byte[] Bytes)>();
+        if (_linuxMode)
+        {
+            var seenThunks = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (_, calls, _) in compiled)
+                foreach ((_, string target) in calls)
+                    if (target.StartsWith("$thunk$", StringComparison.Ordinal) && seenThunks.Add(target))
+                    {
+                        byte[] thunkBytes = LinuxThunks.Build(target["$thunk$".Length..]);
+                        thunkBlobs.Add((target, thunkBytes));
+                        offsets[target] = total;
+                        total += thunkBytes.Length;
+                    }
+        }
+
         int blobBytesTotal = blobs.Sum(b => b.Length);
         var blob = new byte[total + blobBytesTotal];
         var blobOffsets = new int[blobs.Count];
@@ -347,6 +372,11 @@ public sealed class WindowsX64CodeGenerator
                 if (blobIndex == 0) handlerLeaDispOffsets.Add(absolutePatch);
             }
             cursor += bytes.Length;
+        }
+        foreach ((_, byte[] thunkBytes) in thunkBlobs)
+        {
+            thunkBytes.CopyTo(blob, cursor);
+            cursor += thunkBytes.Length;
         }
         return new MachineCodeImage(blob, offsets, externBindings, externImports, externCallSites,
             hasHandlerBlob: true, handlerLeaDispOffsets: handlerLeaDispOffsets);
@@ -557,6 +587,7 @@ public sealed class WindowsX64CodeGenerator
         Dictionary<string, IrFunction> functionsByName,
         Dictionary<string, IntPtr> externBindings,
         bool importExternCalls,
+        bool linuxMode,
         SdkExternBinder binder,
         Dictionary<string, AllocLayout> classLayouts,
         Dictionary<string, AllocLayout> thisLayoutsByFunction,
@@ -571,6 +602,10 @@ public sealed class WindowsX64CodeGenerator
         IReadOnlyDictionary<string, (bool ExpectsThisParam, bool ExpectsThisAny, NumType[] Classes, bool ReturnsFloat)> signatureByFunction)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
+
+        /// <summary>Standalone-executable behavior (PE imports or Linux ELF):
+        /// process-exit paths are taken, unlike in-process hosting.</summary>
+        private bool StandaloneExecutable => importExternCalls || linuxMode;
 
         public IReadOnlyDictionary<string, AllocLayout> SlotLayoutsSnapshot => _slotLayouts;
 
@@ -2096,7 +2131,15 @@ public sealed class WindowsX64CodeGenerator
         /// Caller owns shadow-space sub/add around this helper.</summary>
         private void EmitBinderCall(string externName)
         {
-            if (importExternCalls)
+            if (linuxMode)
+            {
+                // Linux (TR-049): rel32 call to the per-API syscall thunk
+                // appended at assembly time (patched like function calls).
+                Emit(0xE8);
+                _callFixups.Add((_code.Count, "$thunk$" + externName));
+                EmitInt32(0);
+            }
+            else if (importExternCalls)
             {
                 Emit(0xFF, 0x15); // call qword ptr [rip + disp32]
                 ExternCallSites.Add(new ExternCallSite(externName, _code.Count));
@@ -9522,7 +9565,7 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaString(Rax, internStringBlob("\n"));
             EmitMovMemFromReg(strSlot, Rax);
             EmitWriteStderrUtf16(strSlot);
-            if (importExternCalls)
+            if (StandaloneExecutable)
             {
                 // Standalone executables exit nonzero like Node (TR-048);
                 // in-process hosts must not be terminated.
@@ -9883,7 +9926,7 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(StrArgSlot, Rax);
                 EmitWriteStderrUtf16(StrArgSlot);
                 MarkLocalLabel(skipWriteLabel);
-                if (importExternCalls)
+                if (StandaloneExecutable)
                 {
                     EmitMovRegImm64(Rcx, 1);
                     Emit(0x48, 0x83, 0xEC, 0x20);
@@ -10188,6 +10231,12 @@ public sealed class WindowsX64CodeGenerator
                     _callFixups.Add((_code.Count, directTarget));
                     EmitInt32(0);
                 }
+                else if (directTarget is not null && linuxMode)
+                {
+                    Emit(0xE8);
+                    _callFixups.Add((_code.Count, "$thunk$" + directTarget));
+                    EmitInt32(0);
+                }
                 else if (directTarget is not null && externBindings.TryGetValue(directTarget, out IntPtr externAddress))
                 {
                     if (importExternCalls)
@@ -10361,6 +10410,12 @@ public sealed class WindowsX64CodeGenerator
             {
                 Emit(0xE8);                   // call rel32
                 _callFixups.Add((_code.Count, directTarget));
+                EmitInt32(0);
+            }
+            else if (directTarget is not null && linuxMode)
+            {
+                Emit(0xE8);                   // call rel32 (Linux syscall thunk, TR-049)
+                _callFixups.Add((_code.Count, "$thunk$" + directTarget));
                 EmitInt32(0);
             }
             else if (directTarget is not null && externBindings.TryGetValue(directTarget, out IntPtr externAddress))

@@ -1,0 +1,101 @@
+using System.Buffers.Binary;
+using Specman.Testing;
+using TypeScriptRuntime.IntermediateRepresentation;
+using TypeScriptRuntime.Parsing;
+
+namespace TypeScriptRuntime.CodeGeneration.Tests;
+
+/// <summary>Linux ELF emission (TR-049): structural verification of the
+/// ELF64 image, _start contract, and syscall thunk emission. Execution is
+/// verified on Linux hosts; this Windows-hosted loop checks bytes.</summary>
+public class ElfEmissionTests
+{
+    private static IrModule Lower(string source) =>
+        new IrLoweringPipeline().Lower(AstParser.Parse(source));
+
+    private static byte[] EmitLinux(string source) =>
+        new CompilerDriver().EmitExecutable(Lower(source), "linux");
+
+    [Fact]
+    [SpecificationTest("TR-049-A")]
+    public void LinuxTargetEmitsValidElf64Header()
+    {
+        byte[] elf = EmitLinux("console.log(\"hi\");");
+
+        Assert.Equal(0x7F, elf[0]);
+        Assert.Equal((byte)'E', elf[1]);
+        Assert.Equal((byte)'L', elf[2]);
+        Assert.Equal((byte)'F', elf[3]);
+        Assert.Equal(2, elf[4]); // ELFCLASS64
+        Assert.Equal(1, elf[5]); // little-endian
+        Assert.Equal(1, elf[6]); // version
+        Assert.Equal(2, BinaryPrimitives.ReadUInt16LittleEndian(elf.AsSpan(16)));   // ET_EXEC
+        Assert.Equal(0x3E, BinaryPrimitives.ReadUInt16LittleEndian(elf.AsSpan(18))); // EM_X86_64
+        ulong entry = BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(24));
+        Assert.Equal(0x400000UL + 120, entry);
+        Assert.Equal(64UL, BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(32))); // e_phoff
+
+        // One PT_LOAD, RWX, covering the whole file at 0x400000.
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(elf.AsSpan(64)));
+        Assert.Equal(7u, BinaryPrimitives.ReadUInt32LittleEndian(elf.AsSpan(68)));
+        Assert.Equal(0UL, BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(72)));
+        Assert.Equal(0x400000UL, BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(80)));
+        Assert.Equal((ulong)elf.Length, BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(96)));
+        Assert.Equal((ulong)elf.Length, BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(104)));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-B")]
+    public void StartStubStashesStackAndExitsViaSyscall()
+    {
+        byte[] elf = EmitLinux("console.log(\"hi\");");
+
+        // _start at file offset 120: lea rax,[rip+blob]; mov [rax+48],rsp;
+        // and rsp,-16; sub rsp,32; call $main; mov edi,eax; mov eax,60; syscall
+        Assert.Equal(new byte[] { 0x48, 0x8D, 0x05 }, elf.AsSpan(120, 3).ToArray());
+        Assert.Equal(new byte[] { 0x48, 0x89, 0x60, 0x30 }, elf.AsSpan(127, 4).ToArray());
+        Assert.Equal(new byte[] { 0x48, 0x83, 0xE4, 0xF0 }, elf.AsSpan(131, 4).ToArray());
+        Assert.Equal(new byte[] { 0x48, 0x83, 0xEC, 0x20 }, elf.AsSpan(135, 4).ToArray());
+        Assert.Equal((byte)0xE8, elf[139]);
+        int callDisp = BinaryPrimitives.ReadInt32LittleEndian(elf.AsSpan(140));
+        // Call target = next-instruction VA (0x400000+144) + disp == $main VA.
+        long callTarget = 0x400000L + 144 + callDisp;
+        Assert.Equal(0x400000L + 120 + 33, callTarget); // $main is image offset 0
+        Assert.Equal(new byte[] { 0x89, 0xC7, 0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05 },
+            elf.AsSpan(144, 9).ToArray());
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-C")]
+    public void ConsoleProgramEmitsSyscallThunks()
+    {
+        var image = new LinuxX64Backend().Compile(Lower("console.log(\"hi\");"));
+
+        Assert.Contains("$thunk$WriteFile", image.FunctionOffsets.Keys);
+        Assert.Contains("$thunk$VirtualAlloc", image.FunctionOffsets.Keys);
+        Assert.Contains("$thunk$WideCharToMultiByte", image.FunctionOffsets.Keys);
+        Assert.Contains("$thunk$GetStdHandle", image.FunctionOffsets.Keys);
+
+        byte[] BytesAt(string name)
+        {
+            int off = image.GetFunctionOffset(name);
+            int next = image.FunctionOffsets.Values.Where(o => o > off).DefaultIfEmpty(image.Bytes.Length).Min();
+            return image.Bytes.AsSpan(off, next - off).ToArray();
+        }
+
+        // WriteFile thunk contains a syscall; VirtualAlloc contains mmap (nr 9).
+        Assert.Contains(new byte[] { 0x0F, 0x05 }, BytesAt("$thunk$WriteFile"));
+        Assert.Contains(new byte[] { 0xB8, 0x09, 0x00, 0x00, 0x00 }, BytesAt("$thunk$VirtualAlloc"));
+        // GetStdHandle maps -11 to fd 1.
+        Assert.Contains(new byte[] { 0x48, 0x83, 0xF9, 0xF5 }, BytesAt("$thunk$GetStdHandle"));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-C")]
+    public void UnknownLinuxExternFailsNamingIt()
+    {
+        var ex = Assert.ThrowsAny<Exception>(() =>
+            EmitLinux("declare function Frobnicate(): void;\nFrobnicate();"));
+        Assert.Contains("Frobnicate", ex.Message);
+    }
+}

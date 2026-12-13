@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 58,
-  "updatedAt": "2026-12-13T16:49:50.4563655+00:00",
+  "revision": 60,
+  "updatedAt": "2026-12-13T17:54:00.6279583+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1162,6 +1162,59 @@
       ],
       "id": "grp-56d65d3c",
       "title": "Node.js API Expansion"
+    },
+    {
+      "type": "group",
+      "description": "ELF64 x86-64 Linux target: syscall-thunk extern layer mirroring the Windows PE backend.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "A \u0027linux\u0027 compilation target emitting standalone ELF64 x86-64 executables whose Win32-shaped extern layer is implemented by hand-assembled syscall thunks (mmap/openat/read/write/exit/getpid/clock_gettime/nanosleep), with _start handling argv from the initial stack. Verification is structural (ELF layout, entry contract, thunk emission) in this repo\u0027s Windows-hosted test loop.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-049-A",
+              "description": "Selecting the \u0027linux\u0027 target emits a valid ELF64 EXEC: correct ident/class/machine, entry at _start, one PT_LOAD covering headers\u002Bcode\u002Bdata at 0x400000; the windows target is unchanged."
+            },
+            {
+              "id": "TR-049-B",
+              "description": "_start stashes the initial stack pointer (argc/argv) to the argv cache slot, aligns the stack, calls $main, and exits with its return value via the exit syscall."
+            },
+            {
+              "id": "TR-049-C",
+              "description": "Extern calls in Linux mode route to per-API syscall thunks with Win64-to-syscall argument shuffling: VirtualAlloc via mmap, ExitProcess via exit, GetStdHandle fd mapping, WriteFile/ReadFile via looping write/read syscalls; a console.log program emits exactly the thunks it uses."
+            },
+            {
+              "id": "TR-049-D",
+              "description": "WideCharToMultiByte/MultiByteToWideChar thunks convert between runtime UTF-16 strings and UTF-8 bytes with bounded loops and surrogate-pair handling."
+            },
+            {
+              "id": "TR-049-E",
+              "description": "process.argv is built from the initial stack in Node layout [exe, exe, ...args], process.pid comes from getpid, process.platform/os.platform() report \u0027linux\u0027, and process.env reads the initial stack envp."
+            },
+            {
+              "id": "TR-049-F",
+              "description": "fs surface thunks (CreateFileW via openat with disposition mapping, CloseHandle, GetFileSizeEx via fstat, GetFileAttributes(W/Ex) via stat, CreateDirectoryW via mkdir, DeleteFileW via unlink, RemoveDirectoryW via rmdir) back the sync fs API, and readdir enumerates via getdents64."
+            },
+            {
+              "id": "TR-049-G",
+              "description": "Timers work through GetTickCount64 (clock_gettime) and Sleep (nanosleep) thunks, so setTimeout/setInterval/nextTick and stream pumps operate on Linux."
+            },
+            {
+              "id": "TR-049-H",
+              "description": "strtod and snprintf(\u0027%.*e\u0027) thunks back number parsing/formatting on Linux (correctly-rounded results are best-effort via extended-precision software conversion)."
+            },
+            {
+              "id": "TR-049-I",
+              "description": "tsexe accepts --target linux (windows remains the default) and writes an ELF executable (default output name has no .exe extension)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-049",
+          "title": "Compile and emit Linux ELF64 executables (syscall backend)"
+        }
+      ],
+      "id": "grp-5eb94a2a",
+      "title": "Linux Native Code Generation"
     }
   ]
 }
