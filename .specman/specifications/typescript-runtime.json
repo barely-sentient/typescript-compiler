@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 60,
-  "updatedAt": "2026-12-13T17:54:00.6279583+00:00",
+  "revision": 61,
+  "updatedAt": "2026-12-13T18:20:12.1875412+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -363,6 +363,10 @@
                 {
                   "id": "TR-014-C",
                   "description": "The emitted executable exits with the expected result code under dotnet-testing."
+                },
+                {
+                  "id": "TR-014-D",
+                  "description": "PE emission catalogues every emitted extern call site, including runtime-dispatch fallback blocks (e.g. stream-magic method-call checks on unknown receivers) that no feature-flag scan attributes."
                 }
               ],
               "verificationMode": "automated",

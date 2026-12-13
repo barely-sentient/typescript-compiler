@@ -378,6 +378,22 @@ public sealed class WindowsX64CodeGenerator
             thunkBytes.CopyTo(blob, cursor);
             cursor += thunkBytes.Length;
         }
+        // PE import completeness (TR-016): some binder calls are emitted by
+        // runtime-dispatch fallbacks (e.g. stream-magic method-call blocks)
+        // that the pre-scan cannot attribute to a feature flag, so any
+        // emitted call site whose extern was not pre-bound gets catalogued
+        // here instead of failing PE emission.
+        if (_importExternCalls)
+        {
+            foreach (ExternCallSite site in externCallSites)
+            {
+                if (!externImports.ContainsKey(site.ExternName))
+                {
+                    externImports[site.ExternName] = _binder.GetExternInfo(site.ExternName);
+                    externBindings[site.ExternName] = _binder.Resolve(site.ExternName);
+                }
+            }
+        }
         return new MachineCodeImage(blob, offsets, externBindings, externImports, externCallSites,
             hasHandlerBlob: true, handlerLeaDispOffsets: handlerLeaDispOffsets);
     }

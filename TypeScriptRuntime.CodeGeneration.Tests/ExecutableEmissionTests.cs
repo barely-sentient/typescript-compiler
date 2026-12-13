@@ -34,6 +34,25 @@ public class ExecutableEmissionTests
     }
 
     [Fact]
+    [SpecificationTest("TR-014-D")]
+    public void PeEmissionCataloguesFallbackExternCallSites()
+    {
+        // Method calls on unknown receivers emit runtime-dispatch fallback
+        // blocks (stream-magic checks) whose binder calls have no
+        // feature-flag trigger in the pre-scan; PE emission must catalogue
+        // them instead of throwing "no catalogue info".
+        byte[] pe = Emit("""
+            function run(make: any) {
+                const server = make((req: any, res: any) => { res.writeHead(200, {}); res.end("hi"); });
+                server.listen(3000, () => { console.log("up"); });
+                return 0;
+            }
+            """);
+
+        Assert.Equal((ushort)0x5A4D, BinaryPrimitives.ReadUInt16LittleEndian(pe)); // MZ
+    }
+
+    [Fact]
     [SpecificationTest("TR-014-A")]
     public void SuccessfulCompilationProducesPeFileWithValidHeader()
     {
