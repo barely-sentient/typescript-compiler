@@ -208,6 +208,54 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldsAndThrowsInsideTryCatch()
+    {
+        var image = Compile("""
+            function* g() { try { yield 1; throw 41; } catch (e) { yield e + 1; } yield 3; }
+            function* h() { let s = 0; try { yield 1; throw 5; } catch (e) { yield e; } finally { s = 77; } yield s; }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const it2 = h();
+                const p = it2.next();
+                const q = it2.next();
+                const r = it2.next();
+                return a.value * 10000000 + b.value * 100000 + c.value * 1000
+                    + p.value * 100000000 + q.value * 1000000 + r.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // g: 1,42,3 scaled; h: 1,5,77 scaled (finally assigns s=77)
+        Assert.Equal(1L * 10000000 + 42L * 100000 + 3L * 1000 + 1L * 100000000 + 5L * 1000000 + 77, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-C")]
+    public void AsyncGeneratorThrowInsideTryIsCaught()
+    {
+        string output = TempPath("async-gen-try");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    async function* g() { try { yield await Promise.resolve(1); throw 7; } catch (e) { yield e + 1; } yield 3; }\n" +
+                "    const it = g();\n" +
+                $"    it.next().then(a => {{ fs.appendFileSync(\"{output}\", `${{a.value}}`); it.next().then(b => {{ fs.appendFileSync(\"{output}\", `,${{b.value}}`); it.next().then(c => {{ fs.appendFileSync(\"{output}\", `,${{c.value}}`); }}); }}); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("1,8,3", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void YieldStarDelegatesAndCapturesReturnValue()
     {
         var image = Compile("""

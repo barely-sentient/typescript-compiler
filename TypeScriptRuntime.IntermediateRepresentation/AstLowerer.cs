@@ -1583,6 +1583,11 @@ internal sealed class AstLowerer
     // shapes are unaffected.
     private enum PlanEndKind { Fallthrough, Await, Yield, Jump, CondJump }
 
+    private sealed class CfgTryCtx
+    {
+        public List<PlanSegment> Segments { get; } = [];
+    }
+
     private sealed class CfgLoopCtx(string? label, bool isLoop)
     {
         public string? Label { get; } = label;
@@ -1601,6 +1606,12 @@ internal sealed class AstLowerer
         public AstNode? Cond { get; set; }
         public int TrueTarget { get; set; }
         public int FalseTarget { get; set; }
+        /// <summary>Segment index of the enclosing catch entry, or -1 when the
+        /// segment is not inside a try body (residual cleanup).</summary>
+        public int CatchTarget { get; set; } = -1;
+        /// <summary>Exception temp parameter name for catch-entry segments:
+        /// the catch variable is bound from this slot at segment start.</summary>
+        public string? CatchTempName { get; set; }
     }
 
     private List<PlanSegment>? TryPlanControlFlowSegments(BlockNode body, bool includeAwait, bool includeYield)
@@ -1613,6 +1624,9 @@ internal sealed class AstLowerer
             string? curTemp = null;
             int tempCounter = 0;
             int delegateCounter = 0;
+            int catchCounter = 0;
+            string? pendingCatchTemp = null;
+            var tryContexts = new Stack<CfgTryCtx>();
 
             bool ContainsSusp(AstNode node)
             {
@@ -1634,6 +1648,24 @@ internal sealed class AstLowerer
                     or ClassDeclarationNode or ClassExpressionNode)
                     return false;
                 return node.Children.Any(ContainsBreakContinue);
+            }
+
+            bool IsFunctionBoundary(AstNode node) => node is FunctionDeclarationNode or FunctionExpressionNode or ArrowFunctionExpressionNode
+                or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
+                or ClassDeclarationNode or ClassExpressionNode;
+
+            bool ContainsTryNode(AstNode node)
+            {
+                if (node is TryStatementNode) return true;
+                if (IsFunctionBoundary(node)) return false;
+                return node.Children.Any(ContainsTryNode);
+            }
+
+            bool ContainsReturnNode(AstNode node)
+            {
+                if (node is ReturnStatementNode) return true;
+                if (IsFunctionBoundary(node)) return false;
+                return node.Children.Any(ContainsReturnNode);
             }
 
             var loopContexts = new Stack<CfgLoopCtx>();
@@ -1773,6 +1805,12 @@ internal sealed class AstLowerer
             PlanSegment CloseCurrent(PlanEndKind kind)
             {
                 var seg = new PlanSegment { EndKind = kind, TempName = curTemp };
+                if (pendingCatchTemp is not null)
+                {
+                    seg.CatchTempName = pendingCatchTemp;
+                    pendingCatchTemp = null;
+                }
+                if (tryContexts.Count > 0) tryContexts.Peek().Segments.Add(seg);
                 seg.Statements.AddRange(cur);
                 segments.Add(seg);
                 cur = new List<AstNode>();
@@ -2262,7 +2300,61 @@ internal sealed class AstLowerer
                     case ForOfStatementNode forOfStmt when ContainsSusp(forOfStmt):
                         EmitForOfDesugar(forOfStmt);
                         break;
-                    case ForOfStatementNode or ForInStatementNode or TryStatementNode or SwitchStatementNode:
+                    case TryStatementNode tryStmt when ContainsSusp(tryStmt):
+                    {
+                        // Try/catch segmentation (residual cleanup): try-body
+                        // segments carry a catch target; segment lowering
+                        // wraps them in a handler shim that transfers the
+                        // thrown value to the catch entry segment. Nested
+                        // try, try/finally without catch, suspensions in
+                        // finally, and returns in the try body abort.
+                        if (tryContexts.Count > 0) throw new SegmentAbortException();
+                        if (tryStmt.Catch is null) throw new SegmentAbortException();
+                        if (tryStmt.FinallyBlock is not null && ContainsSusp(tryStmt.FinallyBlock)) throw new SegmentAbortException();
+                        if (ContainsTryNode(tryStmt.Block) || ContainsTryNode(tryStmt.Catch.Body)
+                            || (tryStmt.FinallyBlock is not null && ContainsTryNode(tryStmt.FinallyBlock))) throw new SegmentAbortException();
+                        if (ContainsReturnNode(tryStmt.Block)) throw new SegmentAbortException();
+                        if (tryStmt.FinallyBlock is not null
+                            && (ContainsReturnNode(tryStmt.Catch.Body) || ContainsBreakContinue(tryStmt.Block) || ContainsBreakContinue(tryStmt.Catch.Body)))
+                            throw new SegmentAbortException();
+                        var tryCtx = new CfgTryCtx();
+                        tryContexts.Push(tryCtx);
+                        ProcessStmt(tryStmt.Block);
+                        PlanSegment normalExit = CloseCurrent(PlanEndKind.Jump);
+                        tryContexts.Pop();
+                        int catchSegIndex = segments.Count;
+                        foreach (PlanSegment ts in tryCtx.Segments) ts.CatchTarget = catchSegIndex;
+                        string catchTempName = "catchTemp" + catchCounter++;
+                        // Not registered in _delegateTemps: the temp is the
+                        // catch segment's frame parameter, not a heap field.
+                        if (tryStmt.Catch.Parameter is { } catchParam)
+                        {
+                            var tempId = new IdentifierNode(tryStmt.Token, catchTempName);
+                            cur.Add(new VariableDeclarationNode(tryStmt.Token, TokenKind.KeywordConst,
+                                [new VariableDeclaratorNode(tryStmt.Token, catchParam.Name, null, tempId)]));
+                        }
+                        pendingCatchTemp = catchTempName;
+                        ProcessStmt(tryStmt.Catch.Body);
+                        PlanSegment catchExit = CloseCurrent(PlanEndKind.Jump);
+                        if (tryStmt.FinallyBlock is not null)
+                        {
+                            int finallySegIndex = segments.Count;
+                            cur.Add(tryStmt.FinallyBlock);
+                            PlanSegment finExit = CloseCurrent(PlanEndKind.Jump);
+                            int afterSeg = segments.Count;
+                            normalExit.JumpTarget = finallySegIndex;
+                            catchExit.JumpTarget = finallySegIndex;
+                            finExit.JumpTarget = afterSeg;
+                        }
+                        else
+                        {
+                            int afterSeg = segments.Count;
+                            normalExit.JumpTarget = afterSeg;
+                            catchExit.JumpTarget = afterSeg;
+                        }
+                        break;
+                    }
+                    case ForOfStatementNode or ForInStatementNode or SwitchStatementNode:
                         if (ContainsSusp(stmt)) throw new SegmentAbortException();
                         cur.Add(stmt);
                         break;
@@ -2471,6 +2563,8 @@ internal sealed class AstLowerer
             _entrySkipCount = 0;
             if (seg.TempName is { } tempName)
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
+            if (seg.CatchTempName is { } cfgCatchTemp)
+                _builder.Parameters.Add(new IrParameter(cfgCatchTemp, "$" + cfgCatchTemp, null));
             {
                 IrOperand thisVal = EmitLoadSlotOperand(thisFieldSlot);
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$this", Left = thisVal });
@@ -2547,8 +2641,23 @@ internal sealed class AstLowerer
             _builder.CurrentExceptionLabel = null;
             _builder.Start(catchBlock);
             EmitPopHandler(handlerSlot);
-            EmitFsSpecialCall("$promiseSettleReject",
-                EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(exceptionSlot));
+            if (seg.CatchTarget >= 0)
+            {
+                // Try-body segment (residual cleanup): transfer the thrown
+                // value to the catch entry segment instead of rejecting.
+                IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.CatchTarget]));
+                string tailRes = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = _needsClosures,
+                    Arguments = [new IrArgument(EmitLoadSlotOperand(exceptionSlot))],
+                });
+            }
+            else
+            {
+                EmitFsSpecialCall("$promiseSettleReject",
+                    EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(exceptionSlot));
+            }
             _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
             _asyncPromiseSlot = prevPromiseSlot;
             _asyncHandlerSlot = prevHandlerSlot;
@@ -2561,8 +2670,21 @@ internal sealed class AstLowerer
                 _builder.InitCurrent();
                 _entrySkipCount = 0;
                 _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
-                EmitFsSpecialCall("$promiseSettleReject",
-                    EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(reasonSlot));
+                if (seg.CatchTarget >= 0)
+                {
+                    IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.CatchTarget]));
+                    string tailRes = _builder.NewRegister();
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = _needsClosures,
+                        Arguments = [new IrArgument(EmitLoadSlotOperand(reasonSlot))],
+                    });
+                }
+                else
+                {
+                    EmitFsSpecialCall("$promiseSettleReject",
+                        EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(reasonSlot));
+                }
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
                 FinishFunction();
             }
@@ -2628,7 +2750,7 @@ internal sealed class AstLowerer
         else
         {
             throw new IrLoweringException(node,
-                "Generator segmentation is not supported for this body shape: yields/awaits must not appear inside try blocks or for-of/for-in loops, and yield* delegation requires a .next() iterator in a whole statement (TR-041).");
+                "Generator segmentation is not supported for this body shape: yields/awaits must not appear inside nested try blocks, try/finally without catch, finally blocks, or across return/break in finally, and yield* delegation requires a .next() iterator in a whole statement (TR-041).");
         }
         string fieldSlot = $"$gen@{node.Token.Start}";
         int baseId = _genSegmentCounter++;
@@ -2646,6 +2768,8 @@ internal sealed class AstLowerer
             _entrySkipCount = 0;
             if (seg.TempName is { } tempName)
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
+            if (seg.CatchTempName is { } segCatchTemp)
+                _builder.Parameters.Add(new IrParameter(segCatchTemp, "$" + segCatchTemp, null));
             // `this` travels on the generator object (segments are invoked
             // by the dispatcher and by promise continuations alike).
             {
@@ -2659,6 +2783,9 @@ internal sealed class AstLowerer
             string? exceptionSlot = null;
             string? handlerSlot = null;
             BlockBuilder? catchBlock = null;
+            string? tryExceptionSlot = null;
+            string? tryHandlerSlot = null;
+            BlockBuilder? tryCatchBlock = null;
             GenSegmentMode prevMode = _genMode;
             string? prevField = _genFieldSlot;
             string? prevHandler = _genHandlerSlot;
@@ -2677,6 +2804,16 @@ internal sealed class AstLowerer
             {
                 _genMode = GenSegmentMode.Sync;
                 _genHandlerSlot = null;
+                // Try-body segments (residual cleanup): handler shim routes
+                // throws to the catch entry segment via a kind-2 control.
+                if (seg.CatchTarget >= 0)
+                {
+                    tryExceptionSlot = NewSyntheticSlot("segException");
+                    tryHandlerSlot = NewSyntheticSlot("segHandler");
+                    tryCatchBlock = _builder.NewBlock("gen-seg-trycatch");
+                    EmitPushHandlerCore(tryExceptionSlot, tryHandlerSlot, tryCatchBlock.Label);
+                    _builder.CurrentExceptionLabel = tryCatchBlock.Label;
+                }
             }
 
             foreach (AstNode stmt in seg.Statements)
@@ -2717,6 +2854,7 @@ internal sealed class AstLowerer
                     }
                     else
                     {
+                        if (tryHandlerSlot is not null) EmitPopHandler(tryHandlerSlot);
                         IrOperand control = EmitGenControl(0, yielded, i + 1);
                         _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
                     }
@@ -2736,6 +2874,7 @@ internal sealed class AstLowerer
                         }
                         else
                         {
+                            if (tryHandlerSlot is not null) EmitPopHandler(tryHandlerSlot);
                             IrOperand control = EmitGenControl(2, UndefinedOperand(), seg.JumpTarget);
                             _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
                         }
@@ -2760,6 +2899,7 @@ internal sealed class AstLowerer
                         }
                         else
                         {
+                            if (tryHandlerSlot is not null) EmitPopHandler(tryHandlerSlot);
                             IrOperand control = EmitGenControl(2, UndefinedOperand(), seg.TrueTarget);
                             _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
                         }
@@ -2774,6 +2914,7 @@ internal sealed class AstLowerer
                         }
                         else
                         {
+                            if (tryHandlerSlot is not null) EmitPopHandler(tryHandlerSlot);
                             IrOperand control = EmitGenControl(2, UndefinedOperand(), seg.FalseTarget);
                             _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
                         }
@@ -2783,7 +2924,11 @@ internal sealed class AstLowerer
                 default:
                     break;
             }
-            if (!terminated && !_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
+            if (!terminated && !_builder.CurrentTerminated)
+            {
+                if (tryHandlerSlot is not null) EmitPopHandler(tryHandlerSlot);
+                EmitReturn(UndefinedOperand());
+            }
             _genMode = prevMode;
             _genFieldSlot = prevField;
             _genHandlerSlot = prevHandler;
@@ -2792,10 +2937,30 @@ internal sealed class AstLowerer
             {
                 _builder.Start(catchBlock!);
                 EmitPopHandler(handlerSlot!);
-                IrOperand gen = EmitLoadSlotOperand(fieldSlot);
-                IrOperand pending = EmitGenLoadMember(gen, "pending");
-                EmitFsSpecialCall("$promiseSettleReject", pending, EmitLoadSlotOperand(exceptionSlot!));
+                if (seg.CatchTarget >= 0)
+                {
+                    IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.CatchTarget]));
+                    string tailRes = _builder.NewRegister();
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = true,
+                        Arguments = [new IrArgument(EmitLoadSlotOperand(exceptionSlot!))],
+                    });
+                }
+                else
+                {
+                    IrOperand gen = EmitLoadSlotOperand(fieldSlot);
+                    IrOperand pending = EmitGenLoadMember(gen, "pending");
+                    EmitFsSpecialCall("$promiseSettleReject", pending, EmitLoadSlotOperand(exceptionSlot!));
+                }
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+            }
+            else if (tryCatchBlock is not null)
+            {
+                _builder.Start(tryCatchBlock);
+                EmitPopHandler(tryHandlerSlot!);
+                IrOperand control = EmitGenControl(2, EmitLoadSlotOperand(tryExceptionSlot!), seg.CatchTarget);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
             }
             FinishFunction();
 
@@ -2807,9 +2972,22 @@ internal sealed class AstLowerer
                 _builder.InitCurrent();
                 _entrySkipCount = 0;
                 _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
-                IrOperand gen = EmitLoadSlotOperand(fieldSlot);
-                IrOperand pending = EmitGenLoadMember(gen, "pending");
-                EmitFsSpecialCall("$promiseSettleReject", pending, EmitLoadSlotOperand(reasonSlot));
+                if (seg.CatchTarget >= 0)
+                {
+                    IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.CatchTarget]));
+                    string tailRes = _builder.NewRegister();
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = true,
+                        Arguments = [new IrArgument(EmitLoadSlotOperand(reasonSlot))],
+                    });
+                }
+                else
+                {
+                    IrOperand gen = EmitLoadSlotOperand(fieldSlot);
+                    IrOperand pending = EmitGenLoadMember(gen, "pending");
+                    EmitFsSpecialCall("$promiseSettleReject", pending, EmitLoadSlotOperand(reasonSlot));
+                }
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
                 FinishFunction();
             }
@@ -2897,6 +3075,13 @@ internal sealed class AstLowerer
                 _builder.Start(jumpBlock);
                 IrOperand jumpState = EmitGenLoadMember(control, "state");
                 EmitGenStoreMember(gen, "state", jumpState);
+                // Catch entries receive the thrown value as their segment
+                // argument (residual cleanup): kind-2 controls carry it.
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.StoreVariable, Name = sentSlot,
+                    Left = EmitGenLoadMember(control, "value"),
+                });
                 EmitBranch(runLoopBlock.Label);
                 _builder.Start(yieldBlock);
                 IrOperand newState = EmitGenLoadMember(control, "state");
@@ -4459,6 +4644,7 @@ internal sealed class AstLowerer
         identifier.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
         || identifier.Name.StartsWith("yieldTemp", StringComparison.Ordinal)
         || identifier.Name.StartsWith("delegate", StringComparison.Ordinal)
+        || identifier.Name.StartsWith("catchTemp", StringComparison.Ordinal)
             ? EmitLoadSlotOperand("$" + identifier.Name)
             : LowerIdentifierFromDecl(ResolveDecl(identifier));
 
@@ -4573,7 +4759,8 @@ internal sealed class AstLowerer
 
     private IrOperand LowerVariableLoad(IdentifierNode identifier)
     {
-        if (identifier.Name.StartsWith("delegate", StringComparison.Ordinal))
+        if (identifier.Name.StartsWith("delegate", StringComparison.Ordinal)
+            || identifier.Name.StartsWith("catchTemp", StringComparison.Ordinal))
             return EmitLoadSlotOperand("$" + identifier.Name);
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction

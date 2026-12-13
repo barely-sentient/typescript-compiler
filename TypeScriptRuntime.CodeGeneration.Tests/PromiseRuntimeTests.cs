@@ -327,6 +327,46 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitAndThrowInsideSegmentedTryCatchFinally()
+    {
+        string output = TempPath("await-try-seg");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = \"\"; try {{ s += \"A\"; await Promise.resolve(1); s += \"B\"; throw new Error(\"z\"); }} catch (e) {{ await Promise.resolve(2); s += \"C\" + e.message; }} finally {{ s += \"F\"; }} fs.writeFileSync(\"{output}\", s); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("ABCzF", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitRejectionInsideSegmentedTryIsCaught()
+    {
+        string output = TempPath("await-try-reject");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = \"\"; try {{ await Promise.reject(new Error(\"r\")); s += \"NO\"; }} catch (e) {{ s += \"C:\" + e.message; }} fs.writeFileSync(\"{output}\", s); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("C:r", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {
