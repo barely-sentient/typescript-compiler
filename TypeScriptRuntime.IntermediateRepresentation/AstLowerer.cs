@@ -3892,6 +3892,10 @@ internal sealed class AstLowerer
             return EmitFsSpecialCall("$promiseSettleBound", bound, value);
         }
 
+        // Error('x') without new also produces an error object (TR-042).
+        if (!isNew && call.Callee is IdentifierNode errCallId && IsErrorConstructor(errCallId, out string errCallKind))
+            return LowerErrorCreation(call.Arguments, errCallKind, call);
+
         // Promise surface (TR-033): Promise.resolve/reject statics and then/catch/finally.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } promiseCallee && promiseCallee.PropertyName is { } promiseProp)
         {
@@ -4220,6 +4224,32 @@ internal sealed class AstLowerer
         return child;
     }
 
+    /// <summary>True for the ambient Error constructors (TR-042); a
+    /// user-declared `Error` shadows the ambient and is not matched.</summary>
+    private bool IsErrorConstructor(IdentifierNode id, out string kind)
+    {
+        kind = id.Name;
+        return kind is "Error" or "TypeError" or "RangeError"
+            && _scopes.TryResolve(id, out var declaration) && declaration is not null
+            && declaration.Node is ProgramNode;
+    }
+
+    /// <summary>Error object creation (TR-042): a dynamic object carrying
+    /// name/message/stack (message converted to string, default "").</summary>
+    private IrOperand LowerErrorCreation(IReadOnlyList<AstNode> arguments, string kind, AstNode node)
+    {
+        if (arguments.Count > 1)
+            throw new IrLoweringException(node, $"{kind} constructor takes at most one argument (TR-042).");
+        IrOperand message = arguments.Count == 1
+            ? EmitFsSpecialCall("$nodeToStringString", LowerExpression(arguments[0]))
+            : EmitConstantOperand(IrConstant.String("\"\""));
+        IrOperand obj = EmitGenDynObject();
+        EmitGenStoreMember(obj, "name", EmitConstantOperand(IrConstant.String($"\"{kind}\"")));
+        EmitGenStoreMember(obj, "message", message);
+        EmitGenStoreMember(obj, "stack", EmitConstantOperand(IrConstant.String("\"\"")));
+        return obj;
+    }
+
     /// <summary>`new Promise(executor)` (TR-034): allocate the promise, hand the
     /// executor bound resolve/reject objects, and reject if the executor throws.</summary>
     private IrOperand LowerPromiseExecutor(NewExpressionNode creation)
@@ -4278,6 +4308,11 @@ internal sealed class AstLowerer
         // new Promise(executor) (TR-034).
         if (creation.Callee is IdentifierNode promiseId && BuiltinModuleOf(promiseId) == "Promise")
             return LowerPromiseExecutor(creation);
+
+        // new Error(...) / TypeError / RangeError (TR-042): build the error
+        // object directly; user-declared shadow classes keep the generic path.
+        if (creation.Callee is IdentifierNode errId && IsErrorConstructor(errId, out string errKind))
+            return LowerErrorCreation(creation.Arguments, errKind, creation);
 
         // Evaluation order: callee, allocate `this`, then arguments, then construct.
         IrOperand callee = LowerExpression(creation.Callee);

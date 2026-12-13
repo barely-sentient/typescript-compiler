@@ -37,6 +37,7 @@ public static class ScopeResolver
         private static readonly string[] AmbientGlobals =
         [
             "console", "process", "os", "fs", "path", "Buffer", "Promise",
+            "Error", "TypeError", "RangeError",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "require", "__dirname", "__filename",
         ];
