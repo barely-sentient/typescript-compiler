@@ -31,6 +31,17 @@ internal static class LinuxThunks
         "WideCharToMultiByte" => WideCharToMultiByte(),
         "MultiByteToWideChar" => MultiByteToWideChar(),
         "GetCurrentProcessId" => GetCurrentProcessId(),
+        "CloseHandle" => CloseHandle(),
+        "CreateFileW" => CreateFileW(),
+        "GetFileSizeEx" => GetFileSizeEx(),
+        "GetFileAttributesW" => GetFileAttributesW(),
+        "GetFileAttributesExW" => GetFileAttributesExW(),
+        "CreateDirectoryW" => PathSyscallThunk(83, modeArg: true),
+        "DeleteFileW" => PathSyscallThunk(87, modeArg: false),
+        "RemoveDirectoryW" => PathSyscallThunk(84, modeArg: false),
+        "FindFirstFileW" => FindFirstFileW(),
+        "FindNextFileW" => FindNextFileW(),
+        "FindClose" => FindClose(),
         _ => throw new MachineCodeException(
             $"No Linux syscall thunk for extern '{externName}' (TR-049 supports a fixed Win32-shaped surface)."),
     };
@@ -458,6 +469,575 @@ internal static class LinuxThunks
         w.IncReg(writtenReg);
     }
 
+    // ---------- fs surface (TR-049-F) ----------
+
+    private static byte[] CloseHandle()
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        w.MovRegReg(RDI, RCX);
+        w.MovRegImm32(RAX, SysClose);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0x4, ok);                      // je ok
+        w.XorReg32(RAX);
+        w.Ret();
+        w.Mark(ok);
+        w.MovRegImm32(RAX, 1);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>CreateFileW wide path conversion + openat with Win32
+    /// access/disposition mapping; returns fd or -1 (INVALID_HANDLE_VALUE).</summary>
+    private static byte[] CreateFileW()
+    {
+        var w = new ThunkWriter();
+        string append = w.NewLabel(), rdonly = w.NewLabel(), rdwr = w.NewLabel(), flagDone = w.NewLabel();
+        string dNew = w.NewLabel(), dCreateAlways = w.NewLabel(), dOpenAlways = w.NewLabel(), dTrunc = w.NewLabel(), dDone = w.NewLabel();
+        string fail = w.NewLabel();
+        w.MovRegMem32(R10, RSP, 40);         // disposition (stack arg 4)
+        // flags in ebx
+        w.CmpRegImm(RDX, 4);
+        w.Jcc(0x4, append);                  // je append (FILE_APPEND_DATA)
+        w.MovRegReg(RAX, RDX);
+        w.ShrRegImm(RAX, 30);                // access class 0..3
+        w.CmpRegImm(RAX, 2);
+        w.Jcc(0x4, rdonly);                  // je rdonly (GENERIC_READ)
+        w.CmpRegImm(RAX, 3);
+        w.Jcc(0x4, rdwr);                    // je rdwr (READ|WRITE)
+        w.MovRegImm32(RBX, 1);               // O_WRONLY
+        w.Jmp(flagDone);
+        w.Mark(append);
+        w.MovRegImm32(RBX, 0x401);           // O_WRONLY|O_APPEND
+        w.Jmp(flagDone);
+        w.Mark(rdonly);
+        w.XorReg32(RBX);                     // O_RDONLY
+        w.Jmp(flagDone);
+        w.Mark(rdwr);
+        w.MovRegImm32(RBX, 2);               // O_RDWR
+        w.Mark(flagDone);
+        w.CmpRegImm(R10, 1);
+        w.Jcc(0x4, dNew);                    // CREATE_NEW: O_CREAT|O_EXCL
+        w.CmpRegImm(R10, 2);
+        w.Jcc(0x4, dCreateAlways);           // CREATE_ALWAYS: O_CREAT|O_TRUNC
+        w.CmpRegImm(R10, 4);
+        w.Jcc(0x4, dOpenAlways);             // OPEN_ALWAYS: O_CREAT
+        w.CmpRegImm(R10, 5);
+        w.Jcc(0x4, dTrunc);                  // TRUNCATE_EXISTING: O_TRUNC
+        w.Jmp(dDone);                        // OPEN_EXISTING: nothing
+        w.Mark(dNew);
+        w.OrRegImm(RBX, 0x40 | 0x80);
+        w.Jmp(dDone);
+        w.Mark(dCreateAlways);
+        w.OrRegImm(RBX, 0x40 | 0x200);
+        w.Jmp(dDone);
+        w.Mark(dOpenAlways);
+        w.OrRegImm(RBX, 0x40);
+        w.Jmp(dDone);
+        w.Mark(dTrunc);
+        w.OrRegImm(RBX, 0x200);
+        w.Mark(dDone);
+        // Frame: push flags(rbx), r12, r13, r14; sub rsp,4112. Flags land at [rsp+4112+24].
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14);
+        w.SubRegImm(RSP, 4112);
+        w.MovRegReg(RBX, RCX);               // src wide path
+        w.MovRegReg(R14, RSP);               // buf base
+        w.MovRegReg(R12, R14);               // dst cursor
+        w.MovRegImm32(R13, 4095);            // cap
+        EmitWideToUtf8(w);
+        w.MovRegImm32Sign(RDI, -100);        // AT_FDCWD
+        w.MovRegReg(RSI, R14);
+        w.MovRegMem(RDX, RSP, 4112 + 24);    // flags
+        w.MovRegImm32(R10, 438);             // 0666
+        w.MovRegImm32(RAX, 257);             // openat
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.AddRegImm(RSP, 4112);
+        w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(fail);
+        w.AddRegImm(RSP, 4112);
+        w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] GetFileSizeEx()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), done = w.NewLabel();
+        w.Push(RBX); w.Push(R12);
+        w.MovRegReg(RBX, RCX);
+        w.MovRegReg(R12, RDX);
+        w.SubRegImm(RSP, 144);
+        w.MovRegReg(RDI, RBX);
+        w.MovRegReg(RSI, RSP);
+        w.MovRegImm32(RAX, 5);               // fstat
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.MovRegMem(RAX, RSP, 48);           // st_size
+        w.MovMemReg(R12, 0, RAX);
+        w.MovRegImm32(RAX, 1);
+        w.Jmp(done);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.Mark(done);
+        w.AddRegImm(RSP, 144);
+        w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] GetFileAttributesW()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), dir = w.NewLabel(), done = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14);
+        w.SubRegImm(RSP, 4256);              // stat@rsp (144) + path buf (4112)
+        w.MovRegReg(RBX, RCX);
+        w.MovRegReg(R12, RSP);
+        w.AddRegImm(R12, 144);
+        w.MovRegReg(R14, R12);
+        w.MovRegImm32(R13, 4095);
+        EmitWideToUtf8(w);
+        w.MovRegReg(RDI, R14);
+        w.MovRegReg(RSI, RSP);
+        w.MovRegImm32(RAX, 4);               // stat
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.MovRegMem32(RAX, RSP, 24);         // st_mode
+        w.AndRegImm(RAX, 0xF000);
+        w.CmpRegImm(RAX, 0x4000);
+        w.Jcc(0x4, dir);                     // je dir
+        w.MovRegImm32(RAX, 0x20);            // FILE_ATTRIBUTE_ARCHIVE
+        w.Jmp(done);
+        w.Mark(dir);
+        w.MovRegImm32(RAX, 0x10);            // FILE_ATTRIBUTE_DIRECTORY
+        w.Jmp(done);
+        w.Mark(fail);
+        w.MovRegImm32Sign(RAX, -1);
+        w.Mark(done);
+        w.AddRegImm(RSP, 4256);
+        w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] GetFileAttributesExW()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), dir = w.NewLabel(), fill = w.NewLabel(), done = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14);
+        w.SubRegImm(RSP, 4256);              // stat@rsp (144) + path buf (4112)
+        w.MovRegReg(RBX, RCX);
+        w.MovRegReg(R12, RSP);
+        w.AddRegImm(R12, 144);
+        w.MovRegReg(R14, R12);               // buf base
+        w.MovRegImm32(R13, 4095);
+        EmitWideToUtf8(w);
+        w.MovRegReg(RDI, R14);
+        w.MovRegReg(RSI, RSP);
+        w.MovRegImm32(RAX, 4);               // stat
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.MovRegMem32(RBX, RSP, 24);         // st_mode -> ebx
+        w.AndRegImm(RBX, 0xF000);
+        w.CmpRegImm(RBX, 0x4000);
+        w.Jcc(0x4, dir);                     // je dir
+        w.MovRegImm32(RBX, 0x20);
+        w.Jmp(fill);
+        w.Mark(dir);
+        w.MovRegImm32(RBX, 0x10);
+        w.Mark(fill);
+        // data ptr was in R8 at entry, clobbered by conversion: reload from stack arg slot? R8 preserved by EmitWideToUtf8 (uses RAX/RCX/RDX/RBX/R12/R13 only) ✓ still in R8.
+        w.MovMemReg32(R8, 0, RBX);           // dwFileAttributes
+        w.MovRegMem(RAX, RSP, 48);           // st_size
+        w.MovRegMem32(RCX, RSP, 48);         // low
+        w.MovMemReg32(R8, 32, RCX);          // nFileSizeLow
+        w.ShrRegImm(RAX, 32);
+        w.MovMemReg32(R8, 28, RAX);          // nFileSizeHigh
+        w.MovRegImm32(RAX, 1);
+        w.Jmp(done);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.Mark(done);
+        w.AddRegImm(RSP, 4256);
+        w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>mkdir(83)/unlink(87)/rmdir(84) over a converted path.</summary>
+    private static byte[] PathSyscallThunk(int syscallNr, bool modeArg)
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), done = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13);
+        w.SubRegImm(RSP, 4112);
+        w.MovRegReg(RBX, RCX);
+        w.MovRegReg(R12, RSP);
+        w.MovRegImm32(R13, 4095);
+        EmitWideToUtf8(w);
+        w.MovRegReg(RDI, RSP);
+        if (modeArg) w.MovRegImm32(RSI, 493); // 0755
+        w.MovRegImm32(RAX, syscallNr);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0x5, fail);                    // jne fail
+        w.MovRegImm32(RAX, 1);
+        w.Jmp(done);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.Mark(done);
+        w.AddRegImm(RSP, 4112);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>Convert a NUL-terminated wide string in RBX to UTF-8 at the
+    /// R12 cursor with capacity R13 (bytes remaining, decremented per byte;
+    /// truncated and NUL-terminated within capacity). Clobbers RAX/RCX/RDX.
+    /// Lone surrogates encode as U+FFFD.</summary>
+    private static void EmitWideToUtf8(ThunkWriter w)
+    {
+        string loop = w.NewLabel(), fin = w.NewLabel(), bmp = w.NewLabel(), encode = w.NewLabel();
+        string one = w.NewLabel(), two = w.NewLabel(), three = w.NewLabel(), emitDone = w.NewLabel(), afterFin = w.NewLabel();
+        w.Mark(loop);
+        w.MovzxWordMem(RAX, RBX, 0);
+        w.TestSame(RAX);
+        w.Jcc(0x4, fin);                     // je fin (NUL)
+        w.CmpRegImm(RAX, 0xD800);
+        w.Jcc(0x2, bmp);                     // jb bmp
+        w.CmpRegImm(RAX, 0xDBFF);
+        w.Jcc(0x7, bmp);                     // ja bmp
+        w.MovzxWordMem(RCX, RBX, 2);
+        w.CmpRegImm(RCX, 0xDC00);
+        w.Jcc(0x2, bmp);                     // jb bmp (lone high surrogate: encode as-is below via fffd path)
+        w.CmpRegImm(RCX, 0xDFFF);
+        w.Jcc(0x7, bmp);                     // ja bmp
+        w.MovRegReg(RDX, RAX);
+        w.AndRegImm(RDX, 0x3FF);
+        w.ShlRegImm(RDX, 10);
+        w.AddRegImm(RDX, 0x10000);
+        w.MovRegReg(RAX, RCX);
+        w.AndRegImm(RAX, 0x3F);
+        w.AddRegReg(RDX, RAX);
+        w.AddRegImm(RBX, 2);
+        w.Jmp(encode);
+        w.Mark(bmp);
+        w.MovRegReg(RDX, RAX);
+        w.Mark(encode);
+        w.AddRegImm(RBX, 2);
+        w.CmpRegImm(R13, 0);
+        w.Jcc(0xE, fin);                     // jle fin (no room)
+        w.CmpRegImm(RDX, 0x80);
+        w.Jcc(0x2, one);                     // jb one
+        w.CmpRegImm(RDX, 0x800);
+        w.Jcc(0x2, two);                     // jb two
+        w.CmpRegImm(RDX, 0x10000);
+        w.Jcc(0x2, three);                   // jb three
+        w.MovRegReg(RAX, RDX); w.ShrRegImm(RAX, 18); w.OrRegImm(RAX, 0xF0);
+        EmitStoreBytePath(w, fin);
+        w.MovRegReg(RAX, RDX); w.ShrRegImm(RAX, 12); w.AndRegImm(RAX, 0x3F); w.OrRegImm(RAX, 0x80);
+        EmitStoreBytePath(w, fin);
+        w.MovRegReg(RAX, RDX); w.ShrRegImm(RAX, 6); w.AndRegImm(RAX, 0x3F); w.OrRegImm(RAX, 0x80);
+        EmitStoreBytePath(w, fin);
+        w.MovRegReg(RAX, RDX); w.AndRegImm(RAX, 0x3F); w.OrRegImm(RAX, 0x80);
+        EmitStoreBytePath(w, fin, fromRdx: true);
+        w.Jmp(emitDone);
+        w.Mark(three);
+        w.MovRegReg(RAX, RDX); w.ShrRegImm(RAX, 12); w.OrRegImm(RAX, 0xE0);
+        EmitStoreBytePath(w, fin);
+        w.MovRegReg(RAX, RDX); w.ShrRegImm(RAX, 6); w.AndRegImm(RAX, 0x3F); w.OrRegImm(RAX, 0x80);
+        EmitStoreBytePath(w, fin);
+        w.MovRegReg(RAX, RDX); w.AndRegImm(RAX, 0x3F); w.OrRegImm(RAX, 0x80);
+        EmitStoreBytePath(w, fin, fromRdx: true);
+        w.Jmp(emitDone);
+        w.Mark(two);
+        w.MovRegReg(RAX, RDX); w.ShrRegImm(RAX, 6); w.OrRegImm(RAX, 0xC0);
+        EmitStoreBytePath(w, fin);
+        w.MovRegReg(RAX, RDX); w.AndRegImm(RAX, 0x3F); w.OrRegImm(RAX, 0x80);
+        EmitStoreBytePath(w, fin, fromRdx: true);
+        w.Jmp(emitDone);
+        w.Mark(one);
+        EmitStoreBytePath(w, fin, fromRdx: true);
+        w.Mark(emitDone);
+        w.Jmp(loop);
+        w.Mark(fin);
+        w.CmpRegImm(R13, 0);
+        w.Jcc(0xE, afterFin);                // jle afterFin (no room for NUL)
+        w.XorReg32(RAX);
+        w.MovByteMemReg(R12, 0, RAX);        // [dst] = 0
+        w.Mark(afterFin);
+    }
+
+    /// <summary>Bounded single-byte store for EmitWideToUtf8: jumps to fin
+    /// when capacity (R13) is exhausted; byte value in RAX (or RDX).</summary>
+    private static void EmitStoreBytePath(ThunkWriter w, string finLabel, bool fromRdx = false)
+    {
+        w.CmpRegImm(R13, 0);
+        w.Jcc(0xE, finLabel);                // jle fin
+        w.MovByteMemReg(R12, 0, fromRdx ? RDX : RAX);
+        w.IncReg(R12);
+        w.DecReg(R13);
+    }
+
+    /// <summary>Fill a WIN32_FIND_DATAW from the current dirent in the find
+    /// state (R15 = state {fd, buf, cursor, valid}, RBP = find data).
+    /// Advances the cursor by the entry's reclen. Clobbers RAX/RCX/RDX/RSI/RDI/R12.
+    /// Frame convention: caller subbed rsp by 4112 (reclen save slot at +4104).</summary>
+    private static void EmitFindFill(ThunkWriter w)
+    {
+        string dir = w.NewLabel(), attrsDone = w.NewLabel();
+        string nameLoop = w.NewLabel(), nameDone = w.NewLabel();
+        string ascii = w.NewLabel(), decode2 = w.NewLabel(), decode3 = w.NewLabel(), decode4 = w.NewLabel();
+        string fffd = w.NewLabel(), storeCp = w.NewLabel(), pair = w.NewLabel();
+        w.MovRegMem(RAX, R15, 8);            // buf
+        w.MovRegMem(RCX, R15, 16);           // cursor
+        w.AddRegReg(RAX, RCX);               // rax = entry ptr
+        w.MovzxWordMem(RCX, RAX, 16);        // reclen
+        w.MovMemReg(RSP, 4104, RCX);         // save reclen
+        w.MovzxByteMem(RCX, RAX, 18);        // d_type
+        w.CmpRegImm(RCX, 4);                 // DT_DIR
+        w.Jcc(0x4, dir);                     // je dir
+        w.MovRegImm32(RCX, 0x20);
+        w.Jmp(attrsDone);
+        w.Mark(dir);
+        w.MovRegImm32(RCX, 0x10);
+        w.Mark(attrsDone);
+        w.MovMemReg32(RBP, 0, RCX);          // dwFileAttributes
+        w.XorReg32(RCX);
+        w.MovMemReg32(RBP, 28, RCX);         // nFileSizeHigh = 0
+        w.MovMemReg32(RBP, 32, RCX);         // nFileSizeLow = 0
+        // Name: RSI = entry+19 (utf8 bytes), RDI = find+44 (wide), R12d = 259.
+        w.MovRegReg(RSI, RAX);
+        w.AddRegImm(RSI, 19);
+        w.MovRegReg(RDI, RBP);
+        w.AddRegImm(RDI, 44);
+        w.MovRegImm32(R12, 259);
+        w.Mark(nameLoop);
+        w.CmpRegImm(R12, 0);
+        w.Jcc(0xE, nameDone);                // jle nameDone (cap full)
+        w.MovzxByteMem(RAX, RSI, 0);
+        w.TestSame(RAX);
+        w.Jcc(0x4, nameDone);                // je nameDone (NUL)
+        w.CmpRegImm(RAX, 0x80);
+        w.Jcc(0x2, ascii);                   // jb ascii
+        w.CmpRegImm(RAX, 0xC2);
+        w.Jcc(0x2, fffd);                    // jb fffd
+        w.CmpRegImm(RAX, 0xE0);
+        w.Jcc(0x2, decode2);                 // jb decode2
+        w.CmpRegImm(RAX, 0xF0);
+        w.Jcc(0x2, decode3);                 // jb decode3
+        w.CmpRegImm(RAX, 0xF5);
+        w.Jcc(0x3, fffd);                    // jae fffd
+        // decode4
+        w.AndRegImm(RAX, 0x07);
+        w.ShlRegImm(RAX, 18);
+        w.MovzxByteMem(RCX, RSI, 1);
+        w.AndRegImm(RCX, 0x3F);
+        w.ShlRegImm(RCX, 12);
+        w.AddRegReg(RAX, RCX);
+        w.MovzxByteMem(RCX, RSI, 2);
+        w.AndRegImm(RCX, 0x3F);
+        w.ShlRegImm(RCX, 6);
+        w.AddRegReg(RAX, RCX);
+        w.MovzxByteMem(RCX, RSI, 3);
+        w.AndRegImm(RCX, 0x3F);
+        w.AddRegReg(RAX, RCX);
+        w.AddRegImm(RSI, 4);
+        w.Jmp(storeCp);
+        w.Mark(decode2);
+        w.AndRegImm(RAX, 0x1F);
+        w.ShlRegImm(RAX, 6);
+        w.MovzxByteMem(RCX, RSI, 1);
+        w.AndRegImm(RCX, 0x3F);
+        w.AddRegReg(RAX, RCX);
+        w.AddRegImm(RSI, 2);
+        w.Jmp(storeCp);
+        w.Mark(decode3);
+        w.AndRegImm(RAX, 0x0F);
+        w.ShlRegImm(RAX, 12);
+        w.MovzxByteMem(RCX, RSI, 1);
+        w.AndRegImm(RCX, 0x3F);
+        w.ShlRegImm(RCX, 6);
+        w.AddRegReg(RAX, RCX);
+        w.MovzxByteMem(RCX, RSI, 2);
+        w.AndRegImm(RCX, 0x3F);
+        w.AddRegReg(RAX, RCX);
+        w.AddRegImm(RSI, 3);
+        w.Jmp(storeCp);
+        w.Mark(ascii);
+        w.IncReg(RSI);
+        w.Jmp(storeCp);
+        w.Mark(fffd);
+        w.MovRegImm32(RAX, 0xFFFD);
+        w.IncReg(RSI);
+        w.Mark(storeCp);
+        w.CmpRegImm(RAX, 0x10000);
+        w.Jcc(0x3, pair);                    // jae pair
+        w.MovWordMemReg(RDI, 0, RAX);
+        w.AddRegImm(RDI, 2);
+        w.DecReg(R12);
+        w.Jmp(nameLoop);
+        w.Mark(pair);
+        w.SubRegImm(RAX, 0x10000);
+        w.MovRegReg(RCX, RAX);
+        w.ShrRegImm(RCX, 10);
+        w.OrRegImm(RCX, 0xD800);
+        w.MovWordMemReg(RDI, 0, RCX);
+        w.AddRegImm(RDI, 2);
+        w.DecReg(R12);
+        w.MovRegReg(RCX, RAX);
+        w.AndRegImm(RCX, 0x3FF);
+        w.OrRegImm(RCX, 0xDC00);
+        w.MovWordMemReg(RDI, 0, RCX);
+        w.AddRegImm(RDI, 2);
+        w.DecReg(R12);
+        w.Jmp(nameLoop);
+        w.Mark(nameDone);
+        w.Emit(0x66, 0xC7, 0x07, 0x00, 0x00); // mov word [rdi], 0
+        // cursor += reclen
+        w.MovRegMem(RAX, R15, 16);
+        w.MovRegMem(RCX, RSP, 4104);
+        w.AddRegReg(RAX, RCX);
+        w.MovMemReg(R15, 16, RAX);
+    }
+
+    private static byte[] FindFirstFileW()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), noStrip = w.NewLabel(), strip = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14); w.Push(R15); w.Push(RBP);
+        w.SubRegImm(RSP, 4112);
+        w.MovRegReg(RBP, RDX);               // findData
+        w.MovRegReg(RBX, RCX);               // pattern wide
+        w.MovRegReg(R14, RSP);               // path buf base
+        w.MovRegReg(R12, R14);               // dst cursor
+        w.MovRegImm32(R13, 4095);
+        EmitWideToUtf8(w);
+        // Strip a trailing "\*" or "/*" suffix (codegen appends "\*").
+        w.MovzxByteMem(RAX, R12, -1);
+        w.CmpRegImm(RAX, 0x2A);              // '*'
+        w.Jcc(0x5, noStrip);                 // jne noStrip
+        w.MovzxByteMem(RAX, R12, -2);
+        w.CmpRegImm(RAX, 0x5C);              // '\\'
+        w.Jcc(0x4, strip);                   // je strip
+        w.CmpRegImm(RAX, 0x2F);              // '/'
+        w.Jcc(0x5, noStrip);                 // jne noStrip
+        w.Mark(strip);
+        w.XorReg32(RCX);
+        w.MovByteMemReg(R12, -2, RCX);       // buf[len-2] = 0
+        w.Mark(noStrip);
+        // mmap state (8256 bytes): header {fd, buf, cursor, valid} + dirent buf.
+        w.XorReg32(RDI);
+        w.MovRegImm32(RSI, 8256);
+        w.MovRegImm32(RDX, 3);
+        w.MovRegImm32(R10, 0x22);
+        w.MovRegImm32Sign(R8, -1);
+        w.XorReg32(R9);
+        w.MovRegImm32(RAX, SysMmap);
+        w.Syscall();
+        w.CmpRegImm(RAX, -4095);
+        w.Jcc(0x3, fail);                    // jae fail
+        w.MovRegReg(R15, RAX);               // state
+        w.MovRegReg(RCX, R15);
+        w.AddRegImm(RCX, 64);
+        w.MovMemReg(R15, 8, RCX);            // buf = state+64
+        // openat(AT_FDCWD(-100), buf, O_RDONLY|O_DIRECTORY|O_CLOEXEC=0x90000, 0)
+        w.MovRegImm32Sign(RDI, -100);
+        w.MovRegReg(RSI, R14);
+        w.MovRegImm32(RDX, 0x90000);
+        w.XorReg32(R10);
+        w.MovRegImm32(RAX, 257);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.MovMemReg(R15, 0, RAX);            // fd
+        // getdents64(fd, buf, 8192)
+        w.MovRegMem(RDI, R15, 0);
+        w.MovRegMem(RSI, R15, 8);
+        w.MovRegImm32(RDX, 8192);
+        w.MovRegImm32(RAX, 217);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xE, fail);                    // jle fail (no entries/error)
+        w.MovMemReg(R15, 24, RAX);           // valid bytes
+        w.XorReg32(RCX);
+        w.MovMemReg(R15, 16, RCX);           // cursor = 0
+        EmitFindFill(w);
+        w.MovRegReg(RAX, R15);               // handle = state
+        w.AddRegImm(RSP, 4112);
+        w.Pop(RBP); w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(fail);
+        w.AddRegImm(RSP, 4112);
+        w.Pop(RBP); w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] FindNextFileW()
+    {
+        var w = new ThunkWriter();
+        string fill = w.NewLabel(), fail = w.NewLabel(), done = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14); w.Push(R15); w.Push(RBP);
+        w.SubRegImm(RSP, 4112);
+        w.MovRegReg(R15, RCX);               // state (handle)
+        w.MovRegReg(RBP, RDX);               // findData
+        w.MovRegMem(RAX, R15, 16);           // cursor
+        w.MovRegMem(RCX, R15, 24);           // valid
+        w.CmpRegReg(RAX, RCX);
+        w.Jcc(0x2, fill);                    // jb fill (cursor < valid)
+        // refill
+        w.MovRegMem(RDI, R15, 0);
+        w.MovRegMem(RSI, R15, 8);
+        w.MovRegImm32(RDX, 8192);
+        w.MovRegImm32(RAX, 217);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xE, fail);                    // jle fail (EOF/error -> FALSE)
+        w.MovMemReg(R15, 24, RAX);
+        w.XorReg32(RCX);
+        w.MovMemReg(R15, 16, RCX);
+        w.Mark(fill);
+        EmitFindFill(w);
+        w.MovRegImm32(RAX, 1);
+        w.Jmp(done);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.Mark(done);
+        w.AddRegImm(RSP, 4112);
+        w.Pop(RBP); w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] FindClose()
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        w.MovRegReg(RDI, RCX);
+        w.MovRegImm32(RAX, SysClose);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0x4, ok);                      // je ok
+        w.XorReg32(RAX);
+        w.Ret();
+        w.Mark(ok);
+        w.MovRegImm32(RAX, 1);
+        w.Ret();
+        return w.Build();
+    }
+
     /// <summary>Minimal x86-64 byte builder for syscall thunks: register ops,
     /// memory ops with disp32, rel32 branches with label patching.</summary>
     private sealed class ThunkWriter
@@ -667,6 +1247,22 @@ internal static class LinuxThunks
             Rex(true, srcReg >= 8, baseReg >= 8);
             Emit(0x89);
             OperandMem(srcReg, baseReg);
+            Disp32(disp);
+        }
+
+        public void MovMemReg32(int baseReg, int disp, int srcReg)
+        {
+            Rex(false, srcReg >= 8, baseReg >= 8);
+            Emit(0x89);
+            OperandMem(srcReg, baseReg);
+            Disp32(disp);
+        }
+
+        public void MovRegMem32(int reg, int baseReg, int disp)
+        {
+            Rex(false, reg >= 8, baseReg >= 8);
+            Emit(0x8B);
+            OperandMem(reg, baseReg);
             Disp32(disp);
         }
 

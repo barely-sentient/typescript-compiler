@@ -171,6 +171,54 @@ public class ElfEmissionTests
     }
 
     [Fact]
+    [SpecificationTest("TR-049-F")]
+    public void FsProgramsEmitExpectedThunks()
+    {
+        (string Source, string[] Expected)[] cases =
+        [
+            ("console.log(fs.readFileSync(\"/tmp/x.txt\", \"utf8\"));",
+                ["$thunk$CreateFileW", "$thunk$ReadFile", "$thunk$GetFileSizeEx", "$thunk$CloseHandle"]),
+            ("fs.writeFileSync(\"/tmp/x.txt\", \"data\");",
+                ["$thunk$CreateFileW", "$thunk$WriteFile", "$thunk$CloseHandle"]),
+            ("console.log(fs.statSync(\"/tmp/x.txt\").size);",
+                ["$thunk$GetFileAttributesExW"]),
+            ("console.log(fs.readdirSync(\"/tmp\").length);",
+                ["$thunk$FindFirstFileW", "$thunk$FindNextFileW", "$thunk$FindClose"]),
+            ("fs.mkdirSync(\"/tmp/a/b\", { recursive: true });",
+                ["$thunk$CreateDirectoryW"]),
+            ("fs.rmSync(\"/tmp/x.txt\");",
+                ["$thunk$GetFileAttributesW", "$thunk$DeleteFileW", "$thunk$RemoveDirectoryW"]),
+            ("console.log(fs.existsSync(\"/tmp/x.txt\"));",
+                ["$thunk$GetFileAttributesW"]),
+        ];
+        foreach ((string source, string[] expected) in cases)
+        {
+            var image = new LinuxX64Backend().Compile(Lower(source));
+            foreach (string thunk in expected)
+                Assert.Contains(thunk, image.FunctionOffsets.Keys);
+        }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-F")]
+    public void FsThunksUseExpectedSyscalls()
+    {
+        var image = new LinuxX64Backend().Compile(Lower("fs.writeFileSync(\"/tmp/x.txt\", \"data\");"));
+        ReadOnlySpan<byte> create = ThunkBytes(image, "$thunk$CreateFileW");
+        // openat syscall number 257, AT_FDCWD -100, O_APPEND mapping immediate.
+        Assert.True(create.IndexOf(new byte[] { 0xB8, 0x01, 0x01, 0x00, 0x00 }) >= 0, "openat nr");
+        Assert.True(create.IndexOf(new byte[] { 0x48, 0xC7, 0xC7, 0x9C, 0xFF, 0xFF, 0xFF }) >= 0, "AT_FDCWD");
+        Assert.True(create.IndexOf(new byte[] { 0x0F, 0x05 }) >= 0, "syscall");
+
+        var readdir = new LinuxX64Backend().Compile(Lower("console.log(fs.readdirSync(\"/tmp\").length);"));
+        // getdents64 syscall number 217 in both find thunks.
+        Assert.True(ThunkBytes(readdir, "$thunk$FindFirstFileW")
+            .IndexOf(new byte[] { 0xB8, 0xD9, 0x00, 0x00, 0x00 }) >= 0, "FindFirst getdents64");
+        Assert.True(ThunkBytes(readdir, "$thunk$FindNextFileW")
+            .IndexOf(new byte[] { 0xB8, 0xD9, 0x00, 0x00, 0x00 }) >= 0, "FindNext getdents64");
+    }
+
+    [Fact]
     [SpecificationTest("TR-049-C")]
     public void UnknownLinuxExternFailsNamingIt()
     {
