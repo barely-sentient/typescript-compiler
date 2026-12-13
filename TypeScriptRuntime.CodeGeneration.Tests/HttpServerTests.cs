@@ -23,13 +23,16 @@ public class HttpServerTests
     private static readonly string ExePath =
         Path.Combine(Path.GetTempPath(), "tsrt-http-server.exe");
 
+    // http is a bundled SDK module (layered SDK, TR-058): programs go
+    // through the module linker so the http TypeScript source is composed
+    // over the net primitives at compile time.
     private static byte[] EmitPe(string source) =>
         new CompilerDriver().EmitExecutable(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)),
+            new CompilerDriver().CompileModuleFromText(source),
             "windows");
 
     private static IrModule Lower(string source) =>
-        new IrLoweringPipeline().Lower(AstParser.Parse(source));
+        new CompilerDriver().CompileModuleFromText(source);
 
     private sealed class RunningServer : IDisposable
     {

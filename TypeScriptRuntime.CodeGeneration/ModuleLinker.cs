@@ -34,23 +34,31 @@ public static class ModuleLinker
         public List<(ImportDeclarationNode Import, string ResolvedPath)> Imports { get; } = [];
     }
 
-    public static IrModule Link(string entryPath)
+    public static IrModule Link(string entryPath) => LinkCore(entryPath, null);
+
+    /// <summary>Link an in-memory entry source (SDK modules bundled from
+    /// <see cref="SdkSources"/> still resolve by specifier).</summary>
+    public static IrModule LinkText(string source) => LinkCore("<entry>", source);
+
+    private static IrModule LinkCore(string entryPath, string? entrySource)
     {
         var modules = new List<LoadedModule>();
         var indexByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var stateByIndex = new Dictionary<int, int>(); // 1 = visiting, 2 = done
         var executionOrder = new List<int>();
 
-        int Visit(string path)
+        int Visit(string path, string? sourceOverride = null)
         {
-            string full = Path.GetFullPath(path);
+            string full = sourceOverride is not null || path.StartsWith("<sdk:", StringComparison.Ordinal)
+                ? path
+                : Path.GetFullPath(path);
             if (indexByPath.TryGetValue(full, out int existing))
                 return existing;
             int index = modules.Count;
             indexByPath[full] = index;
-            if (!File.Exists(full))
+            if (sourceOverride is null && !File.Exists(full))
                 throw new InvalidOperationException($"Module file not found: '{full}'.");
-            var program = AstParser.Parse(File.ReadAllText(full));
+            var program = AstParser.Parse(sourceOverride ?? File.ReadAllText(full));
             var context = new IrLoweringContext(program);
             new ScopeResolutionPass().Execute(context);
             new FunctionDiscoveryPass().Execute(context);
@@ -66,7 +74,19 @@ public static class ModuleLinker
                     ExportNamedDeclarationNode { Source: { } source } => Unquote(source.Text),
                     _ => null,
                 };
-                if (specifier is null || !IsRelativeSpecifier(specifier)) continue;
+                if (specifier is null) continue;
+                // Bundled SDK modules (layered SDK, ADR-0001): resolved from
+                // embedded TypeScript sources instead of the filesystem.
+                string sdkKey = specifier.StartsWith("node:", StringComparison.Ordinal) ? specifier[5..] : specifier;
+                if (SdkSources.BySpecifier.TryGetValue(sdkKey, out string? sdkSource))
+                {
+                    string pseudo = $"<sdk:{sdkKey}>";
+                    if (statement is ImportDeclarationNode sdkImport)
+                        module.Imports.Add((sdkImport, pseudo));
+                    Visit(pseudo, sdkSource);
+                    continue;
+                }
+                if (!IsRelativeSpecifier(specifier)) continue;
                 string resolved = ResolveSibling(full, specifier);
                 if (statement is ImportDeclarationNode importDecl)
                     module.Imports.Add((importDecl, resolved));
@@ -82,7 +102,7 @@ public static class ModuleLinker
             return index;
         }
 
-        int entryIndex = Visit(entryPath);
+        int entryIndex = Visit(entryPath, entrySource);
         _ = entryIndex;
 
         // Fixpoint: re-export and export-all chains may need several passes
@@ -115,6 +135,14 @@ public static class ModuleLinker
             }
         }
 
+        // Linked modules share one calling convention: if any module needs
+        // heap closures, callbacks crossing module boundaries (e.g. user
+        // http.get callbacks invoked from the SDK module) must be closure
+        // objects everywhere, never legacy raw code pointers.
+        if (modules.Count > 1)
+            foreach (LoadedModule forced in modules)
+                forced.Context.ForceClosures = true;
+
         var pipeline = new IrLoweringPipeline();
         var lowered = new List<IrModule>();
         for (int i = 0; i < modules.Count; i++)
@@ -122,7 +150,7 @@ public static class ModuleLinker
             LoadedModule module = modules[i];
             foreach ((ImportDeclarationNode import, string resolvedPath) in module.Imports)
             {
-                int targetIndex = indexByPath[Path.GetFullPath(resolvedPath)];
+                int targetIndex = indexByPath[KeyFor(resolvedPath)];
                 LoadedModule target = modules[targetIndex];
                 Dictionary<string, (int ModuleIndex, string IrName)> targetExports = target.Exports;
                 string Final(string exported)
@@ -401,6 +429,11 @@ public static class ModuleLinker
             }
         }
     }
+
+    private static string KeyFor(string path) =>
+        path.StartsWith("<sdk:", StringComparison.Ordinal) || path == "<entry>"
+            ? path
+            : Path.GetFullPath(path);
 
     private static bool IsRelativeSpecifier(string specifier) =>
         specifier.StartsWith("./", StringComparison.Ordinal)

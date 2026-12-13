@@ -50,6 +50,10 @@ public sealed class CompilerDriver
     /// one IR module (TR-047).</summary>
     public IrModule CompileModule(string entryPath) => ModuleLinker.Link(entryPath);
 
+    /// <summary>Link an in-memory entry TypeScript source (bundled SDK
+    /// modules such as http still resolve by specifier).</summary>
+    public IrModule CompileModuleFromText(string source) => ModuleLinker.LinkText(source);
+
     /// <summary>Compile an entry TypeScript file (with relative imports) to a
     /// standalone executable (TR-047).</summary>
     public byte[] EmitExecutableFromEntry(string entryPath, string targetName = "windows") =>

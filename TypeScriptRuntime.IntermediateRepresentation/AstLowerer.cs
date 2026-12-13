@@ -127,7 +127,10 @@ internal sealed class AstLowerer
             if (statement is not ImportDeclarationNode import || import.IsTypeOnly) continue;
             string module = UnquoteModuleSpecifier(import.ModuleSpecifier.Text);
             if (module.StartsWith("node:", StringComparison.Ordinal)) module = module[5..];
-            if (module is not ("fs" or "os" or "path" or "process" or "console" or "http" or "https")) continue;
+            // "http" is deliberately absent: it is a bundled SDK module
+            // (layered SDK, TR-058) resolved by the linker, not a lowering
+            // special case. "https" stays until its SDK module lands.
+            if (module is not ("fs" or "os" or "path" or "process" or "console" or "https" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -135,7 +138,7 @@ internal sealed class AstLowerer
         }
         CollectExecutorParams(context.Program);
         ComputeCaptureUniverse(context.Program);
-        _needsClosures = _envFields.Length > 0 || AstUsesPromises(context.Program);
+        _needsClosures = context.ForceClosures || _envFields.Length > 0 || AstUsesPromises(context.Program);
     }
 
     /// <summary>Closures/env-init are only needed when the module captures or
@@ -5625,12 +5628,8 @@ internal sealed class AstLowerer
                 return LowerConsoleLogCall(call);
             if (BuiltinModuleOf(oid) == "console" && prop == "error")
                 return LowerConsoleLogCall(call, stderr: true);
-            if (BuiltinModuleOf(oid) == "http" && prop == "createServer")
-                return LowerHttpCreateServer(call);
-            if (BuiltinModuleOf(oid) == "http" && prop == "get")
-                return LowerHttpRequest(call, isGet: true);
-            if (BuiltinModuleOf(oid) == "http" && prop == "request")
-                return LowerHttpRequest(call, isGet: false);
+            if (BuiltinModuleOf(oid) == "net" && NetMethods.TryGetValue(prop, out var netLower))
+                return netLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6002,29 +6001,37 @@ internal sealed class AstLowerer
             LowerExpression(call.Arguments[0]));
     }
 
-    private IrOperand LowerHttpCreateServer(CallExpressionNode call)
+    /// <summary>net provider (layered SDK composition root entry):
+    /// method name → lowering, shared by member and named-import paths.</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> NetMethods = new()
     {
-        RequireArgumentCount(call, 1, 1, "http.createServer");
-        return EmitFsSpecialCall("$nodeHttpCreateServer", LowerExpression(call.Arguments[0]));
-    }
+        ["createServer"] = static (self, call) => self.LowerNetCreateServer(call),
+        ["connect"] = static (self, call) => self.LowerNetConnect(call),
+        ["createConnection"] = static (self, call) => self.LowerNetConnect(call),
+    };
 
-    /// <summary>http.get(urlOrOptions[, callback]) / http.request(options[, callback])
-    /// (TR-055): both lower to a client-request creation; get sends immediately.</summary>
-    private IrOperand LowerHttpRequest(CallExpressionNode call, bool isGet)
+    private IrOperand LowerNetCreateServer(CallExpressionNode call)
     {
-        RequireArgumentCount(call, 1, 2, isGet ? "http.get" : "http.request");
-        IrOperand target = LowerExpression(call.Arguments[0]);
-        IrOperand callback = call.Arguments.Count == 2
-            ? LowerExpression(call.Arguments[1])
+        RequireArgumentCount(call, 0, 1, "net.createServer");
+        IrOperand listener = call.Arguments.Count == 1
+            ? LowerExpression(call.Arguments[0])
             : EmitConstantOperand(IrConstant.Numeric("0"));
-        return EmitFsSpecialCall(isGet ? "$nodeHttpGet" : "$nodeHttpRequest", target, callback);
+        return EmitFsSpecialCall("$nodeNetCreateServer", listener);
     }
 
-    private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported) => (module, imported) switch
+    private IrOperand LowerNetConnect(CallExpressionNode call)
     {
-        ("http", "createServer") => LowerHttpCreateServer(call),
-        ("http", "get") => LowerHttpRequest(call, isGet: true),
-        ("http", "request") => LowerHttpRequest(call, isGet: false),
+        RequireArgumentCount(call, 1, 3, "net.connect");
+        return EmitFsSpecialCall("$nodeNetConnect",
+            call.Arguments.Select(a => LowerExpression(a)).ToArray());
+    }
+
+    private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
+    {
+        if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
+            return netLower(this, call);
+        return (module, imported) switch
+        {
         ("fs", _) => LowerFsCall(call, imported),
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
         ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),
@@ -6037,7 +6044,8 @@ internal sealed class AstLowerer
             $"console.{imported} is not supported in this runtime slice (TR-022 supports log)."),
         _ => throw new IrLoweringException(call,
             $"Named import '{imported}' from '{module}' is not supported in this runtime slice (TR-025)."),
-    };
+        };
+    }
 
     // ---------- ambient fs surface (TR-023) ----------
 

@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 70,
-  "updatedAt": "2026-12-13T18:30:01.7700168+00:00",
+  "revision": 71,
+  "updatedAt": "2026-12-13T20:19:08.6164889+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1439,6 +1439,27 @@
           "verificationMode": "automated",
           "id": "TR-057",
           "title": "https server: TLS termination for createServer"
+        },
+        {
+          "type": "requirement",
+          "description": "Refactor (ADR-0001): http server and client must compose from one codegen socket-primitive layer (startup/create/bind/listen/accept/connect/resolve/send/recv/close \u002B epilogue select driver, Winsock and Linux-thunk adapters behind the same shapes) and one shared HTTP message layer (head build, head parse, single body decoder for content-length/chunked/EOF). Lowerer builtin dispatch for http routes through a per-module provider registry (composition root) instead of per-method if-chains in central call lowering. https builds on the same layers.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-058-A",
+              "description": "Socket primitives are implemented once in codegen and used by both the http server and http client paths: both programs emit the same primitive thunk set on Linux and execute correctly on Windows (TR-054/TR-055 suites pass)."
+            },
+            {
+              "id": "TR-058-B",
+              "description": "HTTP header parsing and body decoding (content-length, chunked, EOF-delimited) are implemented once in shared helpers used by both server and client; both directions pass their executed tests through the shared code."
+            },
+            {
+              "id": "TR-058-C",
+              "description": "Lowerer http dispatch (createServer/get/request, member and named-import forms) routes through a single provider registry with no per-method branches in the central call-lowering path; all forms behave identically when executed."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-058",
+          "title": "Layered SDK: socket primitives, shared HTTP message layer, provider dispatch"
         }
       ],
       "id": "grp-f7e9e4c2",

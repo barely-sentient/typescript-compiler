@@ -42,6 +42,12 @@ public sealed class IrLoweringContext(ProgramNode program)
     /// by importing modules through the global env (residual cleanup).</summary>
     public HashSet<string> ForcedHeapSlots { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Force heap-environment closure mode for this module even if
+    /// it captures nothing itself: linked multi-module programs must agree
+    /// on the closure calling convention, since one module's callbacks are
+    /// invoked by another's indirect calls (layered SDK http).</summary>
+    public bool ForceClosures { get; set; }
+
     public IrModule? Module { get; set; }
 }
 
