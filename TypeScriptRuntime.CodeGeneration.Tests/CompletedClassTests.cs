@@ -36,6 +36,42 @@ public class CompletedClassTests
 
     [Fact]
     [SpecificationTest("TR-040-A")]
+    public void SuperAccessorsRunWithCurrentThis()
+    {
+        var image = Compile("""
+            function run() {
+                class A {
+                    get v() { return this.x; }
+                    set v(val) { this.x = val; }
+                }
+                class B extends A {
+                    constructor() { super(); this.x = 0; }
+                    get w() { return super.v; }
+                    get wc() { return super["v"]; }
+                    setViaSuper(val) { super.v = val; }
+                }
+                const b = new B();
+                const named = b.w;
+                const computed = b.wc;
+                b.setViaSuper(33);
+                const afterSuper = b.x;
+                const viaGetter = b.w;
+                b.x = 7;
+                b.v = 5;
+                const afterPlain = b.x;
+                // named/computed read the pre-set own x (0); the super setter
+                // writes the instance (33); the plain setter overwrites the
+                // direct field (5): 0*10000 + 0*1000 + 33*100 + 33*10 + 5
+                return named * 10000 + computed * 1000 + afterSuper * 100 + viaGetter * 10 + afterPlain;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(3635, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-A")]
     public void ReturnedClassMethodsCaptureDefiningEnvironment()
     {
         var image = Compile("""

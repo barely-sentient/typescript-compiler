@@ -128,6 +128,7 @@ public sealed class WindowsX64CodeGenerator
                     && localLayouts.TryGetValue(targetReg, out var methodLayout)
                     && methodLayout.Fields.Count > 0
                     && !methodLayout.Fields.SequenceEqual(["code", "env"])
+                    && !methodLayout.Fields.SequenceEqual(["code", "env", "tag"])
                     && !methodLayout.Fields.SequenceEqual(["code", "proto", "env", "tag"]))
                     thisLayoutsByFunction[methodName] = methodLayout;
             }
@@ -2480,6 +2481,19 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(DynValueSlot, Rax);
         }
 
+        /// <summary>Load the receiver for an accessor-wrapper invocation into
+        /// rcx. Plain accesses pass the accessed object; super accesses pass
+        /// the current $this (the getter/setter runs on the instance, not
+        /// the base prototype where the wrapper was found).</summary>
+        private void EmitAccessorReceiver(IrInstruction instruction)
+        {
+            if (instruction.Left.Value is { Kind: IrOperandKind.Variable, Name: "$super" }
+                && _slotOffsets.TryGetValue("$this", out int thisOff))
+                EmitMovRegFromMem(Rcx, thisOff);
+            else
+                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction));
+        }
+
         private void EmitLoadMember(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null || instruction.Name is null) throw Unsupported(instruction);
@@ -2522,14 +2536,34 @@ public sealed class WindowsX64CodeGenerator
             {
                 int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
                 string nullLabel = NewLocalLabel("field-null");
+                string mirrorCheckLabel = NewLocalLabel("field-mirror-check");
+                string keepLayoutLabel = NewLocalLabel("field-keep-layout");
                 string fieldDoneLabel = NewLocalLabel("field-done");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
                 EmitRegReg(0x85, Rax, Rax);
                 EmitJccLocal(0x4, nullLabel);            // je null (undefined receiver: extracted method calls)
                 EmitMovRegFromMemDisp(Rax, Rax, disp);
-                EmitJmp(fieldDoneLabel);
+                EmitJmp(mirrorCheckLabel);
                 MarkLocalLabel(nullLabel);
                 EmitXor32(Rax);
+                MarkLocalLabel(mirrorCheckLabel);
+                // Prefer the own dyn mirror when present: layout stores
+                // always mirror, but dyn stores (e.g. base-class accessors
+                // running on a derived-layout instance) update only the
+                // mirror, so it is never staler than the layout slot.
+                EmitMovMemFromReg(ArrElemSlot, Rax);     // park layout value
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitMovMemFromReg(DynObjSlot, Rax);
+                EmitLeaString(Rax, internStringBlob(instruction.Name));
+                EmitMovMemFromReg(DynKeySlot, Rax);
+                EmitDynFindOwn(mayBeString: false);
+                EmitMovRegFromMem(Rax, DynNodeSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, keepLayoutLabel);      // je keep (no mirror)
+                EmitMovRegFromMemDisp(Rax, Rax, 24);     // mirror value wins
+                EmitJmp(fieldDoneLabel);
+                MarkLocalLabel(keepLayoutLabel);
+                EmitMovRegFromMem(Rax, ArrElemSlot);
                 MarkLocalLabel(fieldDoneLabel);
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
@@ -2590,7 +2624,7 @@ public sealed class WindowsX64CodeGenerator
                 EmitJccLocal(0x5, notGetterLabel);         // jne notGetter
                 EmitMovRegFromMemDisp(R10, Rax, 24);       // env
                 EmitMovRegFromMemDisp(Rax, Rax, 16);       // code
-                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction)); // this
+                EmitAccessorReceiver(instruction); // this (super accesses: current $this)
                 Emit(0x48, 0x83, 0xEC, 0x20);
                 Emit(0xFF, 0xD0);                          // call rax
                 Emit(0x48, 0x83, 0xC4, 0x20);
@@ -2708,7 +2742,7 @@ public sealed class WindowsX64CodeGenerator
                     EmitMovsdXmmFromMem(0, DynValueSlot);
                 else
                     EmitMovRegFromMem(Rdx, DynValueSlot);
-                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction)); // this
+                EmitAccessorReceiver(instruction); // this (super accesses: current $this)
                 Emit(0x48, 0x83, 0xEC, 0x20);
                 Emit(0xFF, 0xD0);                          // call rax
                 Emit(0x48, 0x83, 0xC4, 0x20);
@@ -2821,6 +2855,18 @@ public sealed class WindowsX64CodeGenerator
                     MarkLocalLabel(foundLabel);
                     EmitMovRegFromMem(Rax, DynObjSlot);
                     EmitMovRegFromMemDisp(Rcx, Rax, 16 + fi * 8);
+                    EmitMovMemFromReg(ArrElemSlot, Rcx); // park layout value
+                    string keepLayoutLabel = NewLocalLabel("dyn-fixed-keep");
+                    string mirrorDoneLabel = NewLocalLabel("dyn-fixed-mirror-done");
+                    EmitDynFindOwn(mayBeString: false);
+                    EmitMovRegFromMem(Rax, DynNodeSlot);
+                    EmitRegReg(0x85, Rax, Rax);
+                    EmitJccLocal(0x4, keepLayoutLabel);  // je keep (no mirror)
+                    EmitMovRegFromMemDisp(Rcx, Rax, 24); // mirror value wins
+                    EmitJmp(mirrorDoneLabel);
+                    MarkLocalLabel(keepLayoutLabel);
+                    EmitMovRegFromMem(Rcx, ArrElemSlot);
+                    MarkLocalLabel(mirrorDoneLabel);
                     EmitMovMemFromReg(dynResultSlot, Rcx);
                     EmitJmp(dynDone);
                     MarkLocalLabel(nextLabel);
@@ -2846,7 +2892,7 @@ public sealed class WindowsX64CodeGenerator
                 EmitJccLocal(0x5, notGetterLabel2);        // jne notGetter
                 EmitMovRegFromMemDisp(R10, Rax, 24);       // env
                 EmitMovRegFromMemDisp(Rax, Rax, 16);       // code
-                LoadIntOperand(instruction.Left.Value, Rcx, OperationName(instruction)); // this
+                EmitAccessorReceiver(instruction); // this (super accesses: current $this)
                 Emit(0x48, 0x83, 0xEC, 0x20);
                 Emit(0xFF, 0xD0);                          // call rax
                 Emit(0x48, 0x83, 0xC4, 0x20);
@@ -8247,7 +8293,10 @@ public sealed class WindowsX64CodeGenerator
             EmitRegReg(0x89, Rax, Rcx);
             EmitJmp(storeLabel);
             MarkLocalLabel(buildLabel);
-            EmitAllocRaw(envFields.Count, envFields.Count, 16 + envFields.Count * 8);
+            // +2 trailing slots (dyn head, prototype): dyn walks on the
+            // global env (env-init cell copies go through the dyn path)
+            // read the head at 16+count*8, which must be inside the alloc.
+            EmitAllocRaw(envFields.Count, envFields.Count, 16 + (envFields.Count + 2) * 8);
             EmitMovMemFromReg(SlotOffset("$pathBase"), Rax);
             for (int i = 0; i < envFields.Count; i++)
             {
@@ -12009,8 +12058,15 @@ public sealed class WindowsX64CodeGenerator
                     {
                         EmitMovRegFromMem(Rax, ArrObjSlot);
                         EmitMovRegFromMemDisp(Rcx, Rax, srcDisp);
+                        EmitMovMemFromReg(DynValueSlot, Rcx);
                         EmitMovRegFromMem(Rax, ArrNewSlot);
                         EmitMovMemDispFromReg(16 + FieldIndex(targetLayout, field) * 8, Rax, Rcx);
+                        // Mirror the fixed-field write (TR-040 read preference).
+                        EmitLeaString(Rax, internStringBlob(field));
+                        EmitMovMemFromReg(DynKeySlot, Rax);
+                        EmitMovRegFromMem(Rax, ArrNewSlot);
+                        EmitMovMemFromReg(DynObjSlot, Rax);
+                        EmitDynStore(mayBeString: false);
                     }
                     else
                     {
@@ -12051,6 +12107,10 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovRegFromMem(Rax, ArrNewSlot);
                 EmitMovRegFromMem(Rcx, DynValueSlot);
                 EmitMovMemDispFromReg(16 + FieldIndex(targetLayout, field) * 8, Rax, Rcx);
+                // Mirror the fixed-field write (TR-040 read preference).
+                EmitMovRegFromMem(Rax, ArrNewSlot);
+                EmitMovMemFromReg(DynObjSlot, Rax);
+                EmitDynStore(mayBeString: false);
                 EmitJmp(nextNodeLabel);
                 MarkLocalLabel(nextFieldLabel);
             }
