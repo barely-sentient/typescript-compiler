@@ -345,6 +345,7 @@ public sealed class WindowsX64CodeGenerator
             if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
             if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
             if (target.StartsWith("$nodeBuffer", StringComparison.Ordinal)) { Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); continue; } // Buffer conversions (TR-043)
+            if (target == "$nodeObjectKeys") { Bind("VirtualAlloc"); continue; } // Object.keys enumeration (residual cleanup)
             if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
             {
@@ -6803,6 +6804,123 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(resultSlot, Rax);
         }
 
+        /// <summary>Object.keys(obj): own enumerable keys as a string array —
+        /// statically-known fixed fields first, then dynamic-map entries in
+        /// insertion (head-first) order. Non-objects yield an empty array
+        /// (residual cleanup; also backs for-in desugaring).</summary>
+        private void EmitObjectKeys(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            int resultSlot = SlotOffset(instruction.Result);
+            int countSlot = StrNum2Slot;
+            int fillSlot = StrNumSlot;
+            AllocLayout? layout = OperandLayout(instruction.Arguments[0].Operand);
+            IReadOnlyList<string> fixedFields = layout is { IsArray: false } ? layout.Fields : [];
+            string allocLabel = NewLocalLabel("objkeys-alloc");
+            string countLoopLabel = NewLocalLabel("objkeys-countloop");
+            string countDoneLabel = NewLocalLabel("objkeys-countdone");
+            string countAdvanceLabel = NewLocalLabel("objkeys-countadvance");
+            string countCheckedLabel = NewLocalLabel("objkeys-countchecked");
+            string fillLoopLabel = NewLocalLabel("objkeys-fillloop");
+            string fillDoneLabel = NewLocalLabel("objkeys-filldone");
+            string fillAdvanceLabel = NewLocalLabel("objkeys-filladvance");
+            string fillCheckedLabel = NewLocalLabel("objkeys-fillchecked");
+
+            // Fixed-field stores mirror into the dyn map (TR-037), so dyn
+            // entries naming a fixed field are duplicates to skip.
+            void EmitSkipIfFixedField(string skipLabel, string checkedLabel)
+            {
+                if (fixedFields.Count == 0) return;
+                EmitMovRegFromMem(Rax, DynNodeSlot);
+                EmitMovRegFromMemDisp(Rcx, Rax, 16);
+                EmitMovMemFromReg(DynKeySlot, Rcx);
+                foreach (string fname in fixedFields)
+                {
+                    string nextLabel = NewLocalLabel("objkeys-dup-next");
+                    EmitLeaString(Rax, internStringBlob(fname));
+                    EmitMovMemFromReg(DynKeySlot, Rax);
+                    EmitDynKeyEquals(skipLabel, nextLabel);
+                    MarkLocalLabel(nextLabel);
+                }
+                EmitJmp(checkedLabel);
+            }
+
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, OperationName(instruction));
+            EmitMovMemFromReg(DynObjSlot, Rax);
+            EmitMovRegImm64(Rax, fixedFields.Count);
+            EmitMovMemFromReg(countSlot, Rax);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax); // walk flag = 0
+            EmitDynGuard(allocLabel, mayBeString: true);
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax); // walk flag = 1
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRuntimeDynDisp(false);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
+            EmitMovMemFromReg(DynNodeSlot, Rdx);
+            MarkLocalLabel(countLoopLabel);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(countDoneLabel);
+            EmitSkipIfFixedField(countAdvanceLabel, countCheckedLabel);
+            MarkLocalLabel(countCheckedLabel);
+            EmitIncSlot("$strNum2");
+            MarkLocalLabel(countAdvanceLabel);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitMovMemFromReg(DynNodeSlot, Rcx);
+            EmitJmp(countLoopLabel);
+            MarkLocalLabel(countDoneLabel);
+            MarkLocalLabel(allocLabel);
+            EmitMovRegFromMem(Rdx, countSlot);
+            Emit(0x48, 0xC1, 0xE2, 0x03);            // shl rdx, 3
+            Emit(0x48, 0x83, 0xC2, 0x20);            // add rdx, 32 (header + slack)
+            EmitFsAllocScratch(resultSlot);
+            EmitMovRegFromMem(Rax, resultSlot);
+            EmitMovRegFromMem(Rcx, countSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);
+            EmitMovMemDispFromReg(8, Rax, Rcx);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(fillSlot, Rax);
+            foreach (string field in fixedFields)
+            {
+                EmitLeaString(Rdx, internStringBlob(field));
+                EmitMovRegFromMem(Rax, resultSlot);
+                EmitMovRegFromMem(Rcx, fillSlot);
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                EmitIncSlot("$strNum");
+            }
+            // Dynamic entries (skipped when the guard missed: DynObjSlot may
+            // hold a non-heap value then).
+            EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(fillDoneLabel);
+            EmitMovRegFromMem(Rax, DynObjSlot);
+            EmitRuntimeDynDisp(false);
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
+            EmitMovMemFromReg(DynNodeSlot, Rdx);
+            MarkLocalLabel(fillLoopLabel);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(fillDoneLabel);
+            EmitSkipIfFixedField(fillAdvanceLabel, fillCheckedLabel);
+            MarkLocalLabel(fillCheckedLabel);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);      // key string
+            EmitMovMemFromReg(SlotOffset("$fsErr"), Rcx);
+            EmitMovRegFromMem(Rax, resultSlot);
+            EmitMovRegFromMem(Rcx, fillSlot);
+            EmitMovRegFromMem(Rdx, SlotOffset("$fsErr"));
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+            EmitIncSlot("$strNum");
+            MarkLocalLabel(fillAdvanceLabel);
+            EmitMovRegFromMem(Rax, DynNodeSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitMovMemFromReg(DynNodeSlot, Rcx);
+            EmitJmp(fillLoopLabel);
+            MarkLocalLabel(fillDoneLabel);
+        }
+
         // ---------- Buffer runtime (TR-043) ----------
         // Buffer layout: header[0] = byte length, header[8] = BufferMagic
         // (so dynamic-property lookups can reject buffers instead of
@@ -9000,6 +9118,11 @@ public sealed class WindowsX64CodeGenerator
                 && bufferTarget.StartsWith("$nodeBuffer", StringComparison.Ordinal))
             {
                 EmitBufferCall(instruction, bufferTarget);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeObjectKeys" })
+            {
+                EmitObjectKeys(instruction);
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } promiseTarget }

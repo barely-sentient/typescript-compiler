@@ -208,6 +208,30 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldsKeysInsideForIn()
+    {
+        string output = TempPath("gen-forin");
+        try
+        {
+            var image = Compile(
+                "function* g() { const o = { a: 1, b: 2 }; for (const k in o) { yield k; } }\n" +
+                "function run() {\n" +
+                "    const it = g();\n" +
+                "    const a = it.next();\n" +
+                "    const b = it.next();\n" +
+                $"    fs.writeFileSync(\"{output}\", `${{a.value}},${{b.value}}`);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("a,b", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void GeneratorParametersSeedSegmentEnvironments()
     {
         var image = Compile("""

@@ -1805,6 +1805,53 @@ internal sealed class AstLowerer
                 foreach (AstNode stmt in prelude) ProcessStmt(stmt);
             }
 
+            /// <summary>For-in desugaring for bodies carrying suspensions
+            /// (residual cleanup): iterate Object.keys(right) by index —
+            /// the synthetic $objectKeys callee routes to the same runtime
+            /// enumeration as a user Object.keys call.</summary>
+            void EmitForInDesugar(ForInStatementNode forIn)
+            {
+                int n = delegateCounter++;
+                string tempName = "delegateTemp" + n;
+                string idxName = "delegateIdx" + n;
+                _delegateTemps.Add(tempName);
+                _delegateTemps.Add(idxName);
+                Token tok = forIn.Token;
+                var tempId = new IdentifierNode(tok, tempName);
+                var idxId = new IdentifierNode(tok, idxName);
+
+                AstNode DeclareLeft(AstNode valueExpr)
+                {
+                    if (forIn.Left is VariableDeclarationNode vd && vd.Declarations.Count == 1)
+                    {
+                        VariableDeclaratorNode d0 = vd.Declarations[0];
+                        return new VariableDeclarationNode(tok, vd.DeclarationKind,
+                            [new VariableDeclaratorNode(d0.Token, d0.Name, d0.Type, valueExpr)]);
+                    }
+                    return new ExpressionStatementNode(tok,
+                        new AssignmentExpressionNode(tok, TokenKind.Assign, forIn.Left, valueExpr));
+                }
+
+                AstNode indexExpr = new MemberExpressionNode(tok, tempId, null, idxId, true, false);
+                var prelude = new List<AstNode>
+                {
+                    new VariableDeclarationNode(tok, TokenKind.KeywordConst,
+                        [new VariableDeclaratorNode(tok, tempId, null,
+                            new CallExpressionNode(tok,
+                                new MemberExpressionNode(tok, new IdentifierNode(tok, "$objectKeys"), "keys", null, false, false),
+                                [forIn.Right], [], false))]),
+                    new ForStatementNode(tok,
+                        new VariableDeclarationNode(tok, TokenKind.KeywordLet,
+                            [new VariableDeclaratorNode(tok, idxId, null, new LiteralNode(tok, LiteralKind.Numeric, "0"))]),
+                        new BinaryExpressionNode(tok, TokenKind.LessThan, idxId,
+                            new MemberExpressionNode(tok, tempId, "length", null, false, false)),
+                        new AssignmentExpressionNode(tok, TokenKind.Assign, idxId,
+                            new BinaryExpressionNode(tok, TokenKind.Plus, idxId, new LiteralNode(tok, LiteralKind.Numeric, "1"))),
+                        new BlockNode(tok, [DeclareLeft(indexExpr), forIn.Body])),
+                };
+                foreach (AstNode stmt in prelude) ProcessStmt(stmt);
+            }
+
             PlanSegment CloseCurrent(PlanEndKind kind)
             {
                 var seg = new PlanSegment { EndKind = kind, TempName = curTemp };
@@ -2302,6 +2349,9 @@ internal sealed class AstLowerer
                     }
                     case ForOfStatementNode forOfStmt when ContainsSusp(forOfStmt):
                         EmitForOfDesugar(forOfStmt);
+                        break;
+                    case ForInStatementNode forInStmt when ContainsSusp(forInStmt):
+                        EmitForInDesugar(forInStmt);
                         break;
                     case TryStatementNode tryStmt when ContainsSusp(tryStmt):
                     {
@@ -3923,7 +3973,13 @@ internal sealed class AstLowerer
                 LowerForEach(forOf.Left, forOf.Right, forOf.Body, label, isForOf: true, isAwait: forOf.IsAwait);
                 break;
             case ForInStatementNode forIn:
-                LowerForEach(forIn.Left, forIn.Right, forIn.Body, label);
+                // For-in iterates Object.keys (residual cleanup): the
+                // synthetic $objectKeys callee routes to $nodeObjectKeys.
+                LowerForEach(forIn.Left,
+                    new CallExpressionNode(forIn.Token,
+                        new MemberExpressionNode(forIn.Token, new IdentifierNode(forIn.Token, "$objectKeys"), "keys", null, false, false),
+                        [forIn.Right], [], false),
+                    forIn.Body, label);
                 break;
             default:
                 throw new IrLoweringException(node, $"Unsupported loop kind {node.Kind}.");
@@ -5214,6 +5270,12 @@ internal sealed class AstLowerer
                 return EmitConstantOperand(IrConstant.String("\"win32\""));
             if (BuiltinModuleOf(oid) == "os" && prop == "arch")
                 return EmitConstantOperand(IrConstant.String("\"x64\""));
+            if ((BuiltinModuleOf(oid) == "Object" || oid.Name == "$objectKeys") && prop == "keys")
+            {
+                if (call.Arguments.Count != 1)
+                    throw new IrLoweringException(call, "Object.keys expects exactly one argument.");
+                return EmitFsSpecialCall("$nodeObjectKeys", LowerExpression(call.Arguments[0]));
+            }
             if (BuiltinModuleOf(oid) == "console" && prop == "log")
                 return LowerConsoleLogCall(call);
             if (BuiltinModuleOf(oid) == "console" && prop == "error")

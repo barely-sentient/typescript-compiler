@@ -11,6 +11,45 @@ public class DynamicObjectRuntimeTests
             new IrLoweringPipeline().Lower(AstParser.Parse(source)));
 
     [Fact]
+    [SpecificationTest("TR-037-B")]
+    public void ObjectKeysListsFixedAndDynamicPropertiesOnce()
+    {
+        var image = Compile("""
+            class C { constructor() { this.v = 5; } }
+            function run() {
+                const lit = { a: 1, b: 2 };
+                const lk = Object.keys(lit);
+                const c = new C();
+                (c as any).extra = 9;
+                const ck = Object.keys(c);
+                return lk.length * 10000 + (lk[0] === "a" ? 1000 : 0) + (lk[1] === "b" ? 100 : 0)
+                     + ck.length * 10 + (ck[0] === "v" ? 2 : 0) + (ck[1] === "extra" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // lit keys [a,b] length 2; c keys [v, extra] length 2 (fixed mirror deduped)
+        Assert.Equal(21123, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-037-B")]
+    public void ForInIteratesKeysNotValues()
+    {
+        var image = Compile("""
+            function run() {
+                const o = { a: 1, b: 2 };
+                let s = "";
+                for (const k in o) { s += k; }
+                return s.length * 1000 + (s === "ab" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(2001, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-039-F")]
     public void ObjectSpreadCopiesOwnPropertiesWithOverrideOrder()
     {

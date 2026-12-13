@@ -387,6 +387,26 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideForInOverLiteralKeys()
+    {
+        string output = TempPath("await-forin");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ const o = {{ a: 1, b: 2 }}; let s = \"\"; for (const k in o) {{ await Promise.resolve(1); s += k; s += (k === \"a\" ? \"1\" : \"2\"); }} fs.writeFileSync(\"{output}\", s); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("a1b2", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {
