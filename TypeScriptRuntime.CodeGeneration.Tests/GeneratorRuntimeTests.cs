@@ -83,6 +83,74 @@ public class GeneratorRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldsInsideIfStatement()
+    {
+        var image = Compile("""
+            function* g() { if (true) { yield 1; } yield 2; }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                return a.value * 10000 + b.value * 1000 + (c.done ? 100 : 0) + (b.done ? 10 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(12100, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldsInsideWhileAndForLoops()
+    {
+        var image = Compile("""
+            function* g() { let i = 3; while (i > 0) { yield i; i--; } return 99; }
+            function* k() { for (let i = 0; i < 3; i++) { yield i * 2; } }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const d = it.next();
+                const it2 = k();
+                const x = it2.next();
+                const y = it2.next();
+                const z = it2.next();
+                return a.value * 100000 + b.value * 10000 + c.value * 1000 + d.value * 10 + (d.done ? 1 : 0)
+                    + x.value * 10000000 + y.value * 1000000 + z.value * 100000;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // while: 3,2,1,return 99 done -> 321991; for: 0,2,4 -> +2400000... x=0 first
+        Assert.Equal(321991 + 2400000, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-C")]
+    public void AsyncGeneratorYieldsInsideConditionalAfterAwait()
+    {
+        string output = TempPath("async-gen-if");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    async function* ag() { if (true) { yield await Promise.resolve(7); } yield 8; }\n" +
+                "    const g = ag();\n" +
+                $"    g.next().then(a => {{ fs.appendFileSync(\"{output}\", `${{a.value}}`); g.next().then(b => {{ fs.appendFileSync(\"{output}\", `,${{b.value}}`); }}); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("7,8", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-041-B")]
     public void ForOfConsumesGeneratorValues()
     {

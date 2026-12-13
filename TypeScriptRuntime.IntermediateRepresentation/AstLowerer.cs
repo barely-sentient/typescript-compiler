@@ -325,8 +325,11 @@ internal sealed class AstLowerer
         {
             if (!IsAsyncFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
             if (IsGeneratorFunctionLike(fnNode)) continue; // handled by generator segmentation below
-            if (TryPlanAsyncSegments(blk) is not { Segments.Count: >= 2 }) continue;
-            _segmentedAsyncFns.Add(fnNode);
+            var linearPlan = TryPlanAsyncSegments(blk);
+            bool cfgPlan = linearPlan is null
+                && TryPlanControlFlowSegments(blk, includeAwait: true, includeYield: false) is not null;
+            if (linearPlan is not { Segments.Count: >= 2 } && !cfgPlan) continue;
+            if (cfgPlan) _cfgAsyncFns.Add(fnNode); else _segmentedAsyncFns.Add(fnNode);
             string field = $"$asyncResult@{fnNode.Token.Start}";
             _heapSlots.Add(field);
             AddOwnSynthetic(fnNode, field);
@@ -349,7 +352,8 @@ internal sealed class AstLowerer
         foreach (AstNode fnNode in _functionDepth.Keys)
         {
             if (!IsGeneratorFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
-            if (TryPlanGeneratorSegments(blk, IsAsyncFunctionLike(fnNode)) is null) continue;
+            if (TryPlanGeneratorSegments(blk, IsAsyncFunctionLike(fnNode)) is null
+                && TryPlanControlFlowSegments(blk, includeAwait: IsAsyncFunctionLike(fnNode), includeYield: true) is null) continue;
             _generatorFns.Add(fnNode);
             string field = $"$gen@{fnNode.Token.Start}";
             _heapSlots.Add(field);
@@ -812,6 +816,7 @@ internal sealed class AstLowerer
     private sealed class SegmentAbortException : Exception { }
 
     private readonly HashSet<AstNode> _segmentedAsyncFns = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<AstNode> _cfgAsyncFns = new(ReferenceEqualityComparer.Instance);
     private int _segmentCounter;
 
     // ---------- generator segmentation (TR-041) ----------
@@ -1546,6 +1551,514 @@ internal sealed class AstLowerer
         EmitGenStoreMember(gen, "state", EmitConstantOperand(IrConstant.Numeric(nextState.ToString(System.Globalization.CultureInfo.InvariantCulture))));
     }
 
+    // ---------- control-flow segmentation (residual cleanup) ----------
+    // Fallback planner for bodies the linear planners reject because
+    // suspensions sit inside if statements or loops: segments end with
+    // explicit transfers (Jump / CondJump) instead of only fallthrough.
+    // Only invoked when the linear planners return null, so existing
+    // shapes are unaffected.
+    private enum PlanEndKind { Fallthrough, Await, Yield, Jump, CondJump }
+
+    private sealed class PlanSegment
+    {
+        public List<AstNode> Statements { get; } = [];
+        public PlanEndKind EndKind { get; set; } = PlanEndKind.Fallthrough;
+        public string? TempName { get; set; }
+        public AstNode? SuspensionArg { get; set; }
+        public int JumpTarget { get; set; }
+        public AstNode? Cond { get; set; }
+        public int TrueTarget { get; set; }
+        public int FalseTarget { get; set; }
+    }
+
+    private List<PlanSegment>? TryPlanControlFlowSegments(BlockNode body, bool includeAwait, bool includeYield)
+    {
+        try
+        {
+            if (!includeAwait && ContainsAwait(body)) return null;
+            var segments = new List<PlanSegment>();
+            var cur = new List<AstNode>();
+            string? curTemp = null;
+            int tempCounter = 0;
+
+            bool ContainsSusp(AstNode node)
+            {
+                if (includeYield && node is YieldExpressionNode) return true;
+                if (includeAwait && node is AwaitExpressionNode) return true;
+                if (node is FunctionDeclarationNode or FunctionExpressionNode or ArrowFunctionExpressionNode
+                    or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
+                    or ClassDeclarationNode or ClassExpressionNode)
+                    return false;
+                return node.Children.Any(ContainsSusp);
+            }
+
+            bool ContainsBreakContinue(AstNode node)
+            {
+                if (node is BreakStatementNode or ContinueStatementNode) return true;
+                if (node is WhileStatementNode or DoWhileStatementNode or ForStatementNode or ForOfStatementNode or ForInStatementNode
+                    or FunctionDeclarationNode or FunctionExpressionNode or ArrowFunctionExpressionNode
+                    or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
+                    or ClassDeclarationNode or ClassExpressionNode)
+                    return false;
+                return node.Children.Any(ContainsBreakContinue);
+            }
+
+            PlanSegment CloseCurrent(PlanEndKind kind)
+            {
+                var seg = new PlanSegment { EndKind = kind, TempName = curTemp };
+                seg.Statements.AddRange(cur);
+                segments.Add(seg);
+                cur = new List<AstNode>();
+                curTemp = null;
+                return seg;
+            }
+
+            bool TryGetSuspension(AstNode stmt, out PlanEndKind kind, out string temp, out AstNode arg)
+            {
+                kind = PlanEndKind.Fallthrough;
+                temp = "";
+                arg = stmt;
+                if (stmt is VariableDeclarationNode { Declarations: { Count: 1 } decls }
+                    && decls[0].Name is IdentifierNode id
+                    && decls[0].Initializer is { } init)
+                {
+                    if (includeAwait && id.Name.StartsWith("awaitTemp", StringComparison.Ordinal) && init is AwaitExpressionNode aw)
+                    {
+                        kind = PlanEndKind.Await;
+                        temp = id.Name;
+                        arg = aw.Argument;
+                        return true;
+                    }
+                    if (includeYield && id.Name.StartsWith("yieldTemp", StringComparison.Ordinal) && init is YieldExpressionNode y)
+                    {
+                        kind = PlanEndKind.Yield;
+                        temp = id.Name;
+                        arg = y.Argument ?? new LiteralNode(y.Token, LiteralKind.Null, "undefined");
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            void EmitPrefix(List<(AstNode, bool)> pre)
+            {
+                foreach ((AstNode stmt, bool isSusp) in pre)
+                {
+                    if (!isSusp)
+                    {
+                        cur.Add(stmt);
+                        continue;
+                    }
+                    if (!TryGetSuspension(stmt, out PlanEndKind kind, out string temp, out AstNode arg))
+                        throw new SegmentAbortException();
+                    PlanSegment seg = CloseCurrent(kind);
+                    seg.SuspensionArg = arg;
+                    curTemp = temp;
+                }
+            }
+
+            (List<(AstNode, bool)> Prefix, AstNode Simple) TransformExpr(AstNode e)
+            {
+                if (!ContainsSusp(e)) return ([], e);
+                switch (e)
+                {
+                    case AwaitExpressionNode aw when includeAwait:
+                    {
+                        var (pre, simpleArg) = TransformExpr(aw.Argument);
+                        string tempName = "awaitTemp" + tempCounter++;
+                        var tempId = new IdentifierNode(aw.Token, tempName);
+                        var susp = new VariableDeclarationNode(aw.Token, TokenKind.KeywordLet,
+                        [
+                            new VariableDeclaratorNode(aw.Token, tempId, null,
+                                new AwaitExpressionNode(aw.Token, simpleArg)),
+                        ]);
+                        var result = new List<(AstNode, bool)>(pre) { (susp, true) };
+                        return (result, tempId);
+                    }
+                    case YieldExpressionNode y when includeYield:
+                    {
+                        if (y.IsGenerator) throw new SegmentAbortException(); // yield* unsupported
+                        var (pre, simpleArg) = y.Argument is not null
+                            ? TransformExpr(y.Argument)
+                            : (new List<(AstNode, bool)>(),
+                               (AstNode)new LiteralNode(y.Token, LiteralKind.Null, "undefined"));
+                        string tempName = "yieldTemp" + tempCounter++;
+                        var tempId = new IdentifierNode(y.Token, tempName);
+                        var susp = new VariableDeclarationNode(y.Token, TokenKind.KeywordLet,
+                        [
+                            new VariableDeclaratorNode(y.Token, tempId, null,
+                                new YieldExpressionNode(y.Token, simpleArg, false)),
+                        ]);
+                        var result = new List<(AstNode, bool)>(pre) { (susp, true) };
+                        return (result, tempId);
+                    }
+                    case BinaryExpressionNode b:
+                    {
+                        bool logical = b.Operator is TokenKind.LogicAnd or TokenKind.LogicOr or TokenKind.NullCoalescing;
+                        if (logical)
+                        {
+                            if (ContainsSusp(b.Right)) throw new SegmentAbortException();
+                            var (preL, simpleL) = TransformExpr(b.Left);
+                            return (preL, new BinaryExpressionNode(b.Token, b.Operator, simpleL, b.Right));
+                        }
+                        var (preL2, simpleL2) = TransformExpr(b.Left);
+                        var (preR, simpleR) = TransformExpr(b.Right);
+                        preL2.AddRange(preR);
+                        return (preL2, new BinaryExpressionNode(b.Token, b.Operator, simpleL2, simpleR));
+                    }
+                    case UnaryExpressionNode u:
+                    {
+                        var (pre, simple) = TransformExpr(u.Argument);
+                        return (pre, new UnaryExpressionNode(u.Token, u.Operator, simple));
+                    }
+                    case AssignmentExpressionNode a:
+                    {
+                        if (ContainsSusp(a.Left)) throw new SegmentAbortException();
+                        var (pre, simpleR) = TransformExpr(a.Right);
+                        return (pre, new AssignmentExpressionNode(a.Token, a.Operator, a.Left, simpleR));
+                    }
+                    case CallExpressionNode c:
+                    {
+                        var (pre, simpleCallee) = TransformExpr(c.Callee);
+                        var args = new List<AstNode>();
+                        foreach (AstNode arg in c.Arguments)
+                        {
+                            if (arg is SpreadElementNode sp)
+                            {
+                                var (preS, simpleS) = TransformExpr(sp.Argument);
+                                pre.AddRange(preS);
+                                args.Add(new SpreadElementNode(sp.Token, simpleS));
+                            }
+                            else
+                            {
+                                var (preA, simpleA) = TransformExpr(arg);
+                                pre.AddRange(preA);
+                                args.Add(simpleA);
+                            }
+                        }
+                        return (pre, new CallExpressionNode(c.Token, simpleCallee, args, c.TypeArguments, c.IsOptional));
+                    }
+                    case MemberExpressionNode m:
+                    {
+                        var (pre, simpleObj) = TransformExpr(m.Object);
+                        AstNode? simpleProp = m.Property;
+                        if (m.IsComputed && m.Property is not null)
+                        {
+                            var (preP, simpleP) = TransformExpr(m.Property);
+                            pre.AddRange(preP);
+                            simpleProp = simpleP;
+                        }
+                        return (pre, new MemberExpressionNode(m.Token, simpleObj, m.PropertyName, simpleProp, m.IsComputed, m.IsOptional));
+                    }
+                    case TemplateLiteralNode t:
+                    {
+                        var pre = new List<(AstNode, bool)>();
+                        var exprs = new List<AstNode>();
+                        foreach (AstNode expr in t.Expressions)
+                        {
+                            var (preE, simpleE) = TransformExpr(expr);
+                            pre.AddRange(preE);
+                            exprs.Add(simpleE);
+                        }
+                        return (pre, new TemplateLiteralNode(t.Token, t.Quasis, exprs));
+                    }
+                    case TaggedTemplateExpressionNode tt:
+                    {
+                        var (preT, simpleTag) = TransformExpr(tt.Tag);
+                        var (preTpl, simpleTpl) = TransformExpr(tt.Template);
+                        preT.AddRange(preTpl);
+                        return (preT, new TaggedTemplateExpressionNode(tt.Token, simpleTag, (TemplateLiteralNode)simpleTpl, tt.TypeArguments, tt.IsOptional));
+                    }
+                    case ObjectLiteralNode o:
+                    {
+                        var pre = new List<(AstNode, bool)>();
+                        var props = new List<AstNode>();
+                        foreach (AstNode prop in o.Properties)
+                        {
+                            switch (prop)
+                            {
+                                case PropertyAssignmentNode pa:
+                                {
+                                    if (pa.IsComputed)
+                                    {
+                                        var (preK, simpleK) = TransformExpr(pa.Key);
+                                        pre.AddRange(preK);
+                                        var (preV, simpleV) = TransformExpr(pa.Value);
+                                        pre.AddRange(preV);
+                                        props.Add(new PropertyAssignmentNode(pa.Token, simpleK, simpleV, pa.IsComputed));
+                                    }
+                                    else
+                                    {
+                                        var (preV, simpleV) = TransformExpr(pa.Value);
+                                        pre.AddRange(preV);
+                                        props.Add(new PropertyAssignmentNode(pa.Token, pa.Key, simpleV, pa.IsComputed));
+                                    }
+                                    break;
+                                }
+                                case SpreadElementNode sp:
+                                {
+                                    var (preS, simpleS) = TransformExpr(sp.Argument);
+                                    pre.AddRange(preS);
+                                    props.Add(new SpreadElementNode(sp.Token, simpleS));
+                                    break;
+                                }
+                                default:
+                                    if (ContainsSusp(prop)) throw new SegmentAbortException();
+                                    props.Add(prop);
+                                    break;
+                            }
+                        }
+                        return (pre, new ObjectLiteralNode(o.Token, props));
+                    }
+                    case ArrayLiteralNode arr:
+                    {
+                        var pre = new List<(AstNode, bool)>();
+                        var elems = new List<AstNode?>();
+                        foreach (AstNode? elem in arr.Elements)
+                        {
+                            if (elem is null) { elems.Add(null); continue; }
+                            var (preE, simpleE) = TransformExpr(elem);
+                            pre.AddRange(preE);
+                            elems.Add(simpleE);
+                        }
+                        return (pre, new ArrayLiteralNode(arr.Token, elems));
+                    }
+                    case NewExpressionNode n:
+                    {
+                        var (pre, simpleCallee) = TransformExpr(n.Callee);
+                        var args = new List<AstNode>();
+                        foreach (AstNode arg in n.Arguments)
+                        {
+                            if (arg is SpreadElementNode sp)
+                            {
+                                var (preS, simpleS) = TransformExpr(sp.Argument);
+                                pre.AddRange(preS);
+                                args.Add(new SpreadElementNode(sp.Token, simpleS));
+                            }
+                            else
+                            {
+                                var (preA, simpleA) = TransformExpr(arg);
+                                pre.AddRange(preA);
+                                args.Add(simpleA);
+                            }
+                        }
+                        return (pre, new NewExpressionNode(n.Token, simpleCallee, args, n.TypeArguments));
+                    }
+                    case SequenceExpressionNode seq:
+                    {
+                        var pre = new List<(AstNode, bool)>();
+                        var exprs = new List<AstNode>();
+                        foreach (AstNode expr in seq.Expressions)
+                        {
+                            var (preE, simpleE) = TransformExpr(expr);
+                            pre.AddRange(preE);
+                            exprs.Add(simpleE);
+                        }
+                        return (pre, new SequenceExpressionNode(seq.Token, exprs));
+                    }
+                    case AsExpressionNode ase:
+                    {
+                        var (pre, simple) = TransformExpr(ase.Expression);
+                        return (pre, new AsExpressionNode(ase.Token, ase.Operator, simple, ase.Type));
+                    }
+                    case NonNullExpressionNode nn:
+                    {
+                        var (pre, simple) = TransformExpr(nn.Expression);
+                        return (pre, new NonNullExpressionNode(nn.Token, simple));
+                    }
+                    case SpreadElementNode sp:
+                    {
+                        var (pre, simple) = TransformExpr(sp.Argument);
+                        return (pre, new SpreadElementNode(sp.Token, simple));
+                    }
+                    default:
+                        throw new SegmentAbortException();
+                }
+            }
+
+            void ProcessStmt(AstNode stmt)
+            {
+                switch (stmt)
+                {
+                    case BlockNode block:
+                        foreach (AstNode inner in block.Statements) ProcessStmt(inner);
+                        break;
+                    case ExpressionStatementNode es:
+                    {
+                        var (pre, simple) = TransformExpr(es.Expression);
+                        EmitPrefix(pre);
+                        cur.Add(new ExpressionStatementNode(es.Token, simple));
+                        break;
+                    }
+                    case VariableDeclarationNode vd:
+                    {
+                        foreach (VariableDeclaratorNode declarator in vd.Declarations)
+                        {
+                            if (declarator.Initializer is null)
+                            {
+                                cur.Add(new VariableDeclarationNode(vd.Token, vd.DeclarationKind, [declarator]));
+                                continue;
+                            }
+                            var (pre, simpleInit) = TransformExpr(declarator.Initializer);
+                            EmitPrefix(pre);
+                            cur.Add(new VariableDeclarationNode(vd.Token, vd.DeclarationKind,
+                                [new VariableDeclaratorNode(declarator.Token, declarator.Name, declarator.Type, simpleInit)]));
+                        }
+                        break;
+                    }
+                    case ReturnStatementNode r:
+                    {
+                        if (r.Argument is null)
+                        {
+                            cur.Add(stmt);
+                        }
+                        else
+                        {
+                            var (pre, simple) = TransformExpr(r.Argument);
+                            EmitPrefix(pre);
+                            cur.Add(new ReturnStatementNode(r.Token, simple));
+                        }
+                        break;
+                    }
+                    case ThrowStatementNode th:
+                    {
+                        var (pre, simple) = TransformExpr(th.Argument);
+                        EmitPrefix(pre);
+                        cur.Add(new ThrowStatementNode(th.Token, simple));
+                        break;
+                    }
+                    case IfStatementNode ifStmt:
+                    {
+                        if (!ContainsSusp(ifStmt)) { cur.Add(stmt); break; }
+                        var (pre, simpleCond) = TransformExpr(ifStmt.Condition);
+                        EmitPrefix(pre);
+                        PlanSegment seg = CloseCurrent(PlanEndKind.CondJump);
+                        seg.Cond = simpleCond;
+                        seg.TrueTarget = segments.Count;
+                        ProcessStmt(ifStmt.ThenStatement);
+                        PlanSegment thenFinal = CloseCurrent(PlanEndKind.Jump);
+                        var patches = new List<Action<int>> { target => thenFinal.JumpTarget = target };
+                        if (ifStmt.ElseStatement is not null)
+                        {
+                            seg.FalseTarget = segments.Count;
+                            ProcessStmt(ifStmt.ElseStatement);
+                            PlanSegment elseFinal = CloseCurrent(PlanEndKind.Jump);
+                            patches.Add(target => elseFinal.JumpTarget = target);
+                        }
+                        else
+                        {
+                            patches.Add(target => seg.FalseTarget = target);
+                        }
+                        int contSeg = segments.Count;
+                        foreach (Action<int> patch in patches) patch(contSeg);
+                        break;
+                    }
+                    case WhileStatementNode whileStmt:
+                    {
+                        if (!ContainsSusp(whileStmt)) { cur.Add(stmt); break; }
+                        if (ContainsBreakContinue(whileStmt.Body)) throw new SegmentAbortException();
+                        var (pre, simpleCond) = TransformExpr(whileStmt.Condition);
+                        EmitPrefix(pre);
+                        PlanSegment preSeg = CloseCurrent(PlanEndKind.Jump);
+                        int headIndex = segments.Count;
+                        preSeg.JumpTarget = headIndex;
+                        PlanSegment head = CloseCurrent(PlanEndKind.CondJump);
+                        head.Cond = simpleCond;
+                        head.TrueTarget = segments.Count;
+                        ProcessStmt(whileStmt.Body);
+                        PlanSegment bodyFinal = CloseCurrent(PlanEndKind.Jump);
+                        bodyFinal.JumpTarget = headIndex;
+                        head.FalseTarget = segments.Count;
+                        break;
+                    }
+                    case DoWhileStatementNode doWhile:
+                    {
+                        if (!ContainsSusp(doWhile)) { cur.Add(stmt); break; }
+                        if (ContainsBreakContinue(doWhile.Body)) throw new SegmentAbortException();
+                        PlanSegment preSeg = CloseCurrent(PlanEndKind.Jump);
+                        int bodySeg = segments.Count;
+                        preSeg.JumpTarget = bodySeg;
+                        ProcessStmt(doWhile.Body);
+                        PlanSegment bodyFinal = CloseCurrent(PlanEndKind.Jump);
+                        int headIndex = segments.Count;
+                        bodyFinal.JumpTarget = headIndex;
+                        var (pre, simpleCond) = TransformExpr(doWhile.Condition);
+                        EmitPrefix(pre);
+                        PlanSegment head = CloseCurrent(PlanEndKind.CondJump);
+                        head.Cond = simpleCond;
+                        head.TrueTarget = bodySeg;
+                        head.FalseTarget = segments.Count;
+                        break;
+                    }
+                    case ForStatementNode forStmt:
+                    {
+                        if (!ContainsSusp(forStmt)) { cur.Add(stmt); break; }
+                        if (ContainsBreakContinue(forStmt.Body)) throw new SegmentAbortException();
+                        if (forStmt.Initializer is not null) ProcessStmt(forStmt.Initializer);
+                        AstNode simpleCond = new LiteralNode(forStmt.Token, LiteralKind.True, "true");
+                        if (forStmt.Condition is not null)
+                        {
+                            var (preC, simpleC) = TransformExpr(forStmt.Condition);
+                            EmitPrefix(preC);
+                            simpleCond = simpleC;
+                        }
+                        PlanSegment preSeg = CloseCurrent(PlanEndKind.Jump);
+                        int headIndex = segments.Count;
+                        preSeg.JumpTarget = headIndex;
+                        PlanSegment head = CloseCurrent(PlanEndKind.CondJump);
+                        head.Cond = simpleCond;
+                        head.TrueTarget = segments.Count;
+                        ProcessStmt(forStmt.Body);
+                        PlanSegment bodyFinal = CloseCurrent(PlanEndKind.Jump);
+                        int incrSeg = segments.Count;
+                        bodyFinal.JumpTarget = incrSeg;
+                        if (forStmt.Increment is not null)
+                        {
+                            var (preI, simpleI) = TransformExpr(forStmt.Increment);
+                            EmitPrefix(preI);
+                            cur.Add(new ExpressionStatementNode(forStmt.Token, simpleI));
+                        }
+                        PlanSegment incrFinal = CloseCurrent(PlanEndKind.Jump);
+                        incrFinal.JumpTarget = headIndex;
+                        head.FalseTarget = segments.Count;
+                        break;
+                    }
+                    case LabeledStatementNode labeled:
+                    {
+                        if (!ContainsSusp(labeled)) { cur.Add(stmt); break; }
+                        if (labeled.Statement is WhileStatementNode or DoWhileStatementNode or ForStatementNode)
+                        {
+                            ProcessStmt(labeled.Statement);
+                        }
+                        else
+                        {
+                            if (ContainsBreakContinue(labeled.Statement)) throw new SegmentAbortException();
+                            ProcessStmt(labeled.Statement);
+                        }
+                        break;
+                    }
+                    case ForOfStatementNode or ForInStatementNode or TryStatementNode or SwitchStatementNode:
+                        if (ContainsSusp(stmt)) throw new SegmentAbortException();
+                        cur.Add(stmt);
+                        break;
+                    default:
+                        if (ContainsSusp(stmt)) throw new SegmentAbortException();
+                        cur.Add(stmt);
+                        break;
+                }
+            }
+
+            foreach (AstNode statement in body.Statements) ProcessStmt(statement);
+            CloseCurrent(PlanEndKind.Fallthrough);
+            if (!segments.Any(s => s.EndKind is PlanEndKind.Await or PlanEndKind.Yield)) return null;
+            return segments;
+        }
+        catch (SegmentAbortException)
+        {
+            return null;
+        }
+    }
+
     private static bool IsGenSuspensionStatement(AstNode stmt, out GenSuspensionKind kind, out string tempName, out AstNode argument)
     {
         kind = GenSuspensionKind.None;
@@ -1701,6 +2214,148 @@ internal sealed class AstLowerer
         EmitReturn(EmitLoadSlotOperand(fieldSlot));
     }
 
+    /// <summary>Control-flow segmented async lowering (residual cleanup):
+    /// like LowerSegmentedAsyncBody, but segments may end with Jump/CondJump
+    /// transfers (tail calls) so awaits inside if/loops defer correctly.</summary>
+    private void LowerCfgAsyncBody(AstNode node, BlockNode body)
+    {
+        var plan = TryPlanControlFlowSegments(body, includeAwait: true, includeYield: false)
+            ?? throw new InvalidOperationException("CFG async plan missing for eligible function.");
+        string fieldSlot = $"$asyncResult@{node.Token.Start}";
+        string thisFieldSlot = $"$asyncThis@{node.Token.Start}";
+        int baseId = _segmentCounter++;
+        var segNames = plan.Select((_, i) => $"$awaitSeg{baseId}_{i}").ToList();
+        var rejNames = plan.Select((_, i) => $"$awaitRej{baseId}_{i}").ToList();
+        FunctionBuilder entryBuilder = _builder;
+
+        void EmitTailCall(string targetName)
+        {
+            IrOperand cont = EmitClosureValue(IrOperand.Function(targetName));
+            string res = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Call, Result = res, Left = cont, CalleeIsClosure = _needsClosures,
+            });
+        }
+
+        for (int i = 0; i < plan.Count; i++)
+        {
+            PlanSegment seg = plan[i];
+            _builder = new FunctionBuilder(segNames[i], returnType: null);
+            _builder.InitCurrent();
+            _entrySkipCount = 0;
+            if (seg.TempName is { } tempName)
+                _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
+            {
+                IrOperand thisVal = EmitLoadSlotOperand(thisFieldSlot);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$this", Left = thisVal });
+            }
+            string exceptionSlot = NewSyntheticSlot("asyncException");
+            string handlerSlot = NewSyntheticSlot("asyncHandler");
+            string? prevPromiseSlot = _asyncPromiseSlot;
+            string? prevHandlerSlot = _asyncHandlerSlot;
+            _asyncPromiseSlot = fieldSlot;
+            _asyncHandlerSlot = handlerSlot;
+            var catchBlock = _builder.NewBlock("async-cfg-catch");
+            EmitPushHandlerCore(exceptionSlot, handlerSlot, catchBlock.Label);
+            _builder.CurrentExceptionLabel = catchBlock.Label;
+            foreach (AstNode stmt in seg.Statements)
+                LowerStatement(stmt);
+            bool terminated = false;
+            switch (seg.EndKind)
+            {
+                case PlanEndKind.Await:
+                {
+                    IrOperand awaited = LowerExpression(seg.SuspensionArg!);
+                    IrOperand awaitedPromise = EmitFsSpecialCall("$promiseResolveStatic", awaited);
+                    IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[i + 1]));
+                    IrOperand rej = EmitClosureValue(IrOperand.Function(rejNames[i]));
+                    IrOperand child = EmitFsSpecialCall("$promiseNew");
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.Call, Result = child.Name!, Left = IrOperand.Function("$promiseThen"),
+                        Arguments =
+                        [
+                            new IrArgument(awaitedPromise), new IrArgument(cont), new IrArgument(rej),
+                            new IrArgument(child),
+                            new IrArgument(IrOperand.Literal(IrConstant.Numeric("0"))),
+                        ],
+                    });
+                    EmitPopHandler(handlerSlot);
+                    _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                    terminated = true;
+                    break;
+                }
+                case PlanEndKind.Jump:
+                    if (!_builder.CurrentTerminated)
+                    {
+                        EmitPopHandler(handlerSlot);
+                        EmitTailCall(segNames[seg.JumpTarget]);
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                    }
+                    terminated = true;
+                    break;
+                case PlanEndKind.CondJump:
+                    if (!_builder.CurrentTerminated)
+                    {
+                        IrOperand cond = LowerExpression(seg.Cond!);
+                        var trueBlock = _builder.NewBlock("async-cfg-true");
+                        var falseBlock = _builder.NewBlock("async-cfg-false");
+                        EmitConditionalBranch(cond, trueBlock.Label, falseBlock.Label);
+                        _builder.Start(trueBlock);
+                        EmitPopHandler(handlerSlot);
+                        EmitTailCall(segNames[seg.TrueTarget]);
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                        _builder.Start(falseBlock);
+                        EmitPopHandler(handlerSlot);
+                        EmitTailCall(segNames[seg.FalseTarget]);
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                    }
+                    terminated = true;
+                    break;
+                case PlanEndKind.Yield:
+                    throw new InvalidOperationException("Yield terminator in async CFG plan.");
+                default:
+                    break;
+            }
+            if (!terminated && !_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
+            _builder.CurrentExceptionLabel = null;
+            _builder.Start(catchBlock);
+            EmitPopHandler(handlerSlot);
+            EmitFsSpecialCall("$promiseSettleReject",
+                EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(exceptionSlot));
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+            _asyncPromiseSlot = prevPromiseSlot;
+            _asyncHandlerSlot = prevHandlerSlot;
+            FinishFunction();
+
+            if (seg.EndKind == PlanEndKind.Await)
+            {
+                string reasonSlot = $"$awaitRejVal{baseId}_{i}";
+                _builder = new FunctionBuilder(rejNames[i], returnType: null);
+                _builder.InitCurrent();
+                _entrySkipCount = 0;
+                _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
+                EmitFsSpecialCall("$promiseSettleReject",
+                    EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(reasonSlot));
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                FinishFunction();
+            }
+        }
+
+        _builder = entryBuilder;
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = thisFieldSlot, Left = EmitLoadSlotOperand("$this") });
+        IrOperand promise = EmitFsSpecialCall("$promiseNew");
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = fieldSlot, Left = promise });
+        IrOperand seg0 = EmitClosureValue(IrOperand.Function(segNames[0]));
+        string callResult = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = callResult, Left = seg0, CalleeIsClosure = _needsClosures,
+        });
+        EmitReturn(EmitLoadSlotOperand(fieldSlot));
+    }
+
     /// <summary>Generator function wrapping (TR-041): the named function
     /// becomes an initializer that allocates the generator object and returns
     /// it without running the body. Segment closures (one per suspension
@@ -1713,24 +2368,58 @@ internal sealed class AstLowerer
         if (body is null)
             throw new IrLoweringException(node, "Generator function has no body to lower (TR-041).");
         bool isAsyncGen = IsAsyncFunctionLike(node);
-        var plan = TryPlanGeneratorSegments(body, isAsyncGen)
-            ?? throw new IrLoweringException(node,
-                "Generator segmentation is not supported for this body shape: yields/awaits must appear in top-level statements (not inside loops, conditions or try blocks), and yield* delegation is unsupported (TR-041).");
-        var (segments, valueTemps, endKinds) = plan;
+        List<PlanSegment> planSegments;
+        if (TryPlanGeneratorSegments(body, isAsyncGen) is { } linear)
+        {
+            var (linearSegments, linearTemps, linearEnds) = linear;
+            planSegments = linearSegments.Select((stmts, i) =>
+            {
+                var seg = new PlanSegment
+                {
+                    EndKind = linearEnds[i] switch
+                    {
+                        GenSuspensionKind.Await => PlanEndKind.Await,
+                        GenSuspensionKind.Yield => PlanEndKind.Yield,
+                        _ => PlanEndKind.Fallthrough,
+                    },
+                    TempName = linearTemps[i],
+                };
+                // Linear segments carry their suspension statement last;
+                // the generalized lowering takes it as the end transfer.
+                foreach (AstNode stmt in stmts)
+                {
+                    if (IsGenSuspensionStatement(stmt, out _, out _, out AstNode suspArg))
+                        seg.SuspensionArg = suspArg;
+                    else
+                        seg.Statements.Add(stmt);
+                }
+                return seg;
+            }).ToList();
+        }
+        else if (TryPlanControlFlowSegments(body, includeAwait: isAsyncGen, includeYield: true) is { } cfgPlan)
+        {
+            planSegments = cfgPlan;
+        }
+        else
+        {
+            throw new IrLoweringException(node,
+                "Generator segmentation is not supported for this body shape: yields/awaits must not appear inside try blocks, for-of/for-in loops, or across break/continue, and yield* delegation is unsupported (TR-041).");
+        }
         string fieldSlot = $"$gen@{node.Token.Start}";
         int baseId = _genSegmentCounter++;
-        var segNames = segments.Select((_, i) => $"$genSeg{baseId}_{i}").ToList();
-        var rejNames = segments.Select((_, i) => $"$genRej{baseId}_{i}").ToList();
+        var segNames = planSegments.Select((_, i) => $"$genSeg{baseId}_{i}").ToList();
+        var rejNames = planSegments.Select((_, i) => $"$genRej{baseId}_{i}").ToList();
         string dispatcherName = $"$genNext{baseId}";
         FunctionBuilder entryBuilder = _builder;
         bool isMethod = node is MethodDefinitionNode or MethodPropertyNode;
 
-        for (int i = 0; i < segments.Count; i++)
+        for (int i = 0; i < planSegments.Count; i++)
         {
+            PlanSegment seg = planSegments[i];
             _builder = new FunctionBuilder(segNames[i], returnType: null);
             _builder.InitCurrent();
             _entrySkipCount = 0;
-            if (valueTemps[i] is { } tempName)
+            if (seg.TempName is { } tempName)
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
             // `this` travels on the generator object (segments are invoked
             // by the dispatcher and by promise continuations alike).
@@ -1765,50 +2454,109 @@ internal sealed class AstLowerer
                 _genHandlerSlot = null;
             }
 
+            foreach (AstNode stmt in seg.Statements)
+                LowerStatement(stmt);
             bool terminated = false;
-            foreach (AstNode stmt in segments[i])
+            switch (seg.EndKind)
             {
-                if (IsGenSuspensionStatement(stmt, out GenSuspensionKind kind, out _, out AstNode suspArg))
+                case PlanEndKind.Await:
                 {
-                    if (kind == GenSuspensionKind.Await)
+                    IrOperand awaited = LowerExpression(seg.SuspensionArg!);
+                    IrOperand awaitedPromise = EmitFsSpecialCall("$promiseResolveStatic", awaited);
+                    IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[i + 1]));
+                    IrOperand rej = EmitClosureValue(IrOperand.Function(rejNames[i]));
+                    IrOperand child = EmitFsSpecialCall("$promiseNew");
+                    _builder.Emit(new IrInstruction
                     {
-                        IrOperand awaited = LowerExpression(suspArg);
-                        IrOperand awaitedPromise = EmitFsSpecialCall("$promiseResolveStatic", awaited);
-                        IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[i + 1]));
-                        IrOperand rej = EmitClosureValue(IrOperand.Function(rejNames[i]));
-                        IrOperand child = EmitFsSpecialCall("$promiseNew");
-                        _builder.Emit(new IrInstruction
-                        {
-                            Opcode = IrOpcode.Call, Result = child.Name!, Left = IrOperand.Function("$promiseThen"),
-                            Arguments =
-                            [
-                                new IrArgument(awaitedPromise), new IrArgument(cont), new IrArgument(rej),
-                                new IrArgument(child),
-                                new IrArgument(IrOperand.Literal(IrConstant.Numeric("0"))),
-                            ],
-                        });
+                        Opcode = IrOpcode.Call, Result = child.Name!, Left = IrOperand.Function("$promiseThen"),
+                        Arguments =
+                        [
+                            new IrArgument(awaitedPromise), new IrArgument(cont), new IrArgument(rej),
+                            new IrArgument(child),
+                            new IrArgument(IrOperand.Literal(IrConstant.Numeric("0"))),
+                        ],
+                    });
+                    EmitPopHandler(handlerSlot!);
+                    _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                    terminated = true;
+                    break;
+                }
+                case PlanEndKind.Yield:
+                {
+                    IrOperand yielded = LowerExpression(seg.SuspensionArg!);
+                    if (isAsyncGen)
+                    {
+                        EmitGenSettle(yielded, done: false, i + 1);
                         EmitPopHandler(handlerSlot!);
                         _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
                     }
                     else
                     {
-                        IrOperand yielded = LowerExpression(suspArg);
+                        IrOperand control = EmitGenControl(0, yielded, i + 1);
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
+                    }
+                    terminated = true;
+                    break;
+                }
+                case PlanEndKind.Jump:
+                    if (!_builder.CurrentTerminated)
+                    {
                         if (isAsyncGen)
                         {
-                            EmitGenSettle(yielded, done: false, i + 1);
                             EmitPopHandler(handlerSlot!);
+                            IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.JumpTarget]));
+                            string tailRes = _builder.NewRegister();
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = true });
                             _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
                         }
                         else
                         {
-                            IrOperand control = EmitGenControl(0, yielded, i + 1);
+                            IrOperand control = EmitGenControl(2, UndefinedOperand(), seg.JumpTarget);
                             _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
                         }
                     }
                     terminated = true;
                     break;
-                }
-                LowerStatement(stmt);
+                case PlanEndKind.CondJump:
+                    if (!_builder.CurrentTerminated)
+                    {
+                        IrOperand cond = LowerExpression(seg.Cond!);
+                        var trueBlock = _builder.NewBlock("gen-cfg-true");
+                        var falseBlock = _builder.NewBlock("gen-cfg-false");
+                        EmitConditionalBranch(cond, trueBlock.Label, falseBlock.Label);
+                        _builder.Start(trueBlock);
+                        if (isAsyncGen)
+                        {
+                            EmitPopHandler(handlerSlot!);
+                            IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.TrueTarget]));
+                            string tailRes = _builder.NewRegister();
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = true });
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                        }
+                        else
+                        {
+                            IrOperand control = EmitGenControl(2, UndefinedOperand(), seg.TrueTarget);
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
+                        }
+                        _builder.Start(falseBlock);
+                        if (isAsyncGen)
+                        {
+                            EmitPopHandler(handlerSlot!);
+                            IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[seg.FalseTarget]));
+                            string tailRes = _builder.NewRegister();
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Call, Result = tailRes, Left = cont, CalleeIsClosure = true });
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                        }
+                        else
+                        {
+                            IrOperand control = EmitGenControl(2, UndefinedOperand(), seg.FalseTarget);
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
+                        }
+                    }
+                    terminated = true;
+                    break;
+                default:
+                    break;
             }
             if (!terminated && !_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
             _genMode = prevMode;
@@ -1826,7 +2574,7 @@ internal sealed class AstLowerer
             }
             FinishFunction();
 
-            if (isAsyncGen && endKinds[i] == GenSuspensionKind.Await)
+            if (isAsyncGen && seg.EndKind == PlanEndKind.Await)
             {
                 // Rejection continuation: reject the pending next() promise.
                 string reasonSlot = $"$genRejVal{baseId}_{i}";
@@ -1854,6 +2602,7 @@ internal sealed class AstLowerer
             IrOperand state = EmitGenLoadMember(gen, "state");
             var doneBlock = _builder.NewBlock("gen-next-done");
             var runBlock = _builder.NewBlock("gen-next-run");
+            var runLoopBlock = _builder.NewBlock("gen-next-loop");
             string cmpReg = _builder.NewRegister();
             _builder.Emit(new IrInstruction
             {
@@ -1879,6 +2628,8 @@ internal sealed class AstLowerer
                 pendingPromise = EmitFsSpecialCall("$promiseNew");
                 EmitGenStoreMember(gen, "pending", pendingPromise!.Value);
             }
+            _builder.Start(runLoopBlock);
+            state = EmitGenLoadMember(gen, "state");
             IrOperand segmentsArr = EmitGenLoadMember(gen, "segments");
             string segReg = _builder.NewRegister();
             _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadIndex, Result = segReg, Left = segmentsArr, Right = state });
@@ -1900,6 +2651,8 @@ internal sealed class AstLowerer
                 IrOperand control = IrOperand.Register(callReg);
                 IrOperand kindOp = EmitGenLoadMember(control, "kind");
                 var yieldBlock = _builder.NewBlock("gen-next-yield");
+                var jumpBlock = _builder.NewBlock("gen-next-jump");
+                var checkJumpBlock = _builder.NewBlock("gen-next-checkjump");
                 var retBlock = _builder.NewBlock("gen-next-return");
                 string kindReg = _builder.NewRegister();
                 _builder.Emit(new IrInstruction
@@ -1907,7 +2660,19 @@ internal sealed class AstLowerer
                     Opcode = IrOpcode.Binary, Result = kindReg, Left = kindOp,
                     Right = EmitConstantOperand(IrConstant.Numeric("0")), Operator = TokenKind.EqualsEquals,
                 });
-                EmitConditionalBranch(IrOperand.Register(kindReg), yieldBlock.Label, retBlock.Label);
+                EmitConditionalBranch(IrOperand.Register(kindReg), yieldBlock.Label, checkJumpBlock.Label);
+                _builder.Start(checkJumpBlock);
+                string kindReg2 = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.Binary, Result = kindReg2, Left = kindOp,
+                    Right = EmitConstantOperand(IrConstant.Numeric("2")), Operator = TokenKind.EqualsEquals,
+                });
+                EmitConditionalBranch(IrOperand.Register(kindReg2), jumpBlock.Label, retBlock.Label);
+                _builder.Start(jumpBlock);
+                IrOperand jumpState = EmitGenLoadMember(control, "state");
+                EmitGenStoreMember(gen, "state", jumpState);
+                EmitBranch(runLoopBlock.Label);
                 _builder.Start(yieldBlock);
                 IrOperand newState = EmitGenLoadMember(control, "state");
                 EmitGenStoreMember(gen, "state", newState);
@@ -1932,8 +2697,8 @@ internal sealed class AstLowerer
         IrOperand thisOperand = isMethod ? EmitLoadSlotOperand("$this") : UndefinedOperand();
         EmitGenStoreMember(genOperand, "this", thisOperand);
         string arrReg = _builder.NewRegister();
-        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = arrReg, ElementCount = segments.Count });
-        for (int i = 0; i < segments.Count; i++)
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = arrReg, ElementCount = planSegments.Count });
+        for (int i = 0; i < planSegments.Count; i++)
         {
             IrOperand segClosure = EmitClosureValue(IrOperand.Function(segNames[i]));
             _builder.Emit(new IrInstruction
@@ -1968,6 +2733,11 @@ internal sealed class AstLowerer
         if (asyncBody is not null && _segmentedAsyncFns.Contains(node))
         {
             LowerSegmentedAsyncBody(node, asyncBody);
+            return;
+        }
+        if (asyncBody is not null && _cfgAsyncFns.Contains(node))
+        {
+            LowerCfgAsyncBody(node, asyncBody);
             return;
         }
         string promiseSlot = NewSyntheticSlot("asyncPromise");

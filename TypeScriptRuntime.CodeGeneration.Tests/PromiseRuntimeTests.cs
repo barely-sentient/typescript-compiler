@@ -224,6 +224,48 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideConditionalDefersToMicrotask()
+    {
+        string output = TempPath("await-if-order");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    let log = \"\";\n" +
+                $"    (async () => {{ log += \"A\"; if (true) {{ await Promise.resolve(1); log += \"C\"; }} log += \"D\"; fs.writeFileSync(\"{output}\", log); }})();\n" +
+                "    log += \"S\";\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("ASCD", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideWhileLoopDefersEachIteration()
+    {
+        string output = TempPath("await-while-order");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = 0; let i = 0; while (i < 3) {{ s += i; await Promise.resolve(1); i++; }} fs.writeFileSync(\"{output}\", `${{s}}`); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("3", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {
