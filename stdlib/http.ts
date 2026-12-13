@@ -1,7 +1,7 @@
 // ============================================================================
 // stdlib/http.ts — the `http` module (server + client), written in TypeScript
-// over the `net` socket primitives. See docs/adr/0001-layered-socket-http-sdk.md
-// for the layering this file sits on, and docs/adr/0002 for why the stdlib
+// over the `net` socket primitives. See TR-058 (ADR-0001)
+// for the layering this file sits on, and TR-059 for why the stdlib
 // lives in real .ts files embedded as assembly resources.
 //
 // What lives here vs. in codegen (the short version):

@@ -8,8 +8,8 @@ user program at compile time when it is imported.
 It mirrors Node's own `lib/` layout: Node implements `http` itself in
 JavaScript over lower-level primitives; we do the same in TypeScript
 over the codegen socket primitives (`net`). See
-`docs/adr/0001-layered-socket-http-sdk.md` for the layering and
-`docs/adr/0002-stdlib-embedded-resources-and-node-modules.md` for why
+`TR-058 (ADR-0001)` for the layering and
+`TR-059 (ADR-0002)` for why
 the sources live here as files.
 
 ## Layout
@@ -56,7 +56,7 @@ user programs get). Styles that keep stdlib code inside it:
 ## Resolution order for bare specifiers
 
 `import x from 'name'` in a user program resolves in this order
-(full table in `ModuleLinker.ResolveBareSpecifier`):
+(full table in `ModuleLinker.TryResolveNodeModule` and the Visit walk):
 
 1. stdlib (`stdlib/<name>.ts`, `node:` prefix stripped)
 2. `node_modules` walk-up from the importing file

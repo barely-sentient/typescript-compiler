@@ -3,9 +3,9 @@
 //
 // The stdlib lives as real .ts files under the repo-root stdlib/ directory
 // and is embedded into this assembly as manifest resources (see the
-// EmbeddedResource items in TypeScriptRuntime.CodeGeneration.csproj and
-// docs/adr/0002-stdlib-embedded-resources-and-node-modules.md). This class
-// is the single doorway from a bare import specifier ("http", "node:http")
+// EmbeddedResource items in TypeScriptRuntime.CodeGeneration.csproj —
+// the mapping convention is recorded in TR-059). This class is the single
+// doorway from a bare import specifier ("http", "node:http")
 // to those bytes: ModuleLinker asks here first, before node_modules
 // walk-up and before the lowerer's built-in names.
 //
