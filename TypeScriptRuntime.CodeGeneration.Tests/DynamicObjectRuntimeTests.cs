@@ -91,6 +91,35 @@ public class DynamicObjectRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-039-F")]
+    public void ObjectSpreadPreservesInsertionOrder()
+    {
+        string output = Path.Combine(Path.GetTempPath(), $"tsrt-spread-order-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    const o = {};\n" +
+                "    o.a = 1; o.b = 2; o.c = 3; o.a = 9;\n" +
+                "    const s = { ...o };\n" +
+                "    const t = { ...s };\n" +
+                "    let keys = \"\";\n" +
+                "    for (const k in t) { keys += k; }\n" +
+                $"    fs.writeFileSync(\"{output}\", keys + \"|\" + Object.keys(s).join(\",\") + \"|\" + s.a + s.b + s.c);\n" +
+                "    return t.a + t.b + t.c;\n" +
+                "}\n");
+
+            long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(14, result);
+            Assert.Equal("abc|a,b,c|923", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
     [SpecificationTest("TR-037-A")]
     public void ComputedPropertyAssignmentAndReadWork()
     {

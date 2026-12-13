@@ -12084,11 +12084,43 @@ public sealed class WindowsX64CodeGenerator
             string loopLabel = NewLocalLabel("obj-spread-loop");
             string nextNodeLabel = NewLocalLabel("obj-spread-next");
             string doneLabel = NewLocalLabel("obj-spread-done");
+            string collectLabel = NewLocalLabel("obj-spread-collect");
+            string collectedLabel = NewLocalLabel("obj-spread-collected");
             EmitMovRegFromMem(Rax, ArrObjSlot);
             EmitJumpIfNotHeapShaped(doneLabel);
             EmitRuntimeDynDisp(false);                   // rcx = dyn head qword index (rax preserved)
             EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
-            EmitMovMemFromReg(SlotOffset("$strArg"), Rdx); // node cursor
+            EmitMovMemFromReg(SlotOffset("$strArg"), Rdx); // source cursor
+            // Pass 1: collect source entries into a temp chain in insertion
+            // order (prepends while walking the reverse-insertion source
+            // chain), so pass 2's prepend-stores leave the target chain in
+            // the standard reverse-insertion shape Object.keys expects.
+            EmitXor32(Rax);
+            EmitMovMemFromReg(ArrTmp2Slot, Rax);          // temp head = null
+            MarkLocalLabel(collectLabel);
+            EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, collectedLabel);            // je collected (chain exhausted)
+            EmitMovRegFromMemDisp(Rax, Rax, 16);
+            EmitMovMemFromReg(DynKeySlot, Rax);           // park key
+            EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
+            EmitMovRegFromMemDisp(Rax, Rax, 24);
+            EmitMovMemFromReg(DynValueSlot, Rax);         // park value
+            EmitAllocRaw(3, 3, 40);                       // temp node {key,value,next}
+            EmitMovRegFromMem(Rcx, DynKeySlot);
+            EmitMovMemDispFromReg(16, Rax, Rcx);
+            EmitMovRegFromMem(Rcx, DynValueSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);
+            EmitMovRegFromMem(Rcx, ArrTmp2Slot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);
+            EmitMovMemFromReg(ArrTmp2Slot, Rax);
+            EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
+            EmitMovRegFromMemDisp(Rax, Rax, 32);          // next source node
+            EmitMovMemFromReg(SlotOffset("$strArg"), Rax);
+            EmitJmp(collectLabel);
+            MarkLocalLabel(collectedLabel);
+            EmitMovRegFromMem(Rax, ArrTmp2Slot);
+            EmitMovMemFromReg(SlotOffset("$strArg"), Rax); // pass-2 cursor = temp head
             MarkLocalLabel(loopLabel);
             EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
             EmitRegReg(0x85, Rax, Rax);
