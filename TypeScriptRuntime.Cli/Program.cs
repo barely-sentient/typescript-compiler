@@ -1,12 +1,19 @@
 using TypeScriptRuntime.CodeGeneration;
 
-// CLI compiler driver (TR-047): tsrt <entry.ts> [-o <output.exe>]
-// Compiles the entry file (with relative imports) to a standalone windows
-// executable; the output defaults to the entry path with a .exe extension.
+// TypeScript Engine (tsexe): compiles a TypeScript entry file (with relative
+// imports) to a standalone Windows executable; the output defaults to the
+// entry path with a .exe extension. Exit codes: 0 ok, 1 compile error, 2 usage.
 string? entry = null;
 string? output = null;
 for (int i = 0; i < args.Length; i++)
 {
+    if (args[i] is "--help" or "-h")
+    {
+        Console.WriteLine("tsexe — compile TypeScript to a standalone Windows executable");
+        Console.WriteLine("usage: tsexe <entry.ts> [-o <output.exe>]");
+        Console.WriteLine("  -o <output.exe>   output path (default: entry file with .exe extension)");
+        return 0;
+    }
     if (args[i] == "-o" && i + 1 < args.Length)
     {
         output = args[++i];
@@ -23,7 +30,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (entry is null)
 {
-    Console.Error.WriteLine("usage: tsrt <entry.ts> [-o <output.exe>]");
+    Console.Error.WriteLine("usage: tsexe <entry.ts> [-o <output.exe>]");
     return 2;
 }
 try

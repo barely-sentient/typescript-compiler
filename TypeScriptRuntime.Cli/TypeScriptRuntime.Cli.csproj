@@ -9,6 +9,23 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- NuGet tool packaging: `dotnet tool install -g TypeScriptRuntime.Cli`
+         puts the `tsexe` command on PATH (TypeScript -> Windows .exe). -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>tsexe</ToolCommandName>
+    <PackageId>TypeScriptRuntime.Cli</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>barely-sentient</Authors>
+    <Description>TypeScript Engine (tsexe): compiles TypeScript directly to standalone Windows x64 executables. Usage: tsexe src/index.ts [-o out.exe]</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/barely-sentient/typescript-compiler</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" Link="README.md" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
+  </ItemGroup>
 
 </Project>

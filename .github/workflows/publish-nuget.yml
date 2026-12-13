@@ -1,0 +1,59 @@
+name: Publish NuGet tool (tsexe)
+
+# Publishes TypeScriptRuntime.Cli as a NuGet tool (`tsexe`).
+# Trigger by pushing a version tag (v1.2.3) or manually (workflow_dispatch)
+# with an explicit version. Requires the NUGET_API_KEY repository secret.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (e.g. 1.2.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          $version = "${{ inputs.version }}"
+          if (-not $version) { $version = "${{ github.ref_name }}".TrimStart("v") }
+          if ($version -notmatch "^\d+\.\d+\.\d+") { throw "Invalid version '$version' (expected e.g. 1.2.3 or v1.2.3)" }
+          "version=$version" | Out-File -Append $env:GITHUB_OUTPUT
+          Write-Host "Publishing TypeScriptRuntime.Cli version $version"
+
+      - name: Restore
+        run: dotnet restore TypeScriptRuntime.slnx
+
+      - name: Test
+        run: dotnet test TypeScriptRuntime.slnx --nologo -v minimal
+
+      - name: Pack tsexe tool
+        run: dotnet pack TypeScriptRuntime.Cli/TypeScriptRuntime.Cli.csproj -c Release -o artifacts /p:Version=${{ steps.version.outputs.version }}
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package
+          path: artifacts/*.nupkg
+
+      - name: Push to NuGet.org
+        run: dotnet nuget push artifacts/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
