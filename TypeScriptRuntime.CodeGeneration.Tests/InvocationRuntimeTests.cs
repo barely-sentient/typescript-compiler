@@ -53,4 +53,47 @@ public class InvocationRuntimeTests
         long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
         Assert.Equal(42, result);
     }
+
+    [Fact]
+    [SpecificationTest("TR-018-C")]
+    public void IndirectCallsDispatchMixedIntFloatSignaturesByIdentity()
+    {
+        var image = Compile("""
+            function intFloat(a, b: number) { return a * 1000 + b; }
+            function floatInt(a: number, b) { return a * 1000 + b; }
+            function many(a, b: number, c, d: number, e) { return a * 10000 + b * 1000 + c * 100 + d * 10 + e; }
+            function f() {
+                const g1 = intFloat;
+                const g2 = floatInt;
+                const g3 = many;
+                return g1(5, 6) * 10000000 + g2(5, 6) * 10000 + g3(1, 2, 3, 4, 5);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+        Assert.Equal(5006L * 10000000 + 5006L * 10000 + 12345, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-018-A")]
+    public void IndirectMethodCallsDispatchMixedSignaturesByIdentity()
+    {
+        var image = Compile("""
+            function f() {
+                class C {
+                    constructor() { this.x = 100; }
+                    m(a, b: number) { return this.x + a * 1000 + b; }
+                    n(a: number, b) { return this.x + a * 1000 + b; }
+                }
+                function make() { return new C(); }
+                const c = make();
+                const o: any = c;
+                return o.m(5, 6) * 100000 + o.n(5, 6);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
+        // m: 100 + 5000 + 6 = 5106; n: 100 + 5000 + 6 = 5106
+        Assert.Equal(5106L * 100000 + 5106, result);
+    }
 }

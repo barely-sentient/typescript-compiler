@@ -198,11 +198,28 @@ public sealed class WindowsX64CodeGenerator
         // seeds its cell layouts for emission.
         var envFieldLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
         var stringReturningFunctions = new HashSet<string>(StringComparer.Ordinal);
+        // Per-function call signatures for identity dispatch at indirect call
+        // sites (residual cleanup P1.2): filled after analysis from each
+        // function's inferred slot types.
+        var signatureByFunction = new Dictionary<string, (bool ExpectsThisParam, bool ExpectsThisAny, NumType[] Classes, bool ReturnsFloat)>(StringComparer.Ordinal);
         var compilers = module.Functions.Select(function => new FunctionCompiler(
             function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts,
             thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers, moduleUsesTimers, envFields, envValueTypes, protoSlotByClass,
-            envFieldLayouts, stringReturningFunctions)).ToList();
+            envFieldLayouts, stringReturningFunctions, signatureByFunction)).ToList();
         foreach (var analysing in compilers) analysing.AnalyseLayouts();
+        for (int fi = 0; fi < compilers.Count; fi++)
+        {
+            IrFunction fn = module.Functions[fi];
+            var classes = fn.Parameters
+                .Select(p => compilers[fi].SlotTypesSnapshot.TryGetValue(p.Slot, out var t) ? t : TypeOfRuntime(p.Type))
+                .ToArray();
+            bool expectsThisParam = fn.Parameters.Count > 0 && fn.Parameters[0].Name == "$this";
+            bool expectsThisAny = expectsThisParam
+                || fn.AllInstructions.Any(i => i.Name == "$this"
+                    && i.Opcode is IrOpcode.LoadVariable or IrOpcode.StoreVariable);
+            signatureByFunction[fn.Name] = (expectsThisParam, expectsThisAny, classes,
+                TypeOfRuntime(fn.ReturnType) == NumType.Float);
+        }
         // String-returning functions (residual cleanup): annotated string
         // returns, or every return operand statically string-layout.
         for (int fi = 0; fi < compilers.Count; fi++)
@@ -522,11 +539,14 @@ public sealed class WindowsX64CodeGenerator
         IReadOnlyDictionary<string, NumType> envValueTypes,
         IReadOnlyDictionary<string, string> protoSlotByClass,
         IReadOnlyDictionary<string, AllocLayout> envFieldLayouts,
-        HashSet<string> stringReturningFunctions)
+        HashSet<string> stringReturningFunctions,
+        IReadOnlyDictionary<string, (bool ExpectsThisParam, bool ExpectsThisAny, NumType[] Classes, bool ReturnsFloat)> signatureByFunction)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
 
         public IReadOnlyDictionary<string, AllocLayout> SlotLayoutsSnapshot => _slotLayouts;
+
+        public IReadOnlyDictionary<string, NumType> SlotTypesSnapshot => _slotTypes;
 
         public IReadOnlyDictionary<string, AllocLayout> RegLayoutsSnapshot => _regLayouts;
 
@@ -3475,13 +3495,31 @@ public sealed class WindowsX64CodeGenerator
             return plans;
         }
 
+        /// <summary>Argument plans with callee-known parameter classes
+        /// (identity dispatch, residual cleanup P1.2): explicit argument i
+        /// takes classes[i] when present, operand inference otherwise.</summary>
+        private List<ArgPlan> PlanArgumentsWithClasses(IrInstruction instruction, int overallOffset, int intClassStart, IReadOnlyList<NumType> classes)
+        {
+            int intClass = intClassStart, floatClass = 0;
+            var plans = new List<ArgPlan>(instruction.Arguments.Count);
+            for (int i = 0; i < instruction.Arguments.Count; i++)
+            {
+                bool isFloat = i < classes.Count ? classes[i] == NumType.Float : IsFloatOperand(instruction.Arguments[i].Operand);
+                int classIndex = isFloat ? floatClass++ : intClass++;
+                int overall = overallOffset + i;
+                int stackSlot = overall >= 4 ? overall - 4 : -1;
+                plans.Add(new ArgPlan(isFloat, classIndex, stackSlot));
+            }
+            return plans;
+        }
+
         private void LoadRegisterArguments(IrInstruction instruction, IReadOnlyList<ArgPlan> plans)
         {
             int[] intRegs = [Rcx, Rdx, R8, R9];
             for (int i = 0; i < plans.Count; i++)
             {
                 if (plans[i].IsStack) continue;
-                if (plans[i].IsFloat) LoadFloatOperand(instruction.Arguments[i].Operand, plans[i].ClassIndex, OperationName(instruction));
+                if (plans[i].IsFloat) LoadFloatConverted(instruction.Arguments[i].Operand, plans[i].ClassIndex, OperationName(instruction));
                 else LoadIntOperand(instruction.Arguments[i].Operand, intRegs[plans[i].ClassIndex], OperationName(instruction));
             }
         }
@@ -3560,7 +3598,7 @@ public sealed class WindowsX64CodeGenerator
                 int slotOffset = 32 + plans[i].StackSlot * 8;
                 if (plans[i].IsFloat)
                 {
-                    LoadFloatOperand(operand, 4, OperationName(instruction));
+                    LoadFloatConverted(operand, 4, OperationName(instruction));
                     EmitSubRsp(subAmount);
                     EmitMovsdMemFromXmm(slotOffset, 4);
                     EmitAddRsp(subAmount);
@@ -9241,7 +9279,65 @@ public sealed class WindowsX64CodeGenerator
                 return;
             }
 
-            var plans = PlanArguments(instruction, overallOffset: 0, intClassStart: 0);
+            if (directTarget is null && !instruction.IsNew)
+            {
+                // Resolve-first identity dispatch (P1.2): resolve the callee
+                // before loading arguments, then branch to a tail planned
+                // with the matched signature group's parameter classes.
+                // Unknown callees fall back to the dual-load offset-0 tail.
+                LoadIntOperand(instruction.Left!.Value, Rax, OperationName(instruction));
+                if (instruction.CalleeIsClosure)
+                {
+                    EmitMovRegFromMemDisp(R10, Rax, 24);   // env
+                    EmitMovRegFromMemDisp(Rax, Rax, 16);   // code
+                }
+                else if (_slotOffsets.TryGetValue("$envSelf", out int legacyEnvOff2))
+                {
+                    EmitMovRegFromMem(R10, legacyEnvOff2);
+                }
+                EmitMovMemFromReg(ArrTmpSlot, Rax);
+                string indirectDoneLabel = NewLocalLabel("call-indirect-done");
+                void EmitPlainIndirectTail(int overallOffset, IReadOnlyList<NumType>? classes, bool dual, bool returnsFloat)
+                {
+                    if (overallOffset == 1) EmitXor32(Rcx); // this = undefined
+                    var tailPlans = classes is null
+                        ? PlanArguments(instruction, overallOffset, overallOffset)
+                        : PlanArgumentsWithClasses(instruction, overallOffset, overallOffset, classes);
+                    if (dual) LoadRegisterArgumentsDual(instruction, tailPlans, overallOffset);
+                    else LoadRegisterArguments(instruction, tailPlans);
+                    int tailSubAmount = CallFrameSubAmount(tailPlans);
+                    EmitStackArguments(instruction, tailPlans, tailSubAmount);
+                    EmitMovRegFromMem(Rax, ArrTmpSlot);
+                    EmitSubRsp(tailSubAmount);
+                    Emit(0xFF, 0xD0); // call rax
+                    EmitAddRsp(tailSubAmount);
+                    if (instruction.Result is not null)
+                    {
+                        int resultOffset = SlotOffset(instruction.Result);
+                        if (returnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                        else EmitMovMemFromReg(resultOffset, Rax);
+                    }
+                }
+                var groups = IndirectCallGroups(methodContext: false);
+                var groupLabels = groups.Select(_ => NewLocalLabel("call-sig")).ToList();
+                for (int gi = 0; gi < groups.Count; gi++)
+                    EmitJumpIfCallableInGroup(groups[gi].Names, groupLabels[gi]);
+                EmitPlainIndirectTail(0, null, dual: true, returnsFloat: false);
+                EmitJmp(indirectDoneLabel);
+                for (int gi = 0; gi < groups.Count; gi++)
+                {
+                    MarkLocalLabel(groupLabels[gi]);
+                    var group = groups[gi];
+                    EmitPlainIndirectTail(group.ExpectsThis ? 1 : 0, group.Classes, dual: false, group.ReturnsFloat);
+                    EmitJmp(indirectDoneLabel);
+                }
+                MarkLocalLabel(indirectDoneLabel);
+                return;
+            }
+
+            var plans = directTarget is not null && signatureByFunction.TryGetValue(directTarget, out var directSig2)
+                ? PlanArgumentsWithClasses(instruction, overallOffset: 0, intClassStart: 0, directSig2.Classes)
+                : PlanArguments(instruction, overallOffset: 0, intClassStart: 0);
             if (directTarget is null)
                 LoadRegisterArgumentsDual(instruction, plans, overallOffset: 0);
             else
@@ -12141,27 +12237,48 @@ public sealed class WindowsX64CodeGenerator
         }
 
 
-        /// <summary>Jump to <paramref name="expectsThisLabel"/> when the code
-        /// pointer parked in $arrTmp is a $this-first function (class methods,
-        /// constructors, generator dispatchers). Plain functions and arrows
-        /// called as methods take explicit arguments from overall offset 0
-        /// instead of shifting behind `this` (residual cleanup).</summary>
+        /// <summary>Jump to <paramref name="label"/> when the code pointer
+        /// parked in $arrTmp is one of <paramref name="names"/> (identity
+        /// dispatch for indirect calls, residual cleanup P1.2).</summary>
         private void EmitJumpIfCallableExpectsThis(string expectsThisLabel)
         {
-            foreach ((string name, IrFunction callee) in functionsByName)
+            var names = signatureByFunction
+                .Where(kv => kv.Value.ExpectsThisAny)
+                .Select(kv => kv.Key)
+                .ToList();
+            EmitJumpIfCallableInGroup(names, expectsThisLabel);
+        }
+
+        private void EmitJumpIfCallableInGroup(IReadOnlyList<string> names, string label)
+        {
+            foreach (string name in names)
             {
-                // $this-first functions (methods/ctors/dispatchers) and plain
-                // functions whose bodies use `this` (their prologue parks rcx
-                // into the $this slot, TR-037) both expect the receiver in rcx.
-                bool expectsThis = callee.Parameters.Count > 0 && callee.Parameters[0].Name == "$this"
-                    || callee.AllInstructions.Any(i => i.Name == "$this"
-                        && i.Opcode is IrOpcode.LoadVariable or IrOpcode.StoreVariable);
-                if (!expectsThis) continue;
                 EmitLeaFunction(Rax, name);
                 Emit(0x48, 0x3B, 0x84, 0x24); // cmp rax, [rsp + disp32] ($arrTmp; mod=10)
                 EmitInt32(ArrTmpSlot);
-                EmitJccLocal(0x4, expectsThisLabel); // je expectsThis
+                EmitJccLocal(0x4, label); // je group
             }
+        }
+
+        /// <summary>Module functions grouped by call signature for identity
+        /// dispatch: expects-this, explicit parameter classes (excluding a
+        /// $this parameter), and float-return. Method contexts also treat
+        /// plain functions whose bodies use `this` as expects-this (their
+        /// prologue parks rcx, TR-037); plain-call contexts only count a
+        /// real $this parameter.</summary>
+        private List<(bool ExpectsThis, NumType[] Classes, bool ReturnsFloat, List<string> Names)> IndirectCallGroups(bool methodContext)
+        {
+            var groups = new Dictionary<string, (bool, NumType[], bool, List<string>)>(StringComparer.Ordinal);
+            foreach ((string name, var sig) in signatureByFunction)
+            {
+                bool expectsThis = methodContext ? sig.ExpectsThisAny : sig.ExpectsThisParam;
+                NumType[] classes = sig.ExpectsThisParam ? sig.Classes.Skip(1).ToArray() : sig.Classes;
+                string key = $"{expectsThis}|{string.Join(",", classes)}|{sig.ReturnsFloat}";
+                if (!groups.TryGetValue(key, out var group))
+                    groups[key] = group = (expectsThis, classes, sig.ReturnsFloat, []);
+                group.Item4.Add(name);
+            }
+            return groups.Values.ToList();
         }
 
         private void EmitMethodCall(IrInstruction instruction)
@@ -12517,12 +12634,14 @@ public sealed class WindowsX64CodeGenerator
             // $this-first methods/statics (offset 1); indirect callees are
             // discriminated by code-pointer identity against the module's
             // $this-first functions.
-            void EmitMethodCallTail(int overallOffset)
+            void EmitMethodCallTail(int overallOffset, IReadOnlyList<NumType>? classes, bool dual, bool returnsFloat)
             {
                 if (overallOffset == 1)
                     LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
-                var plans = PlanArguments(instruction, overallOffset, overallOffset);
-                if (directName is null)
+                var plans = classes is null
+                    ? PlanArguments(instruction, overallOffset, overallOffset)
+                    : PlanArgumentsWithClasses(instruction, overallOffset, overallOffset, classes);
+                if (dual)
                     LoadRegisterArgumentsDual(instruction, plans, overallOffset);
                 else
                     LoadRegisterArguments(instruction, plans);
@@ -12552,25 +12671,34 @@ public sealed class WindowsX64CodeGenerator
                 if (instruction.Result is not null)
                 {
                     int resultOffset = SlotOffset(instruction.Result);
-                    bool calleeReturnsFloat = directName is not null
-                        && TypeOfRuntime(functionsByName[directName].ReturnType) == NumType.Float;
-                    if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                    if (returnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
                     else EmitMovMemFromReg(resultOffset, Rax);
                 }
             }
 
             if (directName is not null)
             {
-                EmitMethodCallTail(1);
+                var directSig = signatureByFunction[directName];
+                NumType[] directClasses = directSig.ExpectsThisParam ? directSig.Classes.Skip(1).ToArray() : directSig.Classes;
+                EmitMethodCallTail(1, directClasses, dual: false, directSig.ReturnsFloat);
             }
             else
             {
-                string expectsThisLabel = NewLocalLabel("method-this");
-                EmitJumpIfCallableExpectsThis(expectsThisLabel);
-                EmitMethodCallTail(0);
+                // Identity dispatch by signature group (P1.2); unknown
+                // callees fall back to the previous offset-1 dual-load tail.
+                var groups = IndirectCallGroups(methodContext: true);
+                var groupLabels = groups.Select(_ => NewLocalLabel("method-sig")).ToList();
+                for (int gi = 0; gi < groups.Count; gi++)
+                    EmitJumpIfCallableInGroup(groups[gi].Names, groupLabels[gi]);
+                EmitMethodCallTail(1, null, dual: true, returnsFloat: false);
                 EmitJmp(callDoneLabel);
-                MarkLocalLabel(expectsThisLabel);
-                EmitMethodCallTail(1);
+                for (int gi = 0; gi < groups.Count; gi++)
+                {
+                    MarkLocalLabel(groupLabels[gi]);
+                    var group = groups[gi];
+                    EmitMethodCallTail(group.ExpectsThis ? 1 : 0, group.Classes, dual: false, group.ReturnsFloat);
+                    EmitJmp(callDoneLabel);
+                }
             }
             MarkLocalLabel(callDoneLabel);
         }
