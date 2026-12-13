@@ -224,6 +224,28 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-A")]
+    public void AsyncMethodSeesThisAcrossAwaits()
+    {
+        string output = TempPath("async-this");
+        try
+        {
+            var image = Compile(
+                "class C { constructor() { this.x = 5; } async m() { const y = this.x; await Promise.resolve(1); return this.x + y; } }\n" +
+                "function run() {\n" +
+                "    const c = new C();\n" +
+                $"    c.m().then(v => {{ fs.writeFileSync(\"{output}\", `${{v}}`); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("10", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-D")]
     public void SingleParameterExecutorResolvesPromise()
     {

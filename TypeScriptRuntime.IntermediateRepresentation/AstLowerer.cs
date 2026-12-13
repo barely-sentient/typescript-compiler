@@ -330,6 +330,11 @@ internal sealed class AstLowerer
             string field = $"$asyncResult@{fnNode.Token.Start}";
             _heapSlots.Add(field);
             AddOwnSynthetic(fnNode, field);
+            // `this` travels in a heap field too: segments are invoked by
+            // promise machinery with only the awaited value (residual cleanup).
+            string thisField = $"$asyncThis@{fnNode.Token.Start}";
+            _heapSlots.Add(thisField);
+            AddOwnSynthetic(fnNode, thisField);
             foreach (SymbolDeclaration decl in _declByNode.Values)
             {
                 if (decl.Kind is DeclarationKind.Function or DeclarationKind.Class or DeclarationKind.ImportBinding) continue;
@@ -1598,6 +1603,7 @@ internal sealed class AstLowerer
             ?? throw new InvalidOperationException("Segmented async plan missing for eligible function.");
         var (segments, valueTemps) = plan;
         string fieldSlot = $"$asyncResult@{node.Token.Start}";
+        string thisFieldSlot = $"$asyncThis@{node.Token.Start}";
         int baseId = _segmentCounter++;
         var segNames = segments.Select((_, i) => $"$awaitSeg{baseId}_{i}").ToList();
         var rejNames = segments.Select((_, i) => $"$awaitRej{baseId}_{i}").ToList();
@@ -1611,6 +1617,12 @@ internal sealed class AstLowerer
             if (valueTemps[i] is { } tempName)
             {
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
+            }
+            // Restore `this` from the heap field (continuations are invoked
+            // by promise machinery with only the awaited value).
+            {
+                IrOperand thisVal = EmitLoadSlotOperand(thisFieldSlot);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$this", Left = thisVal });
             }
             string exceptionSlot = NewSyntheticSlot("asyncException");
             string handlerSlot = NewSyntheticSlot("asyncHandler");
@@ -1677,6 +1689,7 @@ internal sealed class AstLowerer
         }
 
         _builder = entryBuilder;
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = thisFieldSlot, Left = EmitLoadSlotOperand("$this") });
         IrOperand promise = EmitFsSpecialCall("$promiseNew");
         _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = fieldSlot, Left = promise });
         IrOperand seg0 = EmitClosureValue(IrOperand.Function(segNames[0]));
@@ -2499,10 +2512,16 @@ internal sealed class AstLowerer
                 });
                 continue;
             }
+            // Methods are stored as closures capturing the defining
+            // environment, so nested-class methods see their defining
+            // scope's cells rather than the caller's (residual cleanup).
+            IrOperand methodValue = _needsClosures
+                ? EmitClosureValue(IrOperand.Function(fullName))
+                : IrOperand.Function(fullName);
             _builder.Emit(new IrInstruction
             {
                 Opcode = IrOpcode.StoreMember, Left = proto,
-                Right = IrOperand.Function(fullName), Name = key,
+                Right = methodValue, Name = key,
             });
         }
         // Prototype chain to the base class prototype (TR-040 extends).
@@ -3473,7 +3492,27 @@ internal sealed class AstLowerer
             return IrOperand.Function(declaration.Name); // declare/extern: bound at codegen (TR-015)
         if (declaration.Kind == DeclarationKind.Class
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? ctorName))
-            return IrOperand.Function(ctorName);
+        {
+            if (!_needsClosures) return IrOperand.Function(ctorName);
+            // Class used as a value (returned, stored, passed): materialize a
+            // constructor object {code, proto, env, tag=1} like class
+            // expressions, so generic `new` on it unwraps correctly
+            // (residual cleanup: nested classes returned from functions).
+            IrOperand proto = EmitProtoOfCall(SlotForDecl(declaration));
+            string ctorReg = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.AllocateObject, Result = ctorReg,
+                FieldNames = ["code", "proto", "env", "tag"],
+            });
+            var ctorTarget = IrOperand.Register(ctorReg);
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = IrOperand.Function(ctorName), Name = "code" });
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = proto, Name = "proto" });
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = EmitLoadSlotOperand("$envSelf"), Name = "env" });
+            IrOperand tag = EmitConstantOperand(IrConstant.Numeric("1"));
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = ctorTarget, Right = tag, Name = "tag" });
+            return ctorTarget;
+        }
         if (declaration.Kind == DeclarationKind.ImportBinding)
         {
             // Relative-module bindings resolved by the linker (TR-047).
@@ -4027,7 +4066,13 @@ internal sealed class AstLowerer
             }
             else
             {
-                obj = LowerExpression(member.Object);
+                // Class-name receivers keep the raw constructor operand so
+                // static dispatch finds "C.m" (class identifiers otherwise
+                // materialize constructor objects as values).
+                obj = member.Object is IdentifierNode classReceiverId
+                    && ResolveClassLikeNode(classReceiverId) is { } receiverInfo
+                    ? IrOperand.Function(receiverInfo.CtorName)
+                    : LowerExpression(member.Object);
                 if (methodName.StartsWith('#'))
                 {
                     // Private static method of this class via the class name:

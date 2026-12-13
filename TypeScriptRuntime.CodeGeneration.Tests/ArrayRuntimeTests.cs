@@ -237,6 +237,23 @@ public class ArrayRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-039-D")]
+    public void SpreadIntoFloatParametersPassesFloatElements()
+    {
+        var image = Compile("""
+            function add(a: number, b: number) { return a + b; }
+            function run() {
+                const arr = [1.5, 2.5];
+                const r = add(...arr);
+                return r === 4 ? 1 : 0;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(1, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-039-A")]
     public void OutOfRangeReadsYieldUndefinedInsteadOfTrapping()
     {

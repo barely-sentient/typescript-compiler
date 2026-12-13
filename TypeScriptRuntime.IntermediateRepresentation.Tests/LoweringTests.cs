@@ -107,8 +107,10 @@ public class LoweringTests
         var f = Function(module, "f");
         Assert.Contains(f.AllInstructions, i => i.Opcode == IrOpcode.Unary && i.Operator == TokenKind.Minus);
         Assert.Contains(f.AllInstructions, i => i.Opcode == IrOpcode.Call && i.MethodName == "b");
-        Assert.Contains(f.AllInstructions, i => i.Opcode == IrOpcode.Call && i.IsNew
-            && i.Left is { Kind: IrOperandKind.FunctionReference, Name: "Thing" });
+        // Class identifiers materialize constructor objects (residual
+        // cleanup), so the new-call callee is a register, not a bare
+        // function reference.
+        Assert.Contains(f.AllInstructions, i => i.Opcode == IrOpcode.Call && i.IsNew);
         Assert.Contains(f.AllInstructions, i => i.Opcode == IrOpcode.Binary && i.Operator == TokenKind.Plus);
 
         var ctor = Function(module, "Thing");

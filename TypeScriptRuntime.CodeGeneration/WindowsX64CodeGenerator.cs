@@ -347,7 +347,7 @@ public sealed class WindowsX64CodeGenerator
             if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
             {
-                Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); Bind("strtod");
+                Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); Bind("strtod"); Bind("snprintf");
                 continue;
             }
             if (target.StartsWith("$nodeProcess", StringComparison.Ordinal) || target.StartsWith("$nodeEnv", StringComparison.Ordinal))
@@ -366,12 +366,14 @@ public sealed class WindowsX64CodeGenerator
             Bind("WriteFile");
             Bind("VirtualAlloc");
             Bind("strtod");
+            Bind("snprintf");
         }
         if (needsConversion)
         {
             Bind("strtod");
             Bind("MultiByteToWideChar");
             Bind("VirtualAlloc");
+            Bind("snprintf");
         }
         if (needsFs)
         {
@@ -862,7 +864,11 @@ public sealed class WindowsX64CodeGenerator
                     {
                         for (int i = 0; i < Math.Min(instruction.Arguments.Count, callee.Parameters.Count); i++)
                         {
-                            if (TypeOfRuntime(callee.Parameters[i].Type) == NumType.Float
+                            // Spread sources are arrays/strings, never float
+                            // arguments: demanding float for them corrupts the
+                            // source pointer (residual cleanup).
+                            if (!instruction.Arguments[i].IsSpread
+                                && TypeOfRuntime(callee.Parameters[i].Type) == NumType.Float
                                 && instruction.Arguments[i].Operand is { Name: { } an, Kind: IrOperandKind.Register })
                                 floatDemanded.Add(an);
                         }
@@ -1323,21 +1329,21 @@ public sealed class WindowsX64CodeGenerator
 
         private void EmitMovRegFromIndex(int destReg, int baseReg, int indexReg, int disp)
         {
-            Emit(Rex(w: true, r: destReg >= 8, b: baseReg >= 8), 0x8B, ModRm(2, destReg, 4),
+            Emit(Rex(w: true, r: destReg >= 8, b: baseReg >= 8, x: indexReg >= 8), 0x8B, ModRm(2, destReg, 4),
                 (byte)((3 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
             EmitInt32(disp);
         }
 
         private void EmitMovMemIndexFromReg(int baseReg, int indexReg, int srcReg, int disp)
         {
-            Emit(Rex(w: true, r: srcReg >= 8, b: baseReg >= 8), 0x89, ModRm(2, srcReg, 4),
+            Emit(Rex(w: true, r: srcReg >= 8, b: baseReg >= 8, x: indexReg >= 8), 0x89, ModRm(2, srcReg, 4),
                 (byte)((3 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
             EmitInt32(disp);
         }
 
         private void EmitMovsdMemIndexFromXmm(int baseReg, int indexReg, int xmm, int disp)
         {
-            Emit(0xF2, 0x0F, 0x11, ModRm(2, xmm, 4),
+            Emit(0xF2, Rex(w: true, r: xmm >= 8, b: baseReg >= 8, x: indexReg >= 8), 0x0F, 0x11, ModRm(2, xmm, 4),
                 (byte)((3 << 6) | ((indexReg & 7) << 3) | (baseReg & 7)));
             EmitInt32(disp);
         }
@@ -4083,6 +4089,8 @@ public sealed class WindowsX64CodeGenerator
                 string expCopyDoneLabel = NewLocalLabel("fmt-exp-expcopydone");
                 string expBuildDoneLabel = NewLocalLabel("fmt-exp-builddone");
                 string buildDoneCommonLabel = NewLocalLabel("fmt-exp-buildcommon");
+                string afterExtractExpLabel = NewLocalLabel("fmt-exp-afterextract");
+                string buildCandExpLabel = NewLocalLabel("fmt-exp-buildcand");
                 string matchExpLabel = NewLocalLabel("fmt-exp-match");
                 int expSlot = ArrTmp2Slot;
                 int plainFlagSlot = SlotOffset("$fsErr");
@@ -4157,45 +4165,142 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(SlotOffset("$strJ"), Rax); // prec
 
                 MarkLocalLabel(precLoopExpLabel);
-                // fracScaleExp = prec - 1
-                EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
-                Emit(0x48, 0xFF, 0xC8);                  // dec rax
-                EmitMovMemFromReg(ArrTmpSlot, Rax);
-                // pow10int + scale double
-                EmitMovRegImm64(Rax, 1);
-                EmitMovMemFromReg(SlotOffset("$strSearchLen"), Rax);
-                EmitMovRegImm64(Rax, BitConverter.DoubleToInt64Bits(1.0));
-                EmitMovqXmmFromReg(1, Rax);
-                EmitXor32(Rax);
-                EmitMovMemFromReg(powCounterSlot, Rax);
-                MarkLocalLabel(powLoopExpLabel);
-                EmitMovRegFromMem(Rax, powCounterSlot);
-                EmitMovRegFromMem(Rcx, ArrTmpSlot);
-                EmitRegReg(0x39, Rax, Rcx);
-                EmitJccLocal(0x3, powDoneExpLabel);      // jae powDone
-                EmitMovRegFromMem(Rax, SlotOffset("$strSearchLen"));
-                EmitMovRegImm64(Rcx, 10);
-                EmitImul(Rax, Rcx);
-                EmitMovMemFromReg(SlotOffset("$strSearchLen"), Rax);
-                EmitMovRegImm64(Rax, BitConverter.DoubleToInt64Bits(10.0));
-                EmitMovqXmmFromReg(2, Rax);
-                Emit(0xF2, 0x0F, 0x59, 0xCA);            // mulsd xmm1, xmm2
-                EmitIncSlot("$pathWritten");
-                EmitJmp(powLoopExpLabel);
-                MarkLocalLabel(powDoneExpLabel);
-                // scaled = trunc(frac * scale + 0.5); carry → precFail
-                EmitMovRegFromMem(Rax, SlotOffset("$dynValue"));
-                EmitMovqXmmFromReg(0, Rax);
-                Emit(0xF2, 0x0F, 0x59, 0xC1);            // mulsd xmm0, xmm1
-                EmitMovRegImm64(Rax, BitConverter.DoubleToInt64Bits(0.5));
-                EmitMovqXmmFromReg(1, Rax);
-                Emit(0xF2, 0x0F, 0x58, 0xC1);            // addsd xmm0, xmm1
-                Emit(0xF2, 0x48, 0x0F, 0x2C, ModRm(3, 0, Rax));
-                EmitMovMemFromReg(SlotOffset("$strNum"), Rax);
-                EmitMovRegFromMem(Rcx, SlotOffset("$strSearchLen"));
-                EmitRegReg(0x39, Rax, Rcx);
-                EmitJccLocal(0x3, precFailExpLabel);     // jae precFail (carry)
+                // Correctly-rounded candidate digits from snprintf("%.*e")
+                // (residual cleanup: repeated float scaling mis-rounded
+                // extreme magnitudes). Parse digits/exponent back into the
+                // slots the layout builder below consumes: $strBits (first
+                // digit), temp frac digits, $strNum (scaled frac), expSlot.
+                {
+                    string parseLoopLabel = NewLocalLabel("fmt-exp-parse-loop");
+                    string dotSkipLabel = NewLocalLabel("fmt-exp-parse-dot");
+                    string expParseLabel = NewLocalLabel("fmt-exp-parse-exp");
+                    string notNegLabel = NewLocalLabel("fmt-exp-parse-notneg");
+                    string signDoneLabel = NewLocalLabel("fmt-exp-parse-signdone");
+                    string expLoopLabel = NewLocalLabel("fmt-exp-parse-exploop");
+                    string expDoneLabel = NewLocalLabel("fmt-exp-parse-expdone");
+                    string storeExpLabel = NewLocalLabel("fmt-exp-parse-storeexp");
+                    // width = prec - 1 (downstream trim semantics)
+                    EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
+                    Emit(0x48, 0xFF, 0xC8);                  // dec rax
+                    EmitMovMemFromReg(ArrTmpSlot, Rax);
+                    // fmt bytes "%.*e\0" at $concatL+40
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    EmitMovRegImm64(Rcx, 40);
+                    EmitMovRegImm64(Rdx, '%');
+                    EmitStoreByteAtIndex(Rax, Rcx, Rdx);
+                    Emit(0x48, 0xFF, 0xC1);                  // inc rcx
+                    EmitMovRegImm64(Rdx, '.');
+                    EmitStoreByteAtIndex(Rax, Rcx, Rdx);
+                    Emit(0x48, 0xFF, 0xC1);
+                    EmitMovRegImm64(Rdx, '*');
+                    EmitStoreByteAtIndex(Rax, Rcx, Rdx);
+                    Emit(0x48, 0xFF, 0xC1);
+                    EmitMovRegImm64(Rdx, 'e');
+                    EmitStoreByteAtIndex(Rax, Rcx, Rdx);
+                    Emit(0x48, 0xFF, 0xC1);
+                    EmitXor32(Rdx);
+                    EmitStoreByteAtIndex(Rax, Rcx, Rdx);
+                    // snprintf(buf, 64, "%.*e", prec-1, absValue)
+                    EmitMovRegFromMem(Rcx, SlotOffset("$concatL"));
+                    EmitMovRegImm64(Rdx, 64);
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    Emit(0x48, 0x83, 0xC0, 0x28);            // add rax, 40 (fmt)
+                    EmitRegReg(0x89, R8, Rax);              // mov r8, rax
+                    EmitMovRegFromMem(R9, SlotOffset("$strJ"));
+                    Emit(0x49, 0x83, 0xE9, 0x01);            // sub r9, 1
+                    EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+                    EmitMovRegImm64(R11, long.MaxValue);
+                    Emit(0x49, 0x23, 0xC3);                 // and rax, r11 (abs bits; 0x23 dest is reg field)
+                    EmitSubRsp(48);
+                    EmitMovMemFromReg(32, Rax);             // stack arg5 = value
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(40, Rax);             // arg6 pad
+                    EmitBinderCall("snprintf");
+                    EmitAddRsp(48);
+                    // cursor=0, writePos=0, scaled=0
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(powCounterSlot, Rax);
+                    EmitMovMemFromReg(remainingSlot, Rax);
+                    EmitMovMemFromReg(SlotOffset("$strNum"), Rax);
+                    // first digit -> $strBits
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    EmitXor32(Rcx);
+                    EmitLoadByteAtIndex(Rdx, Rax, Rcx);
+                    Emit(0x48, 0x83, 0xEA, 0x30);            // sub rdx, '0'
+                    EmitMovMemFromReg(SlotOffset("$strBits"), Rdx);
+                    EmitMovRegImm64(Rax, 1);
+                    EmitMovMemFromReg(powCounterSlot, Rax); // cursor = 1
+                    MarkLocalLabel(parseLoopLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    EmitMovRegFromMem(Rcx, powCounterSlot);
+                    EmitLoadByteAtIndex(Rdx, Rax, Rcx);     // dl = buf[cursor]
+                    Emit(0x80, 0xFA, (byte)'e');             // cmp dl, 'e'
+                    EmitJccEqualLocal(expParseLabel);
+                    Emit(0x80, 0xFA, (byte)'.');             // cmp dl, '.'
+                    EmitJccEqualLocal(dotSkipLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    EmitMovRegFromMem(Rcx, remainingSlot);
+                    EmitStoreByteAtIndex(Rax, Rcx, Rdx);    // temp[writePos] = dl
+                    Emit(0x48, 0x83, 0xEA, 0x30);            // sub rdx, '0'
+                    EmitMovRegFromMem(Rax, SlotOffset("$strNum"));
+                    EmitMovRegImm64(Rcx, 10);
+                    EmitImul(Rax, Rcx);
+                    EmitRegReg(0x01, Rax, Rdx);             // scaled = scaled*10 + digit
+                    EmitMovMemFromReg(SlotOffset("$strNum"), Rax);
+                    EmitIncSlot("$allIndex");
+                    EmitIncSlot("$pathWritten");
+                    EmitJmp(parseLoopLabel);
+                    MarkLocalLabel(dotSkipLabel);
+                    EmitIncSlot("$pathWritten");
+                    EmitJmp(parseLoopLabel);
+                    MarkLocalLabel(expParseLabel);
+                    EmitIncSlot("$pathWritten");            // skip 'e'
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax); // expNeg = 0
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    EmitMovRegFromMem(Rcx, powCounterSlot);
+                    EmitLoadByteAtIndex(Rdx, Rax, Rcx);
+                    Emit(0x80, 0xFA, (byte)'-');             // cmp dl, '-'
+                    EmitJccLocal(0x5, notNegLabel);         // jne notNeg
+                    EmitMovRegImm64(Rax, 1);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    EmitIncSlot("$pathWritten");
+                    EmitJmp(signDoneLabel);
+                    MarkLocalLabel(notNegLabel);
+                    Emit(0x80, 0xFA, (byte)'+');             // cmp dl, '+'
+                    EmitJccLocal(0x5, signDoneLabel);       // jne signDone
+                    EmitIncSlot("$pathWritten");
+                    MarkLocalLabel(signDoneLabel);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(remainingSlot, Rax);  // expVal = 0 (writePos done)
+                    MarkLocalLabel(expLoopLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                    EmitMovRegFromMem(Rcx, powCounterSlot);
+                    EmitLoadByteAtIndex(Rdx, Rax, Rcx);
+                    Emit(0x80, 0xFA, (byte)'0');             // cmp dl, '0'
+                    EmitJccLocal(0x2, expDoneLabel);        // jb expDone
+                    Emit(0x80, 0xFA, (byte)'9');             // cmp dl, '9'
+                    EmitJccLocal(0x7, expDoneLabel);        // ja expDone
+                    Emit(0x48, 0x83, 0xEA, 0x30);            // sub rdx, '0'
+                    EmitMovRegFromMem(Rax, remainingSlot);
+                    EmitMovRegImm64(Rcx, 10);
+                    EmitImul(Rax, Rcx);
+                    EmitRegReg(0x01, Rax, Rdx);
+                    EmitMovMemFromReg(remainingSlot, Rax);
+                    EmitIncSlot("$pathWritten");
+                    EmitJmp(expLoopLabel);
+                    MarkLocalLabel(expDoneLabel);
+                    EmitMovRegFromMem(Rax, remainingSlot);
+                    EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+                    EmitRegReg(0x85, Rcx, Rcx);
+                    EmitJccLocal(0x4, storeExpLabel);       // je storeExp (positive)
+                    Emit(0x48, 0xF7, 0xD8);                  // neg rax
+                    MarkLocalLabel(storeExpLabel);
+                    EmitMovMemFromReg(expSlot, Rax);
+                    EmitJmp(buildCandExpLabel);
+                }
                 // Build candidate at r8 cursor.
+                MarkLocalLabel(buildCandExpLabel);
                 EmitXor32(R8);
                 EmitMovRegFromMem(Rax, cursorNegSlot);
                 EmitRegReg(0x85, Rax, Rax);
@@ -4214,7 +4319,6 @@ public sealed class WindowsX64CodeGenerator
                 Emit(0x49, 0xFF, 0xC0);                  // inc r8
                 // (sign already written; $strNum2 clobbered above is harmless now)
                 // Extract frac digits (width = fracScaleExp) into temp[0..n).
-                string afterExtractExpLabel = NewLocalLabel("fmt-exp-afterextract");
                 EmitMovRegFromMem(Rax, ArrTmpSlot);
                 EmitRegReg(0x85, Rax, Rax);
                 EmitJccLocal(0x4, afterExtractExpLabel); // je skip (width 0: nothing to extract)
@@ -8759,7 +8863,11 @@ public sealed class WindowsX64CodeGenerator
                 {
                     EmitMovRegFromMem(R10, envOff);
                 }
-                EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0);
+                IReadOnlyList<NumType>? spreadParamClasses = directTarget is not null
+                    && functionsByName.TryGetValue(directTarget, out var spreadCallee)
+                    ? spreadCallee.Parameters.Select(p => TypeOfRuntime(p.Type)).ToArray()
+                    : null;
+                EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0, spreadParamClasses);
                 if (directTarget is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
                 EmitSubRsp(544); // fixed spread frame: stack args were placed at this depth
                 if (directTarget is not null && functionsByName.ContainsKey(directTarget))
@@ -8817,8 +8925,41 @@ public sealed class WindowsX64CodeGenerator
                 LoadIntOperand(instruction.Left!.Value, Rax, OperationName(instruction));
                 if (instruction.CalleeIsClosure)
                 {
-                    EmitMovRegFromMemDisp(R10, Rax, 24);   // env
-                    EmitMovRegFromMemDisp(Rax, Rax, 16);   // code
+                    if (instruction.IsNew)
+                    {
+                        // Constructor objects {code(+16), proto(+24), env(+32),
+                        // tag(+40)=1} (returned/stored classes): link
+                        // this.proto and call with the defining env.
+                        string notCtorLabel = NewLocalLabel("new-not-ctor");
+                        string readyLabel = NewLocalLabel("new-ready");
+                        EmitMovRegFromMemDisp(R11, Rax, 0);
+                        EmitMovRegImm64(R10, 4);
+                        EmitRegReg(0x39, R11, R10);
+                        EmitJccLocal(0x5, notCtorLabel); // jne notCtor (header0 != 4)
+                        EmitMovRegFromMemDisp(R11, Rax, 8);
+                        EmitRegReg(0x39, R11, R10);
+                        EmitJccLocal(0x5, notCtorLabel); // jne notCtor (header8 != 4)
+                        EmitMovRegFromMemDisp(R11, Rax, 40);
+                        EmitMovRegImm64(R10, 1);
+                        EmitRegReg(0x39, R11, R10);
+                        EmitJccLocal(0x5, notCtorLabel); // jne notCtor (tag != 1)
+                        EmitMovRegFromMemDisp(Rsi, Rax, 24);  // proto
+                        EmitMovRegFromMemDisp(R10, Rax, 32);  // env
+                        EmitMovRegFromMemDisp(R11, Rcx, 0);   // this header0 (rcx = this)
+                        Emit(0x49, 0x83, 0xC3, 0x03);          // add r11, 3
+                        EmitMovMemIndexFromReg(Rcx, R11, Rsi, 0); // this.proto slot = proto
+                        EmitMovRegFromMemDisp(Rax, Rax, 16);  // code
+                        EmitJmp(readyLabel);
+                        MarkLocalLabel(notCtorLabel);
+                        EmitMovRegFromMemDisp(R10, Rax, 24);   // env
+                        EmitMovRegFromMemDisp(Rax, Rax, 16);   // code
+                        MarkLocalLabel(readyLabel);
+                    }
+                    else
+                    {
+                        EmitMovRegFromMemDisp(R10, Rax, 24);   // env
+                        EmitMovRegFromMemDisp(Rax, Rax, 16);   // code
+                    }
                 }
                 else if (_slotOffsets.TryGetValue("$envSelf", out int legacyEnvOff))
                 {
@@ -9071,7 +9212,7 @@ public sealed class WindowsX64CodeGenerator
         /// int64-class qwords; per-slot float flags (from statically float-typed
         /// non-spread args) route those values to xmm registers. Caller owns the
         /// shadow-space sub/call. At most 64 expanded arguments are placed.</summary>
-        private void EmitSpreadPlacement(IrInstruction instruction, int overallOffset, int intClassStart)
+        private void EmitSpreadPlacement(IrInstruction instruction, int overallOffset, int intClassStart, IReadOnlyList<NumType>? paramClasses = null)
         {
             string op = OperationName(instruction);
             const int spreadMax = 64;
@@ -9163,6 +9304,22 @@ public sealed class WindowsX64CodeGenerator
                     EmitLeaRegRspDisp(Rax, bufOff);
                     EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
                     EmitXor32(Rdx);
+                    if (paramClasses is not null)
+                    {
+                        // Float-class elements for known float params
+                        // (residual cleanup: spread elements were always
+                        // placed int-class).
+                        for (int p = overallOffset; p < paramClasses.Count; p++)
+                        {
+                            if (paramClasses[p] != NumType.Float) continue;
+                            string floatNextLabel = NewLocalLabel("spread-elem-float-next");
+                            EmitMovRegFromMem(Rax, idxSlot);
+                            Emit(0x48, 0x83, 0xF8, (byte)(p - overallOffset)); // cmp rax, pos
+                            EmitJccLocal(0x5, floatNextLabel); // jne next
+                            EmitMovRegImm64(Rdx, 1);
+                            MarkLocalLabel(floatNextLabel);
+                        }
+                    }
                     EmitMovRegFromMem(Rcx, idxSlot);
                     EmitLeaRegRspDisp(Rax, flagOff);
                     EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
@@ -11785,7 +11942,11 @@ public sealed class WindowsX64CodeGenerator
                 {
                     EmitMovRegFromMem(R10, methodEnvOff2);
                 }
-                EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1);
+                IReadOnlyList<NumType>? spreadParamClasses = directName is not null
+                    && functionsByName.TryGetValue(directName, out var spreadCallee)
+                    ? spreadCallee.Parameters.Select(p => TypeOfRuntime(p.Type)).ToArray()
+                    : null;
+                EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1, spreadParamClasses);
                 EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
                 if (directName is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
                 EmitSubRsp(544); // fixed spread frame: stack args were placed at this depth

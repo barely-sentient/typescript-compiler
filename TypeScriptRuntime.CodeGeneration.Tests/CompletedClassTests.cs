@@ -36,6 +36,27 @@ public class CompletedClassTests
 
     [Fact]
     [SpecificationTest("TR-040-A")]
+    public void ReturnedClassMethodsCaptureDefiningEnvironment()
+    {
+        var image = Compile("""
+            function outer() {
+                let base = 100;
+                class C { get() { return base; } }
+                return C;
+            }
+            function run() {
+                const C = outer();
+                const c = new C();
+                return c.get();
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(100, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-040-A")]
     public void InheritedMethodsAndFieldInitializersWork()
     {
         var image = Compile("""
