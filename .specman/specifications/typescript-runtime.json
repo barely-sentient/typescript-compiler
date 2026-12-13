@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 61,
-  "updatedAt": "2026-12-13T18:20:12.1875412+00:00",
+  "revision": 70,
+  "updatedAt": "2026-12-13T18:30:01.7700168+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1219,6 +1219,230 @@
       ],
       "id": "grp-5eb94a2a",
       "title": "Linux Native Code Generation"
+    },
+    {
+      "type": "group",
+      "description": "http/https modules: Winsock/WinHTTP on Windows, syscall socket thunks on Linux, epilogue accept loop.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "http.createServer(handler) returns a server; server.listen(port[, callback]) binds via Winsock (Windows) or socket syscalls (Linux) and registers with the epilogue event loop, which accepts connections, parses HTTP/1.1 requests (method/url/headers/content-length body), invokes the handler with IncomingMessage/ServerResponse, and honours writeHead/write/end with close-delimited responses.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-050-A",
+              "description": "http.createServer \u002B server.listen(port, callback) binds and listens; the callback fires and server.address() reports the bound port (including ephemeral port 0) when executed."
+            },
+            {
+              "id": "TR-050-B",
+              "description": "IncomingMessage exposes method, url, httpVersion and lowercased headers, plus the request body via data/end events (content-length bodies) when executed."
+            },
+            {
+              "id": "TR-050-C",
+              "description": "ServerResponse writeHead(status, headers), setHeader, write and end produce a well-formed HTTP/1.1 response with the expected status line, headers and body when executed."
+            },
+            {
+              "id": "TR-050-D",
+              "description": "The process stays alive while listening (epilogue accept loop), handles sequential connections, and server.close() stops accepting so the process can exit when executed."
+            },
+            {
+              "id": "TR-050-E",
+              "description": "Linux mode emits socket/bind/listen/accept/recv/send/select-bridge thunks for the same programs (structural parity with the Windows Winsock path)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-050",
+          "title": "http server: createServer, listen, request/response over sockets"
+        },
+        {
+          "type": "requirement",
+          "description": "http.get/http.request connect (getaddrinfo on Windows; IP literals, localhost and /etc/resolv.conf DNS on Linux), send method/path/headers/body, and deliver an IncomingMessage response with statusCode/headers and data/end events over content-length and chunked bodies.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-051-A",
+              "description": "http.get(url, callback) returns a request and delivers a response whose statusCode and headers match the server\u0027s when executed against a local server."
+            },
+            {
+              "id": "TR-051-B",
+              "description": "http.request with an options object (hostname/port/path/method/headers) sends a POST body written via req.write/end and the server observes it when executed."
+            },
+            {
+              "id": "TR-051-C",
+              "description": "Response bodies arrive via data events as Buffers for both content-length and chunked transfer-encoded responses when executed."
+            },
+            {
+              "id": "TR-051-D",
+              "description": "Connection failures surface through the request \u0027error\u0027 event instead of trapping when executed."
+            },
+            {
+              "id": "TR-051-E",
+              "description": "Linux mode emits connect/send/recv/select socket thunks for client programs (structural parity)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-051",
+          "title": "http client: get/request with streamed response bodies"
+        },
+        {
+          "type": "requirement",
+          "description": "https.get/https.request perform TLS client connections: WinHTTP on Windows (certificate-error tolerance for self-signed development servers via security flags, SNI hostname pass-through) and OpenSSL libssl via dynamic linking on Linux where available, with the same response surface as the http client.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-052-A",
+              "description": "https.get against a local TLS server returns the expected status and body when executed on Windows (WinHTTP)."
+            },
+            {
+              "id": "TR-052-B",
+              "description": "https.request honours hostname/servername options for SNI and certificate-error tolerance flags for self-signed development certificates when executed."
+            },
+            {
+              "id": "TR-052-C",
+              "description": "Linux https client loads libssl via dynamic linking (PT_DYNAMIC/PLT) or fails with a clear unsupported-target diagnostic when libssl is unavailable; structural emission is asserted in the Windows-hosted loop."
+            },
+            {
+              "id": "TR-052-D",
+              "description": "Unsupported TLS options fail at compile time naming the option rather than silently degrading."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-052",
+          "title": "https client via WinHTTP (Windows) and OpenSSL (Linux)"
+        },
+        {
+          "type": "requirement",
+          "description": "https.createServer(options, handler) terminates TLS (Schannel on Windows with credential from user PFX/PEM options or an embedded development certificate; OpenSSL on Linux via the dynamic-linking path) and serves the same IncomingMessage/ServerResponse surface over the decrypted stream.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-053-A",
+              "description": "https.createServer with development credentials listens and serves a well-formed HTTPS response to a TLS client when executed on Windows."
+            },
+            {
+              "id": "TR-053-B",
+              "description": "User-supplied key/cert options are honoured where the platform API allows (PFX/PEM), and missing credential material produces a clear compile-time or runtime diagnostic."
+            },
+            {
+              "id": "TR-053-C",
+              "description": "Plain-http semantics (status line, headers, close-delimited bodies, epilogue lifetime) match the http server over the encrypted channel."
+            },
+            {
+              "id": "TR-053-D",
+              "description": "Linux mode emits the libssl dynamic-linking surface for server programs or a clear unsupported diagnostic (structural)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-053",
+          "title": "https server: TLS termination for createServer"
+        },
+        {
+          "type": "requirement",
+          "description": "http.createServer(handler) returns a server; server.listen(port[, callback]) binds via Winsock (Windows) or socket syscalls (Linux) and registers with the epilogue event loop, which accepts connections, parses HTTP/1.1 requests (method/url/headers/content-length body), invokes the handler with IncomingMessage/ServerResponse, and honours writeHead/write/end with close-delimited responses.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-054-A",
+              "description": "http.createServer \u002B server.listen(port, callback) binds and listens; the callback fires and server.address() reports the bound port (including ephemeral port 0) when executed."
+            },
+            {
+              "id": "TR-054-B",
+              "description": "IncomingMessage exposes method, url, httpVersion and lowercased headers, plus the request body via data/end events (content-length bodies) when executed."
+            },
+            {
+              "id": "TR-054-C",
+              "description": "ServerResponse writeHead(status, headers), setHeader, write and end produce a well-formed HTTP/1.1 response with the expected status line, headers and body when executed."
+            },
+            {
+              "id": "TR-054-D",
+              "description": "The process stays alive while listening (epilogue accept loop), handles sequential connections, and server.close() stops accepting so the process can exit when executed."
+            },
+            {
+              "id": "TR-054-E",
+              "description": "Linux mode emits socket/bind/listen/accept/recv/send/select-bridge thunks for the same programs (structural parity with the Windows Winsock path)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-054",
+          "title": "http server: createServer, listen, request/response over sockets"
+        },
+        {
+          "type": "requirement",
+          "description": "http.get/http.request connect (getaddrinfo on Windows; IP literals, localhost and /etc/resolv.conf DNS on Linux), send method/path/headers/body, and deliver an IncomingMessage response with statusCode/headers and data/end events over content-length and chunked bodies.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-055-A",
+              "description": "http.get(url, callback) returns a request and delivers a response whose statusCode and headers match the server\u0027s when executed against a local server."
+            },
+            {
+              "id": "TR-055-B",
+              "description": "http.request with an options object (hostname/port/path/method/headers) sends a POST body written via req.write/end and the server observes it when executed."
+            },
+            {
+              "id": "TR-055-C",
+              "description": "Response bodies arrive via data events as Buffers for both content-length and chunked transfer-encoded responses when executed."
+            },
+            {
+              "id": "TR-055-D",
+              "description": "Connection failures surface through the request \u0027error\u0027 event instead of trapping when executed."
+            },
+            {
+              "id": "TR-055-E",
+              "description": "Linux mode emits connect/send/recv/select socket thunks for client programs (structural parity)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-055",
+          "title": "http client: get/request with streamed response bodies"
+        },
+        {
+          "type": "requirement",
+          "description": "https.get/https.request perform TLS client connections: WinHTTP on Windows (certificate-error tolerance for self-signed development servers via security flags, SNI hostname pass-through) and OpenSSL libssl via dynamic linking on Linux where available, with the same response surface as the http client.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-056-A",
+              "description": "https.get against a local TLS server returns the expected status and body when executed on Windows (WinHTTP)."
+            },
+            {
+              "id": "TR-056-B",
+              "description": "https.request honours hostname/servername options for SNI and certificate-error tolerance flags for self-signed development certificates when executed."
+            },
+            {
+              "id": "TR-056-C",
+              "description": "Linux https client loads libssl via dynamic linking (PT_DYNAMIC/PLT) or fails with a clear unsupported-target diagnostic when libssl is unavailable; structural emission is asserted in the Windows-hosted loop."
+            },
+            {
+              "id": "TR-056-D",
+              "description": "Unsupported TLS options fail at compile time naming the option rather than silently degrading."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-056",
+          "title": "https client via WinHTTP (Windows) and OpenSSL (Linux)"
+        },
+        {
+          "type": "requirement",
+          "description": "https.createServer(options, handler) terminates TLS (Schannel on Windows with credential from user PFX/PEM options or an embedded development certificate; OpenSSL on Linux via the dynamic-linking path) and serves the same IncomingMessage/ServerResponse surface over the decrypted stream.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-057-A",
+              "description": "https.createServer with development credentials listens and serves a well-formed HTTPS response to a TLS client when executed on Windows."
+            },
+            {
+              "id": "TR-057-B",
+              "description": "User-supplied key/cert options are honoured where the platform API allows (PFX/PEM), and missing credential material produces a clear compile-time or runtime diagnostic."
+            },
+            {
+              "id": "TR-057-C",
+              "description": "Plain-http semantics (status line, headers, close-delimited bodies, epilogue lifetime) match the http server over the encrypted channel."
+            },
+            {
+              "id": "TR-057-D",
+              "description": "Linux mode emits the libssl dynamic-linking surface for server programs or a clear unsupported diagnostic (structural)."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-057",
+          "title": "https server: TLS termination for createServer"
+        }
+      ],
+      "id": "grp-f7e9e4c2",
+      "title": "Node.js HTTP and HTTPS Networking"
     }
   ]
 }

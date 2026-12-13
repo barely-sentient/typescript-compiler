@@ -127,7 +127,7 @@ internal sealed class AstLowerer
             if (statement is not ImportDeclarationNode import || import.IsTypeOnly) continue;
             string module = UnquoteModuleSpecifier(import.ModuleSpecifier.Text);
             if (module.StartsWith("node:", StringComparison.Ordinal)) module = module[5..];
-            if (module is not ("fs" or "os" or "path" or "process" or "console")) continue;
+            if (module is not ("fs" or "os" or "path" or "process" or "console" or "http" or "https")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5612,7 +5612,7 @@ internal sealed class AstLowerer
             && memberNode.PropertyName is { } prop)
         {
             if (BuiltinModuleOf(oid) == "os" && prop == "platform")
-                return EmitConstantOperand(IrConstant.String("\"win32\""));
+                return EmitFsSpecialCall("$nodePlatform");
             if (BuiltinModuleOf(oid) == "os" && prop == "arch")
                 return EmitConstantOperand(IrConstant.String("\"x64\""));
             if ((BuiltinModuleOf(oid) == "Object" || oid.Name == "$objectKeys") && prop == "keys")
@@ -5625,6 +5625,8 @@ internal sealed class AstLowerer
                 return LowerConsoleLogCall(call);
             if (BuiltinModuleOf(oid) == "console" && prop == "error")
                 return LowerConsoleLogCall(call, stderr: true);
+            if (BuiltinModuleOf(oid) == "http" && prop == "createServer")
+                return LowerHttpCreateServer(call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -5996,8 +5998,15 @@ internal sealed class AstLowerer
             LowerExpression(call.Arguments[0]));
     }
 
+    private IrOperand LowerHttpCreateServer(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 1, "http.createServer");
+        return EmitFsSpecialCall("$nodeHttpCreateServer", LowerExpression(call.Arguments[0]));
+    }
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported) => (module, imported) switch
     {
+        ("http", "createServer") => LowerHttpCreateServer(call),
         ("fs", _) => LowerFsCall(call, imported),
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
         ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),

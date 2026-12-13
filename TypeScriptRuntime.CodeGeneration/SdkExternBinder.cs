@@ -56,6 +56,38 @@ public sealed class SdkExternBinder
         ["GetEnvironmentVariableW"] = ("kernel32.dll", "GetEnvironmentVariableW"),
         ["snprintf"] = ("msvcrt.dll", "_snprintf"), // ucrtbase has no plain snprintf export
         ["strtod"] = ("ucrtbase.dll", "strtod"),
+        // Winsock (TR-054): http server/client socket layer.
+        ["WSAStartup"] = ("ws2_32.dll", "WSAStartup"),
+        ["WSACleanup"] = ("ws2_32.dll", "WSACleanup"),
+        ["socket"] = ("ws2_32.dll", "socket"),
+        ["bind"] = ("ws2_32.dll", "bind"),
+        ["listen"] = ("ws2_32.dll", "listen"),
+        ["accept"] = ("ws2_32.dll", "accept"),
+        ["closesocket"] = ("ws2_32.dll", "closesocket"),
+        ["shutdown"] = ("ws2_32.dll", "shutdown"),
+        ["setsockopt"] = ("ws2_32.dll", "setsockopt"),
+        ["getsockname"] = ("ws2_32.dll", "getsockname"),
+        ["select"] = ("ws2_32.dll", "select"),
+        ["recv"] = ("ws2_32.dll", "recv"),
+        ["send"] = ("ws2_32.dll", "send"),
+        ["connect"] = ("ws2_32.dll", "connect"),
+        ["WSAGetLastError"] = ("ws2_32.dll", "WSAGetLastError"),
+        ["getaddrinfo"] = ("ws2_32.dll", "getaddrinfo"),
+        ["freeaddrinfo"] = ("ws2_32.dll", "freeaddrinfo"),
+        ["inet_addr"] = ("ws2_32.dll", "inet_addr"),
+        ["inet_ntop"] = ("ws2_32.dll", "inet_ntop"),
+        // WinHTTP (TR-056): https client transport.
+        ["WinHttpOpen"] = ("winhttp.dll", "WinHttpOpen"),
+        ["WinHttpConnect"] = ("winhttp.dll", "WinHttpConnect"),
+        ["WinHttpOpenRequest"] = ("winhttp.dll", "WinHttpOpenRequest"),
+        ["WinHttpSendRequest"] = ("winhttp.dll", "WinHttpSendRequest"),
+        ["WinHttpReceiveResponse"] = ("winhttp.dll", "WinHttpReceiveResponse"),
+        ["WinHttpReadData"] = ("winhttp.dll", "WinHttpReadData"),
+        ["WinHttpWriteData"] = ("winhttp.dll", "WinHttpWriteData"),
+        ["WinHttpCloseHandle"] = ("winhttp.dll", "WinHttpCloseHandle"),
+        ["WinHttpQueryHeaders"] = ("winhttp.dll", "WinHttpQueryHeaders"),
+        ["WinHttpCrackUrl"] = ("winhttp.dll", "WinHttpCrackUrl"),
+        ["WinHttpSetTimeouts"] = ("winhttp.dll", "WinHttpSetTimeouts"),
     };
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;

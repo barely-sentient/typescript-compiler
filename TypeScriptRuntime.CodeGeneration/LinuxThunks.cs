@@ -46,9 +46,334 @@ internal static class LinuxThunks
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
         "snprintf" => Snprintf(),
+        "WSAStartup" => ZeroReturn(),
+        "WSACleanup" => ZeroReturn(),
+        "socket" => SockSyscall(41),
+        "bind" => SockSyscall(49),
+        "listen" => SockSyscall(50),
+        "shutdown" => SockSyscall(48),
+        "setsockopt" => SockSyscall(54, takeStackArg4: true),
+        "getsockname" => SockSyscall(51),
+        "accept" => AcceptThunk(),
+        "closesocket" => CloseSocketThunk(),
+        "recv" => RecvSendThunk(45),
+        "send" => RecvSendThunk(44),
+        "select" => SelectThunk(),
+        "inet_addr" => InetAddrThunk(),
+        "inet_ntop" => InetNtopThunk(),
         _ => throw new MachineCodeException(
             $"No Linux syscall thunk for extern '{externName}' (TR-049 supports a fixed Win32-shaped surface)."),
     };
+
+    /// <summary>Win64-to-syscall argument shuffle (before any push):
+    /// rdi=rcx, rsi=rdx, rdx=r8, r10=r9, optional stack args into r8/r9.</summary>
+    private static void EmitWin64Shuffle(ThunkWriter w, bool takeStackArg4 = false, bool takeStackArg5 = false)
+    {
+        w.MovRegReg(RDI, RCX);
+        w.MovRegReg(RSI, RDX);
+        w.MovRegReg(RDX, R8);
+        w.MovRegReg(R10, R9);
+        if (takeStackArg4) w.MovRegMem(R8, RSP, 40);
+        if (takeStackArg5) w.MovRegMem(R9, RSP, 48);
+    }
+
+    private static byte[] ZeroReturn()
+    {
+        var w = new ThunkWriter();
+        w.XorReg32(RAX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>Plain socket syscall with Winsock error normalization
+    /// (negative errno becomes SOCKET_ERROR -1).</summary>
+    private static byte[] SockSyscall(int nr, bool takeStackArg4 = false)
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        EmitWin64Shuffle(w, takeStackArg4);
+        w.MovRegImm32(RAX, nr);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xD, ok);                      // jge ok
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        w.Mark(ok);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] AcceptThunk()
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        w.MovRegReg(RDI, RCX);
+        w.XorReg32(RSI);                     // addr NULL
+        w.XorReg32(RDX);                     // addrlen NULL
+        w.XorReg32(R10);                     // flags 0 (accept4)
+        w.MovRegImm32(RAX, 288);             // accept4
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xD, ok);                      // jge ok
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        w.Mark(ok);
+        w.Ret();
+        return w.Build();
+    }
+
+    private static byte[] CloseSocketThunk()
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        w.MovRegReg(RDI, RCX);
+        w.MovRegImm32(RAX, SysClose);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xD, ok);                      // jge ok (rax=0)
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        w.Mark(ok);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>recv(45)/send(44) via recvfrom/sendto with NULL peer args.</summary>
+    private static byte[] RecvSendThunk(int nr)
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        EmitWin64Shuffle(w, takeStackArg4: true, takeStackArg5: true);
+        w.XorReg32(R8);                      // src_addr NULL (overrides shuffle)
+        w.XorReg32(R9);                      // addrlen NULL
+        w.MovRegImm32(RAX, nr);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xD, ok);                      // jge ok (byte count incl. 0 EOF)
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        w.Mark(ok);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>select(0, readfds, NULL, NULL, timeout) bridge over poll(2):
+    /// translates the Winsock fd_set ({u32 count, SOCKET fds[]}) to pollfds,
+    /// polls, then compacts ready fds back into the fd_set.</summary>
+    private static byte[] SelectThunk()
+    {
+        var w = new ThunkWriter();
+        string built = w.NewLabel(), buildLoop = w.NewLabel(), pollCall = w.NewLabel();
+        string msNeg1 = w.NewLabel(), rebuild = w.NewLabel(), rebLoop = w.NewLabel(), rebNext = w.NewLabel();
+        string done = w.NewLabel(), errRet = w.NewLabel();
+        w.MovRegMem(R14, RSP, 40);           // timeout ptr (stack arg 4) before pushes
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14); w.Push(R15);
+        w.SubRegImm(RSP, 520);
+        w.MovRegReg(RBX, RDX);               // readfds
+        w.MovRegMem32(R12, RBX, 0);          // count
+        w.MovRegReg(RSI, RBX);
+        w.AddRegImm(RSI, 8);                 // fd cursor
+        w.MovRegReg(RDI, RSP);               // pollfds cursor
+        w.MovRegReg(RCX, R12);               // remaining
+        w.Mark(buildLoop);
+        w.TestSame(RCX);
+        w.Jcc(0x4, built);                   // je built
+        w.MovRegMem32(RAX, RSI, 0);          // fd (low dword)
+        w.MovMemReg32(RDI, 0, RAX);          // pollfd.fd
+        w.Emit(0x66, 0xC7, 0x47, 0x04, 0x01, 0x00); // mov word [rdi+4], POLLIN(1)
+        w.Emit(0x66, 0xC7, 0x47, 0x06, 0x00, 0x00); // mov word [rdi+6], 0 (revents)
+        w.AddRegImm(RSI, 8);
+        w.AddRegImm(RDI, 8);
+        w.DecReg(RCX);
+        w.Jmp(buildLoop);
+        w.Mark(built);
+        // timeout ms -> r15
+        w.CmpRegImm(R14, 0);
+        w.Jcc(0x4, msNeg1);                  // je msNeg1
+        w.MovRegMem(RAX, R14, 0);            // tv_sec
+        w.ImulRegImm32(RAX, 1000);
+        w.MovRegReg(R15, RAX);
+        w.MovRegMem(RAX, R14, 8);            // tv_usec
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 1000);
+        w.DivReg(RCX);
+        w.AddRegReg(R15, RAX);
+        w.Jmp(pollCall);
+        w.Mark(msNeg1);
+        w.MovRegImm32Sign(R15, -1);
+        w.Mark(pollCall);
+        w.MovRegReg(RDI, RSP);
+        w.MovRegReg(RSI, R12);
+        w.MovRegReg(RDX, R15);
+        w.MovRegImm32(RAX, 7);               // poll
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, errRet);                  // jl errRet (SOCKET_ERROR)
+        w.Jcc(0x4, done);                    // je done (timeout, rax=0)
+        w.Jmp(rebuild);
+        w.Mark(errRet);
+        w.MovRegImm32Sign(RAX, -1);
+        w.Jmp(done);
+        w.Mark(rebuild);
+        w.XorReg32(R13);                     // newcount
+        w.MovRegReg(RSI, RSP);               // pollfds cursor
+        w.MovRegReg(RDI, RBX);
+        w.AddRegImm(RDI, 8);                 // fd_array out cursor
+        w.MovRegReg(RCX, R12);               // remaining
+        string rebDone = w.NewLabel();
+        w.Mark(rebLoop);
+        w.TestSame(RCX);
+        w.Jcc(0x4, rebDone);                 // je rebDone (count in r13)
+        w.MovzxWordMem(RAX, RSI, 6);         // revents
+        w.TestSame(RAX);
+        w.Jcc(0x4, rebNext);                 // je rebNext
+        w.MovRegMem32(RAX, RSI, 0);          // fd
+        w.MovMemReg(RDI, 0, RAX);            // SOCKET store (8B)
+        w.AddRegImm(RDI, 8);
+        w.IncReg(R13);
+        w.Mark(rebNext);
+        w.AddRegImm(RSI, 8);
+        w.DecReg(RCX);
+        w.Jmp(rebLoop);
+        w.Mark(rebDone);
+        w.MovMemReg32(RBX, 0, R13);          // fd_set count = newcount
+        w.MovRegReg(RAX, R13);               // return ready count
+        w.Mark(done);
+        w.AddRegImm(RSP, 520);
+        w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>inet_addr(const char*): dotted-quad parse to network-order
+    /// u32, or INADDR_NONE (0xFFFFFFFF) on failure.</summary>
+    private static byte[] InetAddrThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), done = w.NewLabel();
+        string octetLoop = w.NewLabel(), octetDone = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13);
+        w.MovRegReg(RBX, RCX);               // cursor
+        w.XorReg32(R12);                     // result accumulator
+        w.MovRegImm32(R13, 4);               // octets remaining
+        w.Mark(octetLoop);
+        w.XorReg32(RDX);                     // octet value
+        string digitLoop = w.NewLabel(), digitAdv = w.NewLabel();
+        w.Mark(digitLoop);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, octetDone);               // jb octetDone
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x7, octetDone);               // ja octetDone
+        w.SubRegImm(RAX, '0');
+        w.ImulRegImm32(RDX, 10);
+        w.AddRegReg(RDX, RAX);
+        w.IncReg(RBX);
+        w.Jmp(digitLoop);
+        w.Mark(octetDone);
+        w.ShlRegImm(R12, 8);
+        w.OrRegReg(R12, RDX);
+        w.DecReg(R13);
+        w.Jcc(0x4, done);                    // je done (4 octets)
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '.');
+        w.Jcc(0x5, fail);                    // jne fail
+        w.IncReg(RBX);
+        w.Jmp(octetLoop);
+        w.Mark(fail);
+        w.MovRegImm32Sign(RAX, -1);          // INADDR_NONE
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(done);
+        w.MovRegReg(RAX, R12);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>inet_ntop(AF_INET, src4, dst, len): dotted-quad format into
+    /// dst (bounded by len), returns dst or NULL on wrong family.</summary>
+    private static byte[] InetNtopThunk()
+    {
+        var w = new ThunkWriter();
+        string badFam = w.NewLabel(), loop = w.NewLabel(), fmtLoop = w.NewLabel(), zeroDigit = w.NewLabel();
+        string writeDigits = w.NewLabel(), copyLoop = w.NewLabel(), fin = w.NewLabel(), done = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14);
+        w.SubRegImm(RSP, 32);
+        w.CmpRegImm(RCX, 2);                 // AF_INET
+        w.Jcc(0x5, badFam);                  // jne badFam
+        w.MovRegReg(RBX, RDX);               // src cursor
+        w.MovRegReg(R12, R8);                // dst cursor
+        w.MovRegImm32(R13, 4);               // octets left
+        w.MovRegReg(R14, R9);                // len remaining
+        w.MovMemReg(RSP, 24, R8);            // save dst base at [rsp+24]
+        w.Mark(loop);
+        w.MovzxByteMem(RAX, RBX, 0);         // octet value
+        w.IncReg(RBX);
+        // Format rax decimal reversed into temp ending at rsp+8.
+        w.MovRegReg(RSI, RSP);
+        w.AddRegImm(RSI, 8);                 // temp end
+        w.TestSame(RAX);
+        w.Jcc(0x4, zeroDigit);               // je zeroDigit
+        w.Mark(fmtLoop);
+        w.TestSame(RAX);
+        w.Jcc(0x4, writeDigits);             // je writeDigits
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 10);
+        w.DivReg(RCX);                       // rax=quot, rdx=rem
+        w.Emit(0x80, 0xC2, (byte)'0');       // add dl, '0'
+        w.DecReg(RSI);
+        w.MovByteMemReg(RSI, 0, RDX);
+        w.Jmp(fmtLoop);
+        w.Mark(zeroDigit);
+        w.DecReg(RSI);
+        w.MovRegImm32(RAX, '0');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.Mark(writeDigits);
+        // rcx = (rsp+8) - rsi  (digit count)
+        w.MovRegReg(RCX, RSP);
+        w.AddRegImm(RCX, 8);
+        w.SubRegReg(RCX, RSI);
+        w.Mark(copyLoop);
+        w.TestSame(RCX);
+        w.Jcc(0x4, fin);                     // je fin (digits copied)
+        w.CmpRegImm(R14, 0);
+        w.Jcc(0xE, fin);                     // jle fin (dst full)
+        w.MovzxByteMem(RAX, RSI, 0);
+        w.MovByteMemReg(R12, 0, RAX);
+        w.IncReg(RSI);
+        w.IncReg(R12);
+        w.DecReg(R14);
+        w.DecReg(RCX);
+        w.Jmp(copyLoop);
+        w.Mark(fin);
+        w.DecReg(R13);
+        w.Jcc(0x4, done);                    // je done (all octets)
+        w.CmpRegImm(R14, 0);
+        w.Jcc(0xE, done);                    // jle done (no room for dot)
+        w.MovRegImm32(RAX, '.');
+        w.MovByteMemReg(R12, 0, RAX);
+        w.IncReg(R12);
+        w.DecReg(R14);
+        w.Jmp(loop);
+        w.Mark(done);
+        w.CmpRegImm(R14, 0);
+        string skipNul = w.NewLabel();
+        w.Jcc(0xE, skipNul);                 // jle skipNul
+        w.XorReg32(RAX);
+        w.MovByteMemReg(R12, 0, RAX);        // NUL-terminate
+        w.Mark(skipNul);
+        w.MovRegMem(RAX, RSP, 24);           // return dst base
+        w.AddRegImm(RSP, 32);
+        w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(badFam);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.XorReg32(RAX);
+        w.Ret();
+        return w.Build();
+    }
 
     private static byte[] VirtualAlloc()
     {
@@ -1685,6 +2010,12 @@ internal static class LinuxThunks
         {
             Rex(true, src >= 8, dst >= 8);
             Emit(0x21, ModRm(3, src, dst));
+        }
+
+        public void OrRegReg(int dst, int src)
+        {
+            Rex(true, src >= 8, dst >= 8);
+            Emit(0x09, ModRm(3, src, dst));
         }
 
         public void AddRegReg(int dst, int src)
