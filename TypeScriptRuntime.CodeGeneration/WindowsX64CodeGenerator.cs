@@ -1654,16 +1654,43 @@ public sealed class WindowsX64CodeGenerator
             // dynamic-property map head and prototype pointer (TR-037).
             int totalSize = 16 + layout.Capacity * 8 + (layout.IsArray ? 0 : 16);
 
-            EmitXor32(Rcx);                                                              // rcx = 0 (lpAddress)
-            EmitMovRegImm64(Rdx, totalSize);                                           // rdx = size
-            Emit(0x41, 0xB8); EmitInt32(0x3000);                                       // r8d = MEM_COMMIT|MEM_RESERVE
-            Emit(0x41, 0xB9); EmitInt32(0x40);                                         // r9d = PAGE_READWRITE
-            EmitCallVirtualAllocRaw();
+            if (layout.IsArray)
+            {
+                // Reserve-backed array (residual cleanup): reserve the growth
+                // arena up front, commit only the pages the initial capacity
+                // needs. Growth commits more pages in place (header[8] negated
+                // marks reserved blocks), so aliases never stale.
+                EmitXor32(Rcx);
+                EmitMovRegImm64(Rdx, 16 + ArrayReserveElems * 8);
+                Emit(0x41, 0xB8); EmitInt32(0x2000);                                   // r8d = MEM_RESERVE
+                Emit(0x41, 0xB9); EmitInt32(0x01);                                     // r9d = PAGE_NOACCESS
+                EmitCallVirtualAllocRaw();
+                EmitMovMemFromReg(ArrObjSlot, Rax);
+                EmitMovRegImm64(Rdx, layout.Capacity);
+                Emit(0x48, 0xC1, 0xE2, 0x03);                                          // shl rdx, 3
+                Emit(0x48, 0x83, 0xC2, 0x10);                                          // add rdx, 16
+                Emit(0x48, 0x81, 0xC2); EmitInt32(4095);                               // add rdx, 4095
+                Emit(0x48, 0x81, 0xE2); EmitInt32(-4096);                              // and rdx, -4096
+                EmitMovRegFromMem(Rcx, ArrObjSlot);
+                Emit(0x41, 0xB8); EmitInt32(0x1000);                                   // r8d = MEM_COMMIT
+                Emit(0x41, 0xB9); EmitInt32(0x04);                                     // r9d = PAGE_READWRITE
+                EmitCallVirtualAllocRaw();
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+            }
+            else
+            {
+                EmitXor32(Rcx);                                                        // rcx = 0 (lpAddress)
+                EmitMovRegImm64(Rdx, totalSize);                                       // rdx = size
+                Emit(0x41, 0xB8); EmitInt32(0x3000);                                   // r8d = MEM_COMMIT|MEM_RESERVE
+                Emit(0x41, 0xB9); EmitInt32(0x40);                                     // r9d = PAGE_READWRITE
+                EmitCallVirtualAllocRaw();
+            }
 
             Emit(0x48, 0xC7, 0x00); EmitInt32(headerCount);                            // mov qword [rax], count
             // Zero-field objects report capacity 1 so they never look like empty
             // strings to the dynamic-lookup guard (header[8] == 2*header[0]).
-            int headerCapacity = layout.IsArray ? layout.Capacity : Math.Max(1, layout.Capacity);
+            // Reserved arrays store the negated capacity as their marker.
+            int headerCapacity = layout.IsArray ? -layout.Capacity : Math.Max(1, layout.Capacity);
             Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32(headerCapacity);                   // mov qword [rax+8], capacity
             // Class instances: proto slot = prototype object from the class cell,
             // lazily allocating and publishing it when still null (TR-037).
@@ -6125,6 +6152,10 @@ public sealed class WindowsX64CodeGenerator
         private int StrReplSlot => SlotOffset("$strRepl");
 
         // ---------- array library (TR-039) ----------
+        /// <summary>Elements covered by an array's reserve-commit arena; beyond
+        /// this, growth falls back to reallocating (pointer changes).</summary>
+        private const int ArrayReserveElems = 65536;
+
         private int ArrObjSlot => SlotOffset("$arrObj");
         private int ArrIdxSlot => SlotOffset("$arrIdx");
         private int ArrAccSlot => SlotOffset("$arrAcc");
@@ -6527,12 +6558,44 @@ public sealed class WindowsX64CodeGenerator
             string growLabel = NewLocalLabel("arr-grow-loop");
             string haveCapLabel = NewLocalLabel("arr-grow-havecap");
             string set16Label = NewLocalLabel("arr-grow-16");
+            string absCapLabel = NewLocalLabel("arr-grow-abscap");
+            string reallocLabel = NewLocalLabel("arr-grow-realloc");
+            // Absolute capacity (header[8] is negated on reserve-backed arrays).
             EmitMovRegFromMem(Rax, ArrObjSlot);
-            EmitMovRegFromMemDisp(Rcx, Rax, 8);          // capacity
-            EmitMovRegFromMem(Rdx, ArrTmp2Slot);         // required
-            EmitRegReg(0x39, Rcx, Rdx);                  // cmp cap, required
-            EmitJccLocal(0x3, doneLabel);                // jae done
-            EmitMovRegFromMemDisp(Rax, Rax, 8);          // rax = cap
+            EmitMovRegFromMemDisp(Rax, Rax, 8);          // raw capacity
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x9, absCapLabel);              // jns absCap (exact alloc)
+            Emit(0x48, 0xF7, 0xD8);                      // neg rax
+            MarkLocalLabel(absCapLabel);
+            EmitMovMemFromReg(ArrGrowCapSlot, Rax);      // absCap parked
+            EmitMovRegFromMem(Rcx, ArrTmp2Slot);         // required
+            EmitRegReg(0x39, Rax, Rcx);                  // cmp absCap, required
+            EmitJccLocal(0x3, doneLabel);                // jae done (fits)
+            // Reserved arrays grow in place by committing more pages.
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 8);          // raw capacity again
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0xD, reallocLabel);             // jge realloc (exact alloc)
+            EmitMovRegFromMem(Rax, ArrTmp2Slot);         // required
+            EmitMovRegImm64(Rcx, ArrayReserveElems);
+            EmitRegReg(0x39, Rax, Rcx);                  // cmp required, reserve
+            EmitJccLocal(0x7, reallocLabel);             // ja realloc (beyond reserve)
+            EmitMovRegFromMem(Rdx, ArrTmp2Slot);
+            Emit(0x48, 0xC1, 0xE2, 0x03);                // shl rdx, 3
+            Emit(0x48, 0x83, 0xC2, 0x10);                // add rdx, 16
+            Emit(0x48, 0x81, 0xC2); EmitInt32(4095);     // add rdx, 4095
+            Emit(0x48, 0x81, 0xE2); EmitInt32(-4096);    // and rdx, -4096
+            EmitMovRegFromMem(Rcx, ArrObjSlot);
+            Emit(0x41, 0xB8); EmitInt32(0x1000);         // MEM_COMMIT
+            Emit(0x41, 0xB9); EmitInt32(0x04);           // PAGE_READWRITE
+            EmitCallVirtualAllocRaw();
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrTmp2Slot);
+            Emit(0x48, 0xF7, 0xD9);                      // neg rcx
+            EmitMovMemDispFromReg(8, Rax, Rcx);          // header[8] = -required
+            EmitJmp(doneLabel);
+            MarkLocalLabel(reallocLabel);
+            EmitMovRegFromMem(Rax, ArrGrowCapSlot);      // rax = absCap
             EmitRegReg(0x85, Rax, Rax);
             EmitJccLocal(0x5, growLabel);                // jne growLoop (cap > 0)
             EmitJmp(set16Label);
@@ -6602,6 +6665,36 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegImm64(Rcx, 16);
             MarkLocalLabel(capOkLabel);
             EmitMovMemFromReg(ArrGrowCapSlot, Rcx);
+            // Reserve-backed when the clamped capacity fits the arena (see EmitAllocate).
+            string exactLabel = NewLocalLabel("arr-cap-exact");
+            string reserveDoneLabel = NewLocalLabel("arr-cap-reservedone");
+            EmitMovRegImm64(Rax, ArrayReserveElems);
+            EmitRegReg(0x39, Rcx, Rax);                  // cmp cap, reserveElems
+            EmitJccLocal(0x7, exactLabel);               // ja exact (cap > reserve)
+            EmitXor32(Rcx);
+            EmitMovRegImm64(Rdx, 16 + ArrayReserveElems * 8);
+            Emit(0x41, 0xB8); EmitInt32(0x2000);         // MEM_RESERVE
+            Emit(0x41, 0xB9); EmitInt32(0x01);           // PAGE_NOACCESS
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(ArrNewSlot, Rax);          // park base (ArrObjSlot holds the receiver)
+            EmitMovRegFromMem(Rdx, ArrGrowCapSlot);
+            Emit(0x48, 0xC1, 0xE2, 0x03);                // shl rdx, 3
+            Emit(0x48, 0x83, 0xC2, 0x10);                // add rdx, 16
+            Emit(0x48, 0x81, 0xC2); EmitInt32(4095);
+            Emit(0x48, 0x81, 0xE2); EmitInt32(-4096);
+            EmitMovRegFromMem(Rcx, ArrNewSlot);
+            Emit(0x41, 0xB8); EmitInt32(0x1000);         // MEM_COMMIT
+            Emit(0x41, 0xB9); EmitInt32(0x04);           // PAGE_READWRITE
+            EmitCallVirtualAllocRaw();
+            EmitMovRegFromMem(Rax, ArrNewSlot);
+            EmitXor32(Rcx);
+            EmitMovMemDispFromReg(0, Rax, Rcx);          // length = 0
+            EmitMovRegFromMem(Rcx, ArrGrowCapSlot);
+            Emit(0x48, 0xF7, 0xD9);                      // neg rcx
+            EmitMovMemDispFromReg(8, Rax, Rcx);          // capacity (negated = reserved)
+            EmitJmp(reserveDoneLabel);
+            MarkLocalLabel(exactLabel);
+            EmitMovRegFromMem(Rcx, ArrGrowCapSlot);
             Emit(0x48, 0xC1, 0xE1, 0x03);                // shl rcx, 3
             Emit(0x48, 0x83, 0xC1, 0x10);                // add rcx, 16
             EmitRegReg(0x89, Rdx, Rcx);                  // mov rdx, rcx (size)
@@ -6613,6 +6706,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemDispFromReg(0, Rax, Rcx);          // length = 0
             EmitMovRegFromMem(Rcx, ArrGrowCapSlot);
             EmitMovMemDispFromReg(8, Rax, Rcx);          // capacity
+            MarkLocalLabel(reserveDoneLabel);
         }
 
         private void EmitArrayPush(IrInstruction instruction, IrOperand objOperand, int resultOffset)

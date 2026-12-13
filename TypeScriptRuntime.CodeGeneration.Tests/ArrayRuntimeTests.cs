@@ -53,6 +53,25 @@ public class ArrayRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-039-A")]
+    public void AliasedArrayGrowthPreservesIdentity()
+    {
+        var image = Compile("""
+            function run() {
+                const a = [1];
+                const b = a;
+                let i = 0;
+                while (i < 200) { b.push(i); i += 1; }
+                return a.length * 100000 + a[200] * 1000 + a[1];
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // growth commits in place: alias a sees all 200 pushes (a[200]=199, a[1]=0)
+        Assert.Equal(20299000, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-039-B")]
     public void MapFilterReduceProduceExpectedValues()
     {
