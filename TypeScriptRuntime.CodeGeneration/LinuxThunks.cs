@@ -42,6 +42,8 @@ internal static class LinuxThunks
         "FindFirstFileW" => FindFirstFileW(),
         "FindNextFileW" => FindNextFileW(),
         "FindClose" => FindClose(),
+        "GetTickCount64" => GetTickCount64(),
+        "Sleep" => SleepThunk(),
         _ => throw new MachineCodeException(
             $"No Linux syscall thunk for extern '{externName}' (TR-049 supports a fixed Win32-shaped surface)."),
     };
@@ -1021,6 +1023,52 @@ internal static class LinuxThunks
         return w.Build();
     }
 
+    /// <summary>GetTickCount64: milliseconds from clock_gettime(CLOCK_MONOTONIC).</summary>
+    private static byte[] GetTickCount64()
+    {
+        var w = new ThunkWriter();
+        w.Push(RBX);
+        w.SubRegImm(RSP, 32);
+        w.MovRegImm32(RDI, 1);               // CLOCK_MONOTONIC
+        w.MovRegReg(RSI, RSP);
+        w.MovRegImm32(RAX, 228);             // clock_gettime
+        w.Syscall();
+        w.MovRegMem(RAX, RSP, 0);            // tv_sec
+        w.ImulRegImm32(RAX, 1000);
+        w.MovRegReg(RBX, RAX);               // sec*1000
+        w.MovRegMem(RAX, RSP, 8);            // tv_nsec
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 1000000);
+        w.DivReg(RCX);                       // rax = nsec / 1e6
+        w.AddRegReg(RAX, RBX);
+        w.AddRegImm(RSP, 32);
+        w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>Sleep(ms): nanosleep({ms/1000, (ms%1000)*1e6}, NULL).</summary>
+    private static byte[] SleepThunk()
+    {
+        var w = new ThunkWriter();
+        w.SubRegImm(RSP, 32);
+        w.MovRegReg(RAX, RCX);               // ms
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 1000);
+        w.DivReg(RCX);                       // rax=sec, rdx=rem
+        w.MovMemReg(RSP, 0, RAX);            // tv_sec
+        w.MovRegReg(RAX, RDX);
+        w.ImulRegImm32(RAX, 1000000);
+        w.MovMemReg(RSP, 8, RAX);            // tv_nsec
+        w.MovRegReg(RDI, RSP);
+        w.XorReg32(RSI);
+        w.MovRegImm32(RAX, 35);              // nanosleep
+        w.Syscall();
+        w.AddRegImm(RSP, 32);
+        w.Ret();
+        return w.Build();
+    }
+
     private static byte[] FindClose()
     {
         var w = new ThunkWriter();
@@ -1302,6 +1350,21 @@ internal static class LinuxThunks
         {
             Rex(true, dst64 >= 8, src32 >= 8);
             Emit(0x63, ModRm(3, dst64, src32));
+        }
+
+        /// <summary>imul reg, reg, imm32 (sign-extended).</summary>
+        public void ImulRegImm32(int reg, int imm)
+        {
+            Rex(true, false, reg >= 8);
+            Emit(0x69, ModRm(3, reg, reg));
+            Disp32(imm);
+        }
+
+        /// <summary>div reg (unsigned 128/64 divide via rdx:rax).</summary>
+        public void DivReg(int reg)
+        {
+            Rex(true, false, reg >= 8);
+            Emit(0xF7, ModRm(3, 6, reg));
         }
     }
 }

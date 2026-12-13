@@ -219,6 +219,21 @@ public class ElfEmissionTests
     }
 
     [Fact]
+    [SpecificationTest("TR-049-G")]
+    public void TimerProgramEmitsClockAndSleepThunks()
+    {
+        var image = new LinuxX64Backend().Compile(Lower("setTimeout(() => { console.log(\"tick\"); }, 1);"));
+
+        Assert.Contains("$thunk$GetTickCount64", image.FunctionOffsets.Keys);
+        Assert.Contains("$thunk$Sleep", image.FunctionOffsets.Keys);
+        // clock_gettime (228) in GetTickCount64; nanosleep (35) in Sleep.
+        Assert.True(ThunkBytes(image, "$thunk$GetTickCount64")
+            .IndexOf(new byte[] { 0xB8, 0xE4, 0x00, 0x00, 0x00 }) >= 0, "clock_gettime nr");
+        Assert.True(ThunkBytes(image, "$thunk$Sleep")
+            .IndexOf(new byte[] { 0xB8, 0x23, 0x00, 0x00, 0x00 }) >= 0, "nanosleep nr");
+    }
+
+    [Fact]
     [SpecificationTest("TR-049-C")]
     public void UnknownLinuxExternFailsNamingIt()
     {
