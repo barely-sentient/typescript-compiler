@@ -181,6 +181,33 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldsInsideForOfOverArray()
+    {
+        var image = Compile("""
+            function* g() { let s = 0; for (const v of [5, 6, 7]) { yield v * 2; s += v; } yield s; }
+            function* inner() { yield 3; yield 4; }
+            function* outer() { for (const v of inner()) { yield v + 10; } }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const d = it.next();
+                const it2 = outer();
+                const p = it2.next();
+                const q = it2.next();
+                return a.value * 10000000 + b.value * 1000000 + c.value * 100000 + d.value * 100
+                    + p.value * 10000 + q.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // g: 10,12,14,18 -> 113401800; outer: 13,14 -> 130014; total:
+        Assert.Equal(113401800 + 130014, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void YieldStarDelegatesAndCapturesReturnValue()
     {
         var image = Compile("""

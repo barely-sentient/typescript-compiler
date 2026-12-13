@@ -325,6 +325,7 @@ internal sealed class AstLowerer
         {
             if (!IsAsyncFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
             if (IsGeneratorFunctionLike(fnNode)) continue; // handled by generator segmentation below
+            var delegateTempsBefore = new HashSet<string>(_delegateTemps);
             var linearPlan = TryPlanAsyncSegments(blk);
             bool cfgPlan = linearPlan is null
                 && TryPlanControlFlowSegments(blk, includeAwait: true, includeYield: false) is not null;
@@ -333,6 +334,13 @@ internal sealed class AstLowerer
             string field = $"$asyncResult@{fnNode.Token.Start}";
             _heapSlots.Add(field);
             AddOwnSynthetic(fnNode, field);
+            foreach (string t in _delegateTemps)
+            {
+                if (delegateTempsBefore.Contains(t)) continue;
+                string f = "$" + t;
+                _heapSlots.Add(f);
+                AddOwnSynthetic(fnNode, f);
+            }
             // `this` travels in a heap field too: segments are invoked by
             // promise machinery with only the awaited value (residual cleanup).
             string thisField = $"$asyncThis@{fnNode.Token.Start}";
@@ -1665,10 +1673,10 @@ internal sealed class AstLowerer
                                         ? new AwaitExpressionNode(tok,
                                             new CallExpressionNode(tok,
                                                 new MemberExpressionNode(tok, tempId, "next", null, false, false),
-                                                [sentId], null, false))
+                                                [sentId], [], false))
                                         : new CallExpressionNode(tok,
                                             new MemberExpressionNode(tok, tempId, "next", null, false, false),
-                                            [sentId], null, false))]),
+                                            [sentId], [], false))]),
                             new IfStatementNode(tok,
                                 new MemberExpressionNode(tok, stepId, "done", null, false, false),
                                 new BlockNode(tok, [
@@ -1683,6 +1691,76 @@ internal sealed class AstLowerer
                 };
                 foreach (AstNode stmt in prelude) ProcessStmt(stmt);
                 return resId;
+            }
+
+            /// <summary>For-of desugaring for bodies carrying suspensions
+            /// (residual cleanup): arrays/strings become an indexed for loop,
+            /// generators an explicit next() loop — both then segment
+            /// through the ordinary loop machinery above.</summary>
+            void EmitForOfDesugar(ForOfStatementNode forOf)
+            {
+                int n = delegateCounter++;
+                string tempName = "delegateTemp" + n;
+                string stepName = "delegateStep" + n;
+                string idxName = "delegateIdx" + n;
+                _delegateTemps.Add(tempName);
+                _delegateTemps.Add(stepName);
+                _delegateTemps.Add(idxName);
+                Token tok = forOf.Token;
+                var tempId = new IdentifierNode(tok, tempName);
+                var stepId = new IdentifierNode(tok, stepName);
+                var idxId = new IdentifierNode(tok, idxName);
+
+                AstNode DeclareLeft(AstNode valueExpr)
+                {
+                    if (forOf.Left is VariableDeclarationNode vd && vd.Declarations.Count == 1)
+                    {
+                        VariableDeclaratorNode d0 = vd.Declarations[0];
+                        return new VariableDeclarationNode(tok, vd.DeclarationKind,
+                            [new VariableDeclaratorNode(d0.Token, d0.Name, d0.Type, valueExpr)]);
+                    }
+                    return new ExpressionStatementNode(tok,
+                        new AssignmentExpressionNode(tok, TokenKind.Assign, forOf.Left, valueExpr));
+                }
+
+                var prelude = new List<AstNode>
+                {
+                    new VariableDeclarationNode(tok, TokenKind.KeywordConst,
+                        [new VariableDeclaratorNode(tok, tempId, null, forOf.Right)]),
+                };
+                if (IsGeneratorIterable(forOf.Right))
+                {
+                    prelude.Add(new VariableDeclarationNode(tok, TokenKind.KeywordLet,
+                        [new VariableDeclaratorNode(tok, stepId, null, new LiteralNode(tok, LiteralKind.Null, "undefined"))]));
+                    AstNode nextCall = new CallExpressionNode(tok,
+                        new MemberExpressionNode(tok, tempId, "next", null, false, false), [], [], false);
+                    if (forOf.IsAwait) nextCall = new AwaitExpressionNode(tok, nextCall);
+                    prelude.Add(new WhileStatementNode(tok,
+                        new LiteralNode(tok, LiteralKind.True, "true"),
+                        new BlockNode(tok, [
+                            new ExpressionStatementNode(tok, new AssignmentExpressionNode(tok, TokenKind.Assign, stepId, nextCall)),
+                            new IfStatementNode(tok,
+                                new MemberExpressionNode(tok, stepId, "done", null, false, false),
+                                new BlockNode(tok, [new BreakStatementNode(tok, null)]),
+                                null),
+                            DeclareLeft(new MemberExpressionNode(tok, stepId, "value", null, false, false)),
+                            forOf.Body,
+                        ])));
+                }
+                else
+                {
+                    AstNode indexExpr = new MemberExpressionNode(tok, tempId, null, idxId, true, false);
+                    if (forOf.IsAwait) indexExpr = new AwaitExpressionNode(tok, indexExpr);
+                    prelude.Add(new ForStatementNode(tok,
+                        new VariableDeclarationNode(tok, TokenKind.KeywordLet,
+                            [new VariableDeclaratorNode(tok, idxId, null, new LiteralNode(tok, LiteralKind.Numeric, "0"))]),
+                        new BinaryExpressionNode(tok, TokenKind.LessThan, idxId,
+                            new MemberExpressionNode(tok, tempId, "length", null, false, false)),
+                        new AssignmentExpressionNode(tok, TokenKind.Assign, idxId,
+                            new BinaryExpressionNode(tok, TokenKind.Plus, idxId, new LiteralNode(tok, LiteralKind.Numeric, "1"))),
+                        new BlockNode(tok, [DeclareLeft(indexExpr), forOf.Body])));
+                }
+                foreach (AstNode stmt in prelude) ProcessStmt(stmt);
             }
 
             PlanSegment CloseCurrent(PlanEndKind kind)
@@ -2174,6 +2252,9 @@ internal sealed class AstLowerer
                         }
                         break;
                     }
+                    case ForOfStatementNode forOfStmt when ContainsSusp(forOfStmt):
+                        EmitForOfDesugar(forOfStmt);
+                        break;
                     case ForOfStatementNode or ForInStatementNode or TryStatementNode or SwitchStatementNode:
                         if (ContainsSusp(stmt)) throw new SegmentAbortException();
                         cur.Add(stmt);

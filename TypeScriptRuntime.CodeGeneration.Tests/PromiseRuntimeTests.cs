@@ -286,6 +286,47 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideForOfOverArrayAccumulates()
+    {
+        string output = TempPath("await-forof-array");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = 0; for (const v of [10, 20, 30]) {{ await Promise.resolve(1); s += v; }} fs.writeFileSync(\"{output}\", `${{s}}`); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("60", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void ForAwaitOverAsyncGeneratorWithAwaitInside()
+    {
+        string output = TempPath("forawait-gen");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    async function* src() { yield 4; yield 5; }\n" +
+                $"    (async () => {{ let s = 0; for await (const v of src()) {{ await Promise.resolve(1); s += v; }} fs.writeFileSync(\"{output}\", `${{s}}`); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("9", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {
