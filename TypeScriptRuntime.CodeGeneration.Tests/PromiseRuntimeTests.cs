@@ -467,6 +467,27 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void ReturnInsideSegmentedTryRunsFinallyAndResolves()
+    {
+        string output = TempPath("await-return-try");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    let s = \"\";\n" +
+                $"    (async () => {{ try {{ await Promise.resolve(1); s += \"A\"; return 42; }} finally {{ s += \"F\"; }} }})().then(v => {{ fs.writeFileSync(\"{output}\", `${{v}}:${{s}}`); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("42:AF", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {

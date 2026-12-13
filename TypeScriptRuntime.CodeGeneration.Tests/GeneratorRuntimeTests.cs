@@ -277,6 +277,31 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorReturnInsideTryAndCatchRunsFinally()
+    {
+        var image = Compile("""
+            function* g() { try { yield 1; return 42; } catch (e) { yield 9; } yield 3; }
+            function* h() { try { yield 1; throw 5; } catch (e) { return e + 1; } finally { yield 77; } yield 3; }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const it2 = h();
+                const p = it2.next();
+                const q = it2.next();
+                const r = it2.next();
+                return a.value * 1000000 + b.value * 10000 + (b.done ? 1000 : 0)
+                    + p.value * 100000 + q.value * 1000 + r.value * 10 + (r.done ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // g: yield 1, return 42 done. h: yield 1, finally yields 77, return 6 done.
+        Assert.Equal(1L * 1000000 + 42L * 10000 + 1000 + 1L * 100000 + 77L * 1000 + 6L * 10 + 1, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void GeneratorParametersSeedSegmentEnvironments()
     {
         var image = Compile("""

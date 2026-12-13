@@ -1606,6 +1606,10 @@ internal sealed class AstLowerer
     private sealed class CfgTryCtx
     {
         public List<PlanSegment> Segments { get; } = [];
+        public List<PlanSegment> Returns { get; } = [];
+        public string? ReturnTempName { get; set; }
+        public string? ReturnFlagName { get; set; }
+        public bool SuppressRegistration { get; set; }
     }
 
     private sealed class CfgLoopCtx(string? label, bool isLoop)
@@ -1646,6 +1650,7 @@ internal sealed class AstLowerer
             int delegateCounter = 0;
             int catchCounter = 0;
             string? pendingCatchTemp = null;
+            bool suppressTryRegistration = false;
             var tryContexts = new Stack<CfgTryCtx>();
 
             bool ContainsSusp(AstNode node)
@@ -1668,24 +1673,6 @@ internal sealed class AstLowerer
                     or ClassDeclarationNode or ClassExpressionNode)
                     return false;
                 return node.Children.Any(ContainsBreakContinue);
-            }
-
-            bool IsFunctionBoundary(AstNode node) => node is FunctionDeclarationNode or FunctionExpressionNode or ArrowFunctionExpressionNode
-                or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
-                or ClassDeclarationNode or ClassExpressionNode;
-
-            bool ContainsTryNode(AstNode node)
-            {
-                if (node is TryStatementNode) return true;
-                if (IsFunctionBoundary(node)) return false;
-                return node.Children.Any(ContainsTryNode);
-            }
-
-            bool ContainsReturnNode(AstNode node)
-            {
-                if (node is ReturnStatementNode) return true;
-                if (IsFunctionBoundary(node)) return false;
-                return node.Children.Any(ContainsReturnNode);
             }
 
             var loopContexts = new Stack<CfgLoopCtx>();
@@ -1877,7 +1864,15 @@ internal sealed class AstLowerer
                     seg.CatchTempName = pendingCatchTemp;
                     pendingCatchTemp = null;
                 }
-                if (tryContexts.Count > 0) tryContexts.Peek().Segments.Add(seg);
+                if (!suppressTryRegistration)
+                {
+                    foreach (CfgTryCtx ctx in tryContexts)
+                    {
+                        if (ctx.SuppressRegistration) continue;
+                        ctx.Segments.Add(seg);
+                        break;
+                    }
+                }
                 seg.Statements.AddRange(cur);
                 segments.Add(seg);
                 cur = new List<AstNode>();
@@ -2192,20 +2187,48 @@ internal sealed class AstLowerer
                     }
                     case ReturnStatementNode r:
                     {
+                        AstNode simpleArg;
                         if (includeYield && r.Argument is YieldExpressionNode { IsGenerator: true } ystar)
                         {
-                            IdentifierNode resId = EmitYieldStarPrelude(ystar);
-                            cur.Add(new ReturnStatementNode(r.Token, resId));
+                            simpleArg = EmitYieldStarPrelude(ystar);
                         }
                         else if (r.Argument is null)
                         {
-                            cur.Add(stmt);
+                            simpleArg = new LiteralNode(r.Token, LiteralKind.Null, "undefined");
                         }
                         else
                         {
                             var (pre, simple) = TransformExpr(r.Argument);
                             EmitPrefix(pre);
-                            cur.Add(new ReturnStatementNode(r.Token, simple));
+                            simpleArg = simple;
+                        }
+                        if (tryContexts.Count > 0)
+                        {
+                            // Return inside try/catch (P2.5): stash the value,
+                            // flag, and jump to the try-finally exit chain
+                            // (or the dedicated return segment without finally).
+                            CfgTryCtx retCtx = tryContexts.Peek();
+                            if (retCtx.ReturnTempName is null)
+                            {
+                                int rn = delegateCounter++;
+                                retCtx.ReturnTempName = "delegateRet" + body.Token.Start + "_" + rn;
+                                retCtx.ReturnFlagName = "delegateRetF" + body.Token.Start + "_" + rn;
+                                _delegateTemps.Add(retCtx.ReturnTempName);
+                                _delegateTemps.Add(retCtx.ReturnFlagName);
+                            }
+                            var retTempId = new IdentifierNode(r.Token, retCtx.ReturnTempName);
+                            var retFlagId = new IdentifierNode(r.Token, retCtx.ReturnFlagName);
+                            cur.Add(new VariableDeclarationNode(r.Token, TokenKind.KeywordConst,
+                                [new VariableDeclaratorNode(r.Token, retTempId, null, simpleArg)]));
+                            cur.Add(new ExpressionStatementNode(r.Token,
+                                new AssignmentExpressionNode(r.Token, TokenKind.Assign, retFlagId,
+                                    new LiteralNode(r.Token, LiteralKind.Numeric, "1"))));
+                            PlanSegment retSeg = CloseCurrent(PlanEndKind.Jump);
+                            retCtx.Returns.Add(retSeg);
+                        }
+                        else
+                        {
+                            cur.Add(new ReturnStatementNode(r.Token, simpleArg));
                         }
                         break;
                     }
@@ -2376,12 +2399,13 @@ internal sealed class AstLowerer
                         // segments carry a catch target; segment lowering
                         // wraps them in a handler shim that transfers the
                         // thrown value to the catch entry segment; the finally
-                        // block segments on both exits. Try/finally without
-                        // catch and returns in the try body abort.
+                        // block segments on both exits. Returns in try/catch
+                        // stash their value and jump through the finally
+                        // chain to a dedicated return segment (P2.5);
+                        // try/finally without catch still aborts.
                         if (tryStmt.Catch is null) throw new SegmentAbortException();
-                        if (ContainsReturnNode(tryStmt.Block)) throw new SegmentAbortException();
                         if (tryStmt.FinallyBlock is not null
-                            && (ContainsReturnNode(tryStmt.Catch.Body) || ContainsBreakContinue(tryStmt.Block) || ContainsBreakContinue(tryStmt.Catch.Body)))
+                            && (ContainsBreakContinue(tryStmt.Block) || ContainsBreakContinue(tryStmt.Catch.Body)))
                             throw new SegmentAbortException();
                         var tryCtx = new CfgTryCtx();
                         tryContexts.Push(tryCtx);
@@ -2401,24 +2425,59 @@ internal sealed class AstLowerer
                         }
                         string? prevPendingCatchTemp = pendingCatchTemp;
                         pendingCatchTemp = catchTempName;
+                        // Catch segments are not try segments (no shim), but
+                        // returns inside catch still route through finally:
+                        // keep the ctx on the stack with registration suppressed.
+                        tryCtx.SuppressRegistration = true;
+                        tryContexts.Push(tryCtx);
                         ProcessStmt(tryStmt.Catch.Body);
                         PlanSegment catchExit = CloseCurrent(PlanEndKind.Jump);
+                        tryContexts.Pop();
+                        tryCtx.SuppressRegistration = false;
                         pendingCatchTemp = prevPendingCatchTemp;
                         if (tryStmt.FinallyBlock is not null)
                         {
                             int finallySegIndex = segments.Count;
                             ProcessStmt(tryStmt.FinallyBlock);
                             PlanSegment finExit = CloseCurrent(PlanEndKind.Jump);
+                            int returnSegIndex = -1;
+                            if (tryCtx.Returns.Count > 0)
+                            {
+                                returnSegIndex = segments.Count;
+                                suppressTryRegistration = true;
+                                cur.Add(new ReturnStatementNode(tryStmt.Token,
+                                    new IdentifierNode(tryStmt.Token, tryCtx.ReturnTempName!)));
+                                CloseCurrent(PlanEndKind.Fallthrough);
+                                suppressTryRegistration = false;
+                                finExit.EndKind = PlanEndKind.CondJump;
+                                finExit.Cond = new BinaryExpressionNode(tryStmt.Token, TokenKind.NotEquals,
+                                    new IdentifierNode(tryStmt.Token, tryCtx.ReturnFlagName!),
+                                    new LiteralNode(tryStmt.Token, LiteralKind.Numeric, "0"));
+                                finExit.TrueTarget = returnSegIndex;
+                            }
                             int afterSeg = segments.Count;
                             normalExit.JumpTarget = finallySegIndex;
                             catchExit.JumpTarget = finallySegIndex;
-                            finExit.JumpTarget = afterSeg;
+                            if (finExit.EndKind == PlanEndKind.CondJump) finExit.FalseTarget = afterSeg;
+                            else finExit.JumpTarget = afterSeg;
+                            foreach (PlanSegment rs in tryCtx.Returns) rs.JumpTarget = finallySegIndex;
                         }
                         else
                         {
+                            int returnSegIndex = -1;
+                            if (tryCtx.Returns.Count > 0)
+                            {
+                                returnSegIndex = segments.Count;
+                                suppressTryRegistration = true;
+                                cur.Add(new ReturnStatementNode(tryStmt.Token,
+                                    new IdentifierNode(tryStmt.Token, tryCtx.ReturnTempName!)));
+                                CloseCurrent(PlanEndKind.Fallthrough);
+                                suppressTryRegistration = false;
+                            }
                             int afterSeg = segments.Count;
                             normalExit.JumpTarget = afterSeg;
                             catchExit.JumpTarget = afterSeg;
+                            foreach (PlanSegment rs in tryCtx.Returns) rs.JumpTarget = returnSegIndex;
                         }
                         break;
                     }
