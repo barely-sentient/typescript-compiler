@@ -367,6 +367,26 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideSwitchCaseInSegmentedAsync()
+    {
+        string output = TempPath("await-switch");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = 0; switch (2) {{ case 1: s = 1; break; case 2: await Promise.resolve(1); s = 22; break; default: s = 99; }} fs.writeFileSync(\"{output}\", `${{s}}`); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("22", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {

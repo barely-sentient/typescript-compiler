@@ -208,6 +208,48 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorParametersSeedSegmentEnvironments()
+    {
+        var image = Compile("""
+            function* g(x) { yield x; yield x + 1; }
+            function run() {
+                const it = g(42);
+                const a = it.next();
+                const b = it.next();
+                return a.value * 1000 + b.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(42043, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldsInsideSwitchWithFallthroughAndDefault()
+    {
+        var image = Compile("""
+            function* g(x) { switch (x) { case 1: yield 10; case 2: yield 20; break; default: yield 99; } yield 3; }
+            function* h(x) { switch (x) { case 1: yield 10; break; case 2: yield 20; break; default: yield 99; } yield 3; }
+            function run() {
+                const it = g(1);
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const it2 = h(7);
+                const p = it2.next();
+                const q = it2.next();
+                return a.value * 10000000 + b.value * 100000 + c.value * 1000 + p.value * 100 + q.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // g(1): fallthrough 10,20,3 ; h(7): default 99,3
+        Assert.Equal(10L * 10000000 + 20L * 100000 + 3L * 1000 + 99L * 100 + 3, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void GeneratorYieldsAndThrowsInsideTryCatch()
     {
         var image = Compile("""

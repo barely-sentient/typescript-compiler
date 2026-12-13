@@ -31,6 +31,10 @@ internal sealed class AstLowerer
         public List<BlockBuilder> Blocks { get; } = [new BlockBuilder("entry")];
         public BlockBuilder Current { get; private set; } = null!;
         public int RegisterCounter;
+        /// <summary>Instructions in block 0 exempt from heap-access rewriting
+        /// (environment-init prefix, per builder so segment builders cannot
+        /// clobber the entry function's exemption).</summary>
+        public int EntrySkipCount;
         private readonly Dictionary<string, int> _labelCounters = new(StringComparer.Ordinal);
 
         public void InitCurrent() => Current = Blocks[0];
@@ -168,7 +172,6 @@ internal sealed class AstLowerer
     private string[] _envFields = [];
     private readonly Dictionary<AstNode, int> _functionDepth = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<AstNode, List<SymbolDeclaration>> _ownCapturedByFunction = new(ReferenceEqualityComparer.Instance);
-    private int _entrySkipCount;
     // Synthetic prototype cells for class expressions and function-as-constructor
     // declarations (TR-037 completion): node -> env field name.
     private readonly Dictionary<AstNode, string> _syntheticProtoFieldByNode = new(ReferenceEqualityComparer.Instance);
@@ -473,7 +476,7 @@ internal sealed class AstLowerer
             _builder = new FunctionBuilder(synthetic, returnType: null);
             _builder.InitCurrent();
             _builder.Parameters.Add(new IrParameter("$this", "$this", null));
-            _entrySkipCount = 0;
+            _builder.EntrySkipCount = 0;
             if (classNode is not null)
             {
                 EmitEnvironmentInit(classNode, isMain: false);
@@ -497,7 +500,7 @@ internal sealed class AstLowerer
     {
         _builder = new FunctionBuilder("$main", returnType: null);
         _builder.InitCurrent();
-        _entrySkipCount = 0;
+        _builder.EntrySkipCount = 0;
         EmitEnvironmentInit(_context.Program, isMain: true);
         foreach (AstNode statement in _context.Program.Statements) LowerStatement(statement);
         FinishFunction();
@@ -520,7 +523,7 @@ internal sealed class AstLowerer
             case FunctionDeclarationNode function:
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
                 _builder.InitCurrent();
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(function, isMain: false);
                 // Function-as-constructor declarations receive `this` as a leading
                 // parameter, matching LowerCall(New)'s implicit this argument (TR-037).
@@ -532,7 +535,7 @@ internal sealed class AstLowerer
             case FunctionExpressionNode function:
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
                 _builder.InitCurrent();
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(function, isMain: false);
                 if (_functionCtors.Contains(function))
                     _builder.Parameters.Add(new IrParameter("$this", "$this", null));
@@ -542,7 +545,7 @@ internal sealed class AstLowerer
             case ArrowFunctionExpressionNode arrow:
                 _builder = new FunctionBuilder(name, SafeConvert(arrow.ReturnType));
                 _builder.InitCurrent();
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(arrow, isMain: false);
                 SetupParameters(arrow.Parameters);
                 LowerFunctionBody(arrow.IsAsync, () =>
@@ -555,7 +558,7 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
                 EmitSuperSlotSetup(ownerClass);
@@ -565,7 +568,7 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
                 EmitSuperSlotSetup(ownerClass);
@@ -575,7 +578,7 @@ internal sealed class AstLowerer
                 _builder = new FunctionBuilder(name, returnType: null);
                 _builder.InitCurrent();
                 _builder.Parameters.Add(new IrParameter("$this", "$this", null));
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(ctor, isMain: false);
                 SetupParameters(ctor.Parameters);
                 EmitSuperSlotSetup(ownerClass);
@@ -713,7 +716,7 @@ internal sealed class AstLowerer
     {
         if (!_needsClosures)
         {
-            _entrySkipCount = _builder.Current.Instructions.Count;
+            _builder.EntrySkipCount = _builder.Current.Instructions.Count;
             return;
         }
         // Emitted whenever closures are in play (even with an empty field
@@ -723,7 +726,7 @@ internal sealed class AstLowerer
         {
             IrOperand globalEnv = EmitFsSpecialCall("$envGlobal");
             _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$envSelf", Left = globalEnv });
-            _entrySkipCount = _builder.Current.Instructions.Count;
+            _builder.EntrySkipCount = _builder.Current.Instructions.Count;
             return;
         }
 
@@ -787,7 +790,7 @@ internal sealed class AstLowerer
         }
 
         _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$envSelf", Left = envOperand });
-        _entrySkipCount = _builder.Current.Instructions.Count;
+        _builder.EntrySkipCount = _builder.Current.Instructions.Count;
     }
 
     /// <summary>Rewrite loads/stores of heap-backed declarations (globals and
@@ -804,7 +807,7 @@ internal sealed class AstLowerer
             for (int i = 0; i < block.Instructions.Count; i++)
             {
                 IrInstruction instruction = block.Instructions[i];
-                bool skip = b == 0 && i < _entrySkipCount;
+                bool skip = b == 0 && i < _builder.EntrySkipCount;
                 if (!skip && instruction.Opcode == IrOpcode.LoadVariable
                     && instruction.Name is { } loadSlot && _heapSlots.Contains(loadSlot) && instruction.Result is not null)
                 {
@@ -2354,6 +2357,59 @@ internal sealed class AstLowerer
                         }
                         break;
                     }
+                    case SwitchStatementNode switchStmt when ContainsSusp(switchStmt):
+                    {
+                        // Switch segmentation (residual cleanup): discriminant
+                        // into a delegate temp, strict-equality condition
+                        // chain over all case tests in order, bodies with
+                        // fallthrough jumps; default is the no-match target.
+                        if (switchStmt.Cases.Count(c => c.Test is null) > 1) throw new SegmentAbortException();
+                        if (switchStmt.Cases.Any(c => c.Test is not null && ContainsSusp(c.Test))) throw new SegmentAbortException();
+                        string switchTempName = "delegateTemp" + delegateCounter++;
+                        _delegateTemps.Add(switchTempName);
+                        var (discPre, discSimple) = TransformExpr(switchStmt.Discriminant);
+                        EmitPrefix(discPre);
+                        var switchTempId = new IdentifierNode(switchStmt.Token, switchTempName);
+                        cur.Add(new VariableDeclarationNode(switchStmt.Token, TokenKind.KeywordConst,
+                            [new VariableDeclaratorNode(switchStmt.Token, switchTempId, null, discSimple)]));
+                        var switchCtx = new CfgLoopCtx(null, isLoop: false);
+                        loopContexts.Push(switchCtx);
+                        int caseCount = switchStmt.Cases.Count;
+                        var condSegs = new List<(int CaseIndex, PlanSegment Seg)>();
+                        for (int i = 0; i < caseCount; i++)
+                        {
+                            SwitchCaseNode kase = switchStmt.Cases[i];
+                            if (kase.Test is null) continue;
+                            PlanSegment cond = CloseCurrent(PlanEndKind.CondJump);
+                            cond.Cond = new BinaryExpressionNode(switchStmt.Token, TokenKind.StrictEquals, switchTempId, kase.Test);
+                            cond.FalseTarget = segments.Count;
+                            condSegs.Add((i, cond));
+                        }
+                        var bodyStarts = new List<int>();
+                        var fallSegs = new List<PlanSegment>();
+                        for (int i = 0; i < caseCount; i++)
+                        {
+                            bodyStarts.Add(segments.Count);
+                            foreach (AstNode caseStmt in switchStmt.Cases[i].Statements) ProcessStmt(caseStmt);
+                            fallSegs.Add(CloseCurrent(PlanEndKind.Jump));
+                        }
+                        loopContexts.Pop();
+                        int afterSeg = segments.Count;
+                        int defaultIdx = -1;
+                        for (int i = 0; i < caseCount; i++)
+                            if (switchStmt.Cases[i].Test is null) defaultIdx = i;
+                        int noMatchTarget = defaultIdx >= 0 ? bodyStarts[defaultIdx] : afterSeg;
+                        for (int ci = 0; ci < condSegs.Count; ci++)
+                        {
+                            (int caseIndex, PlanSegment cond) = condSegs[ci];
+                            cond.TrueTarget = bodyStarts[caseIndex];
+                            if (ci == condSegs.Count - 1) cond.FalseTarget = noMatchTarget;
+                        }
+                        for (int i = 0; i < caseCount; i++)
+                            fallSegs[i].JumpTarget = i + 1 < caseCount ? bodyStarts[i + 1] : afterSeg;
+                        foreach (PlanSegment b in switchCtx.Breaks) b.JumpTarget = afterSeg;
+                        break;
+                    }
                     case ForOfStatementNode or ForInStatementNode or SwitchStatementNode:
                         if (ContainsSusp(stmt)) throw new SegmentAbortException();
                         cur.Add(stmt);
@@ -2443,7 +2499,7 @@ internal sealed class AstLowerer
         {
             _builder = new FunctionBuilder(segNames[i], returnType: null);
             _builder.InitCurrent();
-            _entrySkipCount = 0;
+            _builder.EntrySkipCount = 0;
             if (valueTemps[i] is { } tempName)
             {
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
@@ -2509,7 +2565,7 @@ internal sealed class AstLowerer
                 string reasonSlot = $"$awaitRejVal{baseId}_{i}";
                 _builder = new FunctionBuilder(rejNames[i], returnType: null);
                 _builder.InitCurrent();
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
                 EmitFsSpecialCall("$promiseSettleReject",
                     EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(reasonSlot));
@@ -2560,7 +2616,7 @@ internal sealed class AstLowerer
             PlanSegment seg = plan[i];
             _builder = new FunctionBuilder(segNames[i], returnType: null);
             _builder.InitCurrent();
-            _entrySkipCount = 0;
+            _builder.EntrySkipCount = 0;
             if (seg.TempName is { } tempName)
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
             if (seg.CatchTempName is { } cfgCatchTemp)
@@ -2668,7 +2724,7 @@ internal sealed class AstLowerer
                 string reasonSlot = $"$awaitRejVal{baseId}_{i}";
                 _builder = new FunctionBuilder(rejNames[i], returnType: null);
                 _builder.InitCurrent();
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
                 if (seg.CatchTarget >= 0)
                 {
@@ -2765,7 +2821,7 @@ internal sealed class AstLowerer
             PlanSegment seg = planSegments[i];
             _builder = new FunctionBuilder(segNames[i], returnType: null);
             _builder.InitCurrent();
-            _entrySkipCount = 0;
+            _builder.EntrySkipCount = 0;
             if (seg.TempName is { } tempName)
                 _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
             if (seg.CatchTempName is { } segCatchTemp)
@@ -2970,7 +3026,7 @@ internal sealed class AstLowerer
                 string reasonSlot = $"$genRejVal{baseId}_{i}";
                 _builder = new FunctionBuilder(rejNames[i], returnType: null);
                 _builder.InitCurrent();
-                _entrySkipCount = 0;
+                _builder.EntrySkipCount = 0;
                 _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
                 if (seg.CatchTarget >= 0)
                 {
@@ -2997,7 +3053,7 @@ internal sealed class AstLowerer
         {
             _builder = new FunctionBuilder(dispatcherName, returnType: null);
             _builder.InitCurrent();
-            _entrySkipCount = 0;
+            _builder.EntrySkipCount = 0;
             _builder.Parameters.Add(new IrParameter("$this", "$this", null));
             string sentSlot = $"$genSent{baseId}";
             _builder.Parameters.Add(new IrParameter("sent", sentSlot, null));
@@ -5817,7 +5873,7 @@ internal sealed class AstLowerer
         if (_functions.Any(f => f.Name == name)) return;
         _builder = new FunctionBuilder(name, returnType: null);
         _builder.InitCurrent();
-        _entrySkipCount = 0;
+        _builder.EntrySkipCount = 0;
         _builder.Parameters.Add(new IrParameter("$this", "$this", null));
         string modeReg = _builder.NewRegister();
         _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = modeReg, Left = IrOperand.Variable("$this"), Name = "mode" });
