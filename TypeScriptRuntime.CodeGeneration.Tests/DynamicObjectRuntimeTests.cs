@@ -123,6 +123,25 @@ public class DynamicObjectRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-037-B")]
+    public void PrototypeMethodCallOnInstanceWithUnknownLayout()
+    {
+        // Receiver layout is unknown at compile time (returned from make()):
+        // dispatch must walk the prototype chain dynamically.
+        var image = Compile("""
+            function run() {
+                class C { constructor() { this.x = 7; } m(a) { return this.x * 1000 + a; } }
+                function make() { return new C(); }
+                const c = make();
+                return c.m(3);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(7003, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-037-A")]
     public void DynamicAccessOnPrimitivesMissesSafely()
     {
