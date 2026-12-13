@@ -74,6 +74,29 @@ public class StringIntrinsicTests
 
     [Fact]
     [SpecificationTest("TR-038-B")]
+    public void NumberFormattingMatchesNodeShortestRoundTrip()
+    {
+        var image = Compile("""
+            function run() {
+                const a = `${3.14159}`;
+                const b = `${0.1 + 0.2}`;
+                const c = `${1 / 3}`;
+                const d = `${2 / 3}`;
+                const e = `${3.141592653589793}`;
+                return (a === "3.14159" ? 10000 : 0)
+                     + (b === "0.30000000000000004" ? 1000 : 0)
+                     + (c === "0.3333333333333333" ? 100 : 0)
+                     + (d === "0.6666666666666666" ? 10 : 0)
+                     + (e === "3.141592653589793" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(11111, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-B")]
     public void TemplateLiteralsInterpolateNumbersAndBooleans()
     {
         var image = Compile("""
