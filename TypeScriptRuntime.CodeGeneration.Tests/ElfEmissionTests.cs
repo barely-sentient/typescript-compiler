@@ -90,6 +90,36 @@ public class ElfEmissionTests
         Assert.Contains(new byte[] { 0x48, 0x83, 0xF9, 0xF5 }, BytesAt("$thunk$GetStdHandle"));
     }
 
+    private static ReadOnlySpan<byte> ThunkBytes(MachineCodeImage image, string name)
+    {
+        int off = image.GetFunctionOffset(name);
+        int next = image.FunctionOffsets.Values.Where(o => o > off).DefaultIfEmpty(image.Bytes.Length).Min();
+        return image.Bytes.AsSpan(off, next - off);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-D")]
+    public void ConversionThunksHandleSurrogatesAndInvalidSequences()
+    {
+        var image = new LinuxX64Backend().Compile(Lower("const b = Buffer.from(\"hi\"); console.log(b.toString());"));
+
+        ReadOnlySpan<byte> wide = ThunkBytes(image, "$thunk$WideCharToMultiByte");
+        // Surrogate range compares (0xD800..0xDBFF high, 0xDC00..0xDFFF low)
+        // and the U+FFFD replacement constant are present in the loop.
+        Assert.True(wide.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0x00, 0xD8, 0x00, 0x00 }) >= 0, "wide: cmp rax,0xD800");
+        Assert.True(wide.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0xFF, 0xDB, 0x00, 0x00 }) >= 0, "wide: cmp rax,0xDBFF");
+        Assert.True(wide.IndexOf(new byte[] { 0xBA, 0xFD, 0xFF, 0x00, 0x00 }) >= 0, "wide: mov edx,0xFFFD");
+        // Bounded output: cmp written,cap appears (cmp r12,r14).
+        Assert.True(wide.IndexOf(new byte[] { 0x4D, 0x39, 0xF4 }) >= 0, "wide: cap check");
+
+        ReadOnlySpan<byte> multi = ThunkBytes(image, "$thunk$MultiByteToWideChar");
+        // UTF-8 lead-byte thresholds and replacement char.
+        Assert.True(multi.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0x80, 0x00, 0x00, 0x00 }) >= 0, "multi: cmp rax,0x80");
+        Assert.True(multi.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0xC2, 0x00, 0x00, 0x00 }) >= 0, "multi: cmp rax,0xC2");
+        Assert.True(multi.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0xE0, 0x00, 0x00, 0x00 }) >= 0, "multi: cmp rax,0xE0");
+        Assert.True(multi.IndexOf(new byte[] { 0xB8, 0xFD, 0xFF, 0x00, 0x00 }) >= 0, "multi: mov eax,0xFFFD");
+    }
+
     [Fact]
     [SpecificationTest("TR-049-C")]
     public void UnknownLinuxExternFailsNamingIt()
