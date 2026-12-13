@@ -507,9 +507,16 @@ public class NodeApiTests
             };
             using var process = Process.Start(startInfo);
             Assert.NotNull(process);
+            // Async reads + bounded wait first (see RunExecutableCapturingBoth).
             using var stream = new MemoryStream();
-            process.StandardOutput.BaseStream.CopyTo(stream);
-            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            Task outTask = process.StandardOutput.BaseStream.CopyToAsync(stream);
+            bool exited = process.WaitForExit(10000);
+            if (!exited)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
+            }
+            Assert.True(exited, "executable did not exit within 10 seconds");
+            outTask.GetAwaiter().GetResult();
             Assert.Equal(0, process.ExitCode);
             byte[] captured = stream.ToArray();
             string utf16 = Encoding.Unicode.GetString(captured);

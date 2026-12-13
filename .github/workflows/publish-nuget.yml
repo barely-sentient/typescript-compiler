@@ -24,6 +24,7 @@ permissions:
 jobs:
   publish:
     runs-on: windows-latest
+    timeout-minutes: 20
     permissions:
       id-token: write # required for NuGet Trusted Publishing (OIDC token exchange)
     steps:
@@ -49,7 +50,9 @@ jobs:
         run: dotnet restore TypeScriptRuntime.slnx
 
       - name: Test
-        run: dotnet test TypeScriptRuntime.slnx --nologo -v minimal
+        # --blame-hang-timeout: fail (with a dump naming the test) instead
+        # of hanging until the job timeout if a test ever wedges.
+        run: dotnet test TypeScriptRuntime.slnx --nologo -v minimal --blame-hang-timeout 180s
 
       - name: Pack tsexe tool
         run: dotnet pack TypeScriptRuntime.Cli/TypeScriptRuntime.Cli.csproj -c Release -o artifacts /p:Version=${{ steps.version.outputs.version }}

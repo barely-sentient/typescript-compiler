@@ -329,11 +329,21 @@ public class StdioStreamTests
                 RedirectStandardError = true,
             });
             Assert.NotNull(process);
+            // Async reads + bounded wait first: a hung child must fail this
+            // test in 10s, not block the suite forever (CopyTo before
+            // WaitForExit would never reach the timeout).
             using var outStream = new MemoryStream();
-            process.StandardOutput.BaseStream.CopyTo(outStream);
             using var errStream = new MemoryStream();
-            process.StandardError.BaseStream.CopyTo(errStream);
-            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            Task outTask = process.StandardOutput.BaseStream.CopyToAsync(outStream);
+            Task errTask = process.StandardError.BaseStream.CopyToAsync(errStream);
+            bool exited = process.WaitForExit(10000);
+            if (!exited)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
+            }
+            Assert.True(exited, "executable did not exit within 10 seconds");
+            outTask.GetAwaiter().GetResult();
+            errTask.GetAwaiter().GetResult();
             Assert.Equal(0, process.ExitCode);
             return (Encoding.UTF8.GetString(outStream.ToArray()), Encoding.UTF8.GetString(errStream.ToArray()));
         }

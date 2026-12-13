@@ -136,9 +136,19 @@ public class ModuleLinkingTests
             using (var process = Process.Start(startInfo))
             {
                 Assert.NotNull(process);
-                string stdout = process.StandardOutput.ReadToEnd();
-                string stderr = process.StandardError.ReadToEnd();
-                Assert.True(process.WaitForExit(180000), $"CLI did not finish: {stderr}");
+                // Async reads + bounded wait first: a hung CLI must fail
+                // this test, not block the suite forever (ReadToEnd before
+                // WaitForExit would never reach the timeout).
+                Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+                bool exited = process.WaitForExit(180000);
+                if (!exited)
+                {
+                    try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
+                }
+                string stdout = stdoutTask.GetAwaiter().GetResult();
+                string stderr = stderrTask.GetAwaiter().GetResult();
+                Assert.True(exited, $"CLI did not finish: {stderr}");
                 Assert.True(process.ExitCode == 0, $"CLI failed ({process.ExitCode}): {stdout} {stderr}");
             }
             Assert.True(File.Exists(output), "CLI did not produce the output executable");
@@ -302,9 +312,16 @@ public class ModuleLinkingTests
                 RedirectStandardError = true,
             });
             Assert.NotNull(process);
+            // Async reads + bounded wait first (see RunExecutableCapturingBoth).
             using var stream = new MemoryStream();
-            process.StandardOutput.BaseStream.CopyTo(stream);
-            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            Task outTask = process.StandardOutput.BaseStream.CopyToAsync(stream);
+            bool exited = process.WaitForExit(10000);
+            if (!exited)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
+            }
+            Assert.True(exited, "executable did not exit within 10 seconds");
+            outTask.GetAwaiter().GetResult();
             Assert.Equal(0, process.ExitCode);
             return Encoding.UTF8.GetString(stream.ToArray());
         }
