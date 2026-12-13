@@ -618,6 +618,14 @@ public sealed class WindowsX64CodeGenerator
         Add("$arrLen");
         Add("$arrGrowCap");
         Add("$arrGrowLen");
+        // Spread-call scratch (residual cleanup): 64 value slots + 64 class flags.
+        for (int i = 0; i < 64; i++) Add("$spread" + i);
+        for (int i = 0; i < 64; i++) Add("$spreadF" + i);
+        Add("$spreadCount");
+        Add("$spreadIdx");
+        Add("$spreadPos");
+        Add("$spreadIntCls");
+        Add("$spreadFloatCls");
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 Add(instruction.Result);
@@ -5298,6 +5306,74 @@ public sealed class WindowsX64CodeGenerator
             if (directTarget is null && instruction.Left is not { Kind: IrOperandKind.Register or IrOperandKind.Variable })
                 throw Unsupported(instruction);
 
+            if (instruction.Arguments.Any(a => a.IsSpread))
+            {
+                // Spread calls (residual cleanup): resolve the callee first
+                // (placement clobbers rax/rcx/rdx/rsi/rdi but preserves r10 and
+                // the slot-parked code pointer), then expand + place arguments.
+                if (instruction.IsNew) throw Unsupported("spread arguments in a new expression", instruction);
+                if (directTarget is null)
+                {
+                    LoadIntOperand(instruction.Left!.Value, Rax, OperationName(instruction));
+                    if (instruction.CalleeIsClosure)
+                    {
+                        EmitMovRegFromMemDisp(R10, Rax, 24);   // env
+                        EmitMovRegFromMemDisp(Rax, Rax, 16);   // code
+                    }
+                    else if (_slotOffsets.TryGetValue("$envSelf", out int legacyEnvOff))
+                    {
+                        EmitMovRegFromMem(R10, legacyEnvOff);
+                    }
+                    EmitMovMemFromReg(ArrTmpSlot, Rax);        // park code pointer
+                }
+                else if (_slotOffsets.TryGetValue("$envSelf", out int envOff))
+                {
+                    EmitMovRegFromMem(R10, envOff);
+                }
+                EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0);
+                if (directTarget is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
+                EmitSubRsp(544); // fixed spread frame: stack args were placed at this depth
+                if (directTarget is not null && functionsByName.ContainsKey(directTarget))
+                {
+                    Emit(0xE8);
+                    _callFixups.Add((_code.Count, directTarget));
+                    EmitInt32(0);
+                }
+                else if (directTarget is not null && externBindings.TryGetValue(directTarget, out IntPtr externAddress))
+                {
+                    if (importExternCalls)
+                    {
+                        Emit(0xFF, 0x15);
+                        ExternCallSites.Add(new ExternCallSite(directTarget, _code.Count));
+                        EmitInt32(0);
+                    }
+                    else
+                    {
+                        EmitMovRegImm64(Rax, (long)externAddress);
+                        Emit(0xFF, 0xD0);
+                    }
+                }
+                else if (directTarget is not null)
+                {
+                    throw Unsupported(instruction);
+                }
+                else
+                {
+                    Emit(0xFF, 0xD0);                        // call rax (loaded pre-sub above)
+                }
+                EmitAddRsp(544);
+                if (instruction.Result is not null)
+                {
+                    int resultOffset = SlotOffset(instruction.Result);
+                    bool calleeReturnsFloat = directTarget is not null
+                        && functionsByName.TryGetValue(directTarget, out var calleeFunction)
+                        && TypeOfRuntime(calleeFunction.ReturnType) == NumType.Float;
+                    if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                    else EmitMovMemFromReg(resultOffset, Rax);
+                }
+                return;
+            }
+
             var plans = PlanArguments(instruction, overallOffset: 0, intClassStart: 0);
             LoadRegisterArguments(instruction, plans);
             int subAmount = CallFrameSubAmount(plans);
@@ -5555,6 +5631,192 @@ public sealed class WindowsX64CodeGenerator
             EmitJccLocal(0x4, yesLabel);
         }
 
+        /// <summary>Splat-call argument expansion (residual cleanup): expand all
+        /// arguments (spread sources read as arrays/strings at runtime) into the
+        /// $spread scratch, then place them MS x64-style — overall positions 0..3
+        /// by int/float class into registers, the rest to stack slots. Values are
+        /// int64-class qwords; per-slot float flags (from statically float-typed
+        /// non-spread args) route those values to xmm registers. Caller owns the
+        /// shadow-space sub/call. At most 64 expanded arguments are placed.</summary>
+        private void EmitSpreadPlacement(IrInstruction instruction, int overallOffset, int intClassStart)
+        {
+            string op = OperationName(instruction);
+            const int spreadMax = 64;
+            int bufOff = SlotOffset("$spread0");
+            int flagOff = SlotOffset("$spreadF0");
+            int countSlot = SlotOffset("$spreadCount");
+            int idxSlot = SlotOffset("$spreadIdx");
+            int posSlot = SlotOffset("$spreadPos");
+            int intClsSlot = SlotOffset("$spreadIntCls");
+            int floatClsSlot = SlotOffset("$spreadFloatCls");
+
+            EmitXor32(Rax);
+            EmitMovMemFromReg(countSlot, Rax);
+            EmitMovMemFromReg(idxSlot, Rax);
+
+            foreach (IrArgument argument in instruction.Arguments)
+            {
+                if (!argument.IsSpread)
+                {
+                    IrOperand value = argument.Operand;
+                    EmitMovRegFromMem(Rcx, idxSlot);
+                    EmitLeaRegRspDisp(Rax, bufOff);
+                    if (IsFloatOperand(value))
+                    {
+                        LoadFloatOperand(value, 0, op);
+                        EmitMovsdMemIndexFromXmm(Rax, Rcx, 0, 0);
+                        EmitMovRegImm64(Rdx, 1);
+                    }
+                    else
+                    {
+                        LoadIntOperand(value, Rdx, op);
+                        EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
+                        EmitXor32(Rdx);
+                    }
+                    EmitMovRegFromMem(Rcx, idxSlot);
+                    EmitLeaRegRspDisp(Rax, flagOff);
+                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
+                    EmitIncSlot("$spreadIdx");
+                    EmitIncSlot("$spreadCount");
+                }
+                else
+                {
+                    IrOperand source = argument.Operand;
+                    string loopLabel = NewLocalLabel("spread-call-loop");
+                    string doneLabel = NewLocalLabel("spread-call-done");
+                    string skipLenLabel = NewLocalLabel("spread-call-skiplen");
+                    LoadIntOperand(source, Rax, op);
+                    EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitRegReg(0x85, Rax, Rax);
+                    EmitJccLocal(0x4, skipLenLabel);     // je skip (null source)
+                    EmitMovRegImm64(Rcx, 0x10000);
+                    EmitRegReg(0x39, Rax, Rcx);
+                    EmitJccLocal(0x2, skipLenLabel);     // jb skip (small int source)
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    MarkLocalLabel(skipLenLabel);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$strJ"), Rax);
+                    MarkLocalLabel(loopLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
+                    EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+                    EmitRegReg(0x39, Rax, Rcx);
+                    EmitJccLocal(0x3, doneLabel);        // jae done (j >= len)
+                    EmitMovRegFromMem(Rax, idxSlot);
+                    EmitMovRegImm64(Rcx, spreadMax);
+                    EmitRegReg(0x39, Rax, Rcx);
+                    EmitJccLocal(0x3, doneLabel);        // jae done (scratch full)
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitMovRegFromMem(Rcx, SlotOffset("$strJ"));
+                    if (IsStringOperand(source))
+                    {
+                        EmitMovzxRegFromIndex(Rax, Rax, Rcx, 16);
+                        EmitMovMemFromReg(ArrResSlot, Rax);
+                        EmitAllocRaw(1, 2, 32);
+                        EmitMovRegFromMem(Rcx, ArrResSlot);
+                        EmitXor32(Rdx);
+                        EmitStoreCharWord(Rcx, Rax, Rdx);
+                        EmitRegReg(0x89, Rdx, Rax);      // mov rdx, rax (char string value)
+                    }
+                    else
+                    {
+                        EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                        EmitRegReg(0x89, Rdx, Rax);      // mov rdx, rax (value)
+                    }
+                    EmitMovRegFromMem(Rcx, idxSlot);
+                    EmitLeaRegRspDisp(Rax, bufOff);
+                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
+                    EmitXor32(Rdx);
+                    EmitMovRegFromMem(Rcx, idxSlot);
+                    EmitLeaRegRspDisp(Rax, flagOff);
+                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 0);
+                    EmitIncSlot("$spreadIdx");
+                    EmitIncSlot("$spreadCount");
+                    EmitIncSlot("$strJ");
+                    EmitJmp(loopLabel);
+                    MarkLocalLabel(doneLabel);
+                }
+            }
+
+            // Placement walk: rsi = value cursor, rdi = flag cursor.
+            EmitMovRegImm64(Rax, overallOffset);
+            EmitMovMemFromReg(posSlot, Rax);
+            EmitMovRegImm64(Rax, intClassStart);
+            EmitMovMemFromReg(intClsSlot, Rax);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(floatClsSlot, Rax);
+            EmitMovMemFromReg(idxSlot, Rax);
+            EmitLeaRegRspDisp(Rsi, bufOff);
+            EmitLeaRegRspDisp(Rdi, flagOff);
+            string placeLoopLabel = NewLocalLabel("spread-place-loop");
+            string placeDoneLabel = NewLocalLabel("spread-place-done");
+            string stackPathLabel = NewLocalLabel("spread-place-stack");
+            string advanceLabel = NewLocalLabel("spread-place-advance");
+            MarkLocalLabel(placeLoopLabel);
+            EmitMovRegFromMem(Rax, idxSlot);
+            EmitMovRegFromMem(11, countSlot);            // r11 temp (rcx holds arg0)
+            EmitRegReg(0x39, Rax, 11);
+            EmitJccLocal(0x3, placeDoneLabel);           // jae done (idx >= count)
+            EmitMovRegFromMem(Rax, posSlot);
+            Emit(0x48, 0x83, 0xF8, 0x04);                // cmp rax, 4
+            EmitJccLocal(0x3, stackPathLabel);           // jae stack (overall >= 4)
+            EmitMovRegFromMemDisp(Rax, Rdi, 0);          // float flag
+            EmitRegReg(0x85, Rax, Rax);
+            string floatPathLabel = NewLocalLabel("spread-place-float");
+            EmitJccLocal(0x5, floatPathLabel);           // jne float
+            // int dispatch on intCls
+            EmitMovRegFromMem(Rax, intClsSlot);
+            int[] intRegs = [Rcx, Rdx, R8, R9];
+            for (int c = 0; c < 4; c++)
+            {
+                string setLabel = NewLocalLabel($"spread-place-int{c}");
+                string nextLabel = NewLocalLabel($"spread-place-int{c}-next");
+                Emit(0x48, 0x83, 0xF8, (byte)c);         // cmp rax, c
+                EmitJccLocal(0x4, setLabel);             // je set
+                EmitJmp(nextLabel);
+                MarkLocalLabel(setLabel);
+                EmitMovRegFromMemDisp(intRegs[c], Rsi, 0);
+                EmitIncSlot("$spreadIntCls");
+                EmitJmp(advanceLabel);
+                MarkLocalLabel(nextLabel);
+            }
+            EmitJmp(stackPathLabel);                     // intCls exhausted → stack
+            MarkLocalLabel(floatPathLabel);
+            EmitMovRegFromMem(Rax, floatClsSlot);
+            for (int c = 0; c < 4; c++)
+            {
+                string setLabel = NewLocalLabel($"spread-place-flt{c}");
+                string nextLabel = NewLocalLabel($"spread-place-flt{c}-next");
+                Emit(0x48, 0x83, 0xF8, (byte)c);         // cmp rax, c
+                EmitJccLocal(0x4, setLabel);             // je set
+                EmitJmp(nextLabel);
+                MarkLocalLabel(setLabel);
+                Emit(0xF2, 0x0F, 0x10, ModRm(0, c, Rsi)); // movsd xmmC, [rsi]
+                EmitIncSlot("$spreadFloatCls");
+                EmitJmp(advanceLabel);
+                MarkLocalLabel(nextLabel);
+            }
+            EmitJmp(stackPathLabel);                     // floatCls exhausted → stack
+            MarkLocalLabel(stackPathLabel);
+            EmitMovRegFromMemDisp(Rax, Rsi, 0);          // value bits
+            EmitMovRegFromMem(11, posSlot);              // r11 = pos (before sub: slots are rsp-relative)
+            Emit(0x49, 0x83, 0xEB, 0x04);                // sub r11, 4
+            EmitSubRsp(544);
+            Emit(0x4A, 0x89, 0x84, 0xDC);                // mov [rsp+r11*8], rax (SIB scale8, idx=r11)
+            EmitInt32(32);
+            EmitAddRsp(544);
+            MarkLocalLabel(advanceLabel);
+            Emit(0x48, 0x83, 0xC6, 0x08);                // add rsi, 8
+            Emit(0x48, 0x83, 0xC7, 0x08);                // add rdi, 8
+            EmitIncSlot("$spreadIdx");
+            EmitIncSlot("$spreadPos");
+            EmitJmp(placeLoopLabel);
+            MarkLocalLabel(placeDoneLabel);
+        }
+
         /// <summary>Array library, dynamic length and callbacks (TR-039).</summary>
         private void EmitArrayMethodCall(IrInstruction instruction, IrOperand objOperand)
         {
@@ -5686,9 +5948,9 @@ public sealed class WindowsX64CodeGenerator
         private void EmitArrayPush(IrInstruction instruction, IrOperand objOperand, int resultOffset)
         {
             string op = OperationName(instruction);
-            foreach (IrArgument argument in instruction.Arguments)
+            // Value bits are parked in $arrRes across the grow; PushOne appends.
+            void PushOne()
             {
-                IrOperand value = argument.Operand;
                 EmitMovRegFromMem(Rax, ArrObjSlot);
                 EmitMovRegFromMemDisp(Rax, Rax, 0);
                 Emit(0x48, 0xFF, 0xC0);                  // inc rax (required = len+1)
@@ -5696,18 +5958,72 @@ public sealed class WindowsX64CodeGenerator
                 EmitGrowArrayIfNeeded(objOperand);
                 EmitMovRegFromMem(Rax, ArrObjSlot);
                 EmitMovRegFromMemDisp(Rcx, Rax, 0);      // rcx = len (index)
-                if (IsFloatOperand(value))
+                EmitMovRegFromMem(Rdx, ArrResSlot);
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                Emit(0x48, 0xFF, 0xC1);                  // inc rcx (new length)
+                EmitMovMemDispFromReg(0, Rax, Rcx);
+            }
+            foreach (IrArgument argument in instruction.Arguments)
+            {
+                if (!argument.IsSpread)
                 {
-                    LoadFloatOperand(value, 1, op);
-                    EmitMovsdMemIndexFromXmm(Rax, Rcx, 1, 16);
+                    IrOperand value = argument.Operand;
+                    if (IsFloatOperand(value))
+                    {
+                        LoadFloatOperand(value, 1, op);
+                        EmitMovsdMemFromXmm(ArrResSlot, 1);
+                    }
+                    else
+                    {
+                        LoadIntOperand(value, Rax, op);
+                        EmitMovMemFromReg(ArrResSlot, Rax);
+                    }
+                    PushOne();
                 }
                 else
                 {
-                    LoadIntOperand(value, Rdx, op);
-                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                    // Spread source: push each element / character in order.
+                    IrOperand source = argument.Operand;
+                    string loopLabel = NewLocalLabel("arr-push-spread-loop");
+                    string doneLabel = NewLocalLabel("arr-push-spread-done");
+                    string skipLenLabel = NewLocalLabel("arr-push-spread-skiplen");
+                    LoadIntOperand(source, Rax, op);
+                    EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitJumpIfNotHeapShaped(skipLenLabel);
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    MarkLocalLabel(skipLenLabel);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$strJ"), Rax);
+                    MarkLocalLabel(loopLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
+                    EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+                    EmitRegReg(0x39, Rax, Rcx);
+                    EmitJccLocal(0x3, doneLabel);        // jae done
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitMovRegFromMem(Rcx, SlotOffset("$strJ"));
+                    if (IsStringOperand(source))
+                    {
+                        EmitMovzxRegFromIndex(Rax, Rax, Rcx, 16);
+                        EmitMovMemFromReg(SlotOffset("$strNum"), Rax); // char code
+                        EmitAllocRaw(1, 2, 32);
+                        EmitMovRegFromMem(Rcx, SlotOffset("$strNum"));
+                        EmitXor32(Rdx);
+                        EmitStoreCharWord(Rcx, Rax, Rdx);
+                    }
+                    else
+                    {
+                        EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                    }
+                    EmitMovMemFromReg(ArrResSlot, Rax);
+                    PushOne();
+                    EmitIncSlot("$strJ");
+                    EmitJmp(loopLabel);
+                    MarkLocalLabel(doneLabel);
                 }
-                Emit(0x48, 0xFF, 0xC1);                  // inc rcx (new length)
-                EmitMovMemDispFromReg(0, Rax, Rcx);
             }
             if (resultOffset >= 0)
             {
@@ -5774,60 +6090,129 @@ public sealed class WindowsX64CodeGenerator
         private void EmitArrayUnshift(IrInstruction instruction, IrOperand objOperand, int resultOffset)
         {
             string op = OperationName(instruction);
-            int n = instruction.Arguments.Count;
             string skipMoveLabel = NewLocalLabel("arr-unshift-skipmove");
             string doneLabel = NewLocalLabel("arr-unshift-done");
+            // Total inserted count (runtime when spreads are present) in $arrTmp.
+            EmitMovRegImm64(Rax, instruction.Arguments.Count(a => !a.IsSpread));
+            EmitMovMemFromReg(ArrTmpSlot, Rax);
+            foreach (IrArgument argument in instruction.Arguments.Where(a => a.IsSpread))
+            {
+                string skipLenLabel = NewLocalLabel("arr-unshift-skiplen");
+                LoadIntOperand(argument.Operand, Rax, op);
+                EmitJumpIfNotHeapShaped(skipLenLabel);
+                EmitMovRegFromMemDisp(Rax, Rax, 0);      // src length
+                EmitMovRegFromMem(Rdx, ArrTmpSlot);
+                EmitRegReg(0x01, Rdx, Rax);              // total += srcLen (rdx = total+len)
+                EmitMovMemFromReg(ArrTmpSlot, Rdx);
+                MarkLocalLabel(skipLenLabel);
+            }
             EmitMovRegFromMem(Rax, ArrLenSlot);
-            EmitMovRegImm64(Rdx, n);
-            EmitRegReg(0x01, Rax, Rdx);                  // len + n
+            EmitMovRegFromMem(Rdx, ArrTmpSlot);
+            EmitRegReg(0x01, Rax, Rdx);                  // len + total
             EmitMovMemFromReg(ArrTmp2Slot, Rax);         // required
             EmitGrowArrayIfNeeded(objOperand);
-            if (n > 0)
+            EmitMovRegFromMem(Rcx, ArrTmpSlot);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, skipMoveLabel);            // je skip (nothing inserted)
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, skipMoveLabel);            // je skip (empty: nothing to move)
+            Emit(0xFD);                                  // std (backward copy)
+            EmitMovRegFromMem(Rsi, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            Emit(0x48, 0xFF, 0xC9);                      // dec rcx
+            Emit(0x48, 0xC1, 0xE1, 0x03);                // shl rcx, 3
+            EmitRegReg(0x01, Rsi, Rcx);
+            Emit(0x48, 0x83, 0xC6, 0x10);                // add rsi, 16
+            EmitMovRegFromMem(Rdi, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            EmitMovRegFromMem(Rdx, ArrTmpSlot);
+            EmitRegReg(0x01, Rcx, Rdx);                  // len + total
+            Emit(0x48, 0xFF, 0xC9);                      // dec rcx
+            Emit(0x48, 0xC1, 0xE1, 0x03);                // shl rcx, 3
+            EmitRegReg(0x01, Rdi, Rcx);
+            Emit(0x48, 0x83, 0xC7, 0x10);                // add rdi, 16
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            Emit(0x48, 0xC1, 0xE1, 0x03);                // shl rcx, 3 (bytes)
+            Emit(0xF3, 0xA4);                            // rep movsb
+            Emit(0xFC);                                  // cld (restore ABI direction flag)
+            MarkLocalLabel(skipMoveLabel);
+            // Store inserted values at cursor $arrIdx, in argument order.
+            EmitXor32(Rax);
+            EmitMovMemFromReg(ArrIdxSlot, Rax);
+            void StoreAtCursor()
             {
-                EmitMovRegFromMem(Rcx, ArrLenSlot);
-                EmitRegReg(0x85, Rcx, Rcx);
-                EmitJccLocal(0x4, skipMoveLabel);        // je skip (empty: nothing to move)
-                Emit(0xFD);                              // std (backward copy)
-                EmitMovRegFromMem(Rsi, ArrObjSlot);
-                EmitMovRegFromMem(Rcx, ArrLenSlot);
-                Emit(0x48, 0xFF, 0xC9);                  // dec rcx
-                Emit(0x48, 0xC1, 0xE1, 0x03);            // shl rcx, 3
-                EmitRegReg(0x01, Rsi, Rcx);
-                Emit(0x48, 0x83, 0xC6, 0x10);            // add rsi, 16
-                EmitMovRegFromMem(Rdi, ArrObjSlot);
-                EmitMovRegFromMem(Rcx, ArrLenSlot);
-                EmitMovRegImm64(Rdx, n);
-                EmitRegReg(0x01, Rcx, Rdx);              // len + n
-                Emit(0x48, 0xFF, 0xC9);                  // dec rcx
-                Emit(0x48, 0xC1, 0xE1, 0x03);            // shl rcx, 3
-                EmitRegReg(0x01, Rdi, Rcx);
-                Emit(0x48, 0x83, 0xC7, 0x10);            // add rdi, 16
-                EmitMovRegFromMem(Rcx, ArrLenSlot);
-                Emit(0x48, 0xC1, 0xE1, 0x03);            // shl rcx, 3 (bytes)
-                Emit(0xF3, 0xA4);                        // rep movsb
-                Emit(0xFC);                              // cld (restore ABI direction flag)
-                MarkLocalLabel(skipMoveLabel);
-            }
-            for (int k = 0; k < n; k++)
-            {
-                IrOperand value = instruction.Arguments[k].Operand;
                 EmitMovRegFromMem(Rax, ArrObjSlot);
-                EmitMovRegImm64(Rcx, k);
-                if (IsFloatOperand(value))
+                EmitMovRegFromMem(Rcx, ArrIdxSlot);
+                EmitMovRegFromMem(Rdx, ArrResSlot);
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                EmitIncSlot("$arrIdx");
+            }
+            foreach (IrArgument argument in instruction.Arguments)
+            {
+                if (!argument.IsSpread)
                 {
-                    LoadFloatOperand(value, 1, op);
-                    EmitMovsdMemIndexFromXmm(Rax, Rcx, 1, 16);
+                    IrOperand value = argument.Operand;
+                    if (IsFloatOperand(value))
+                    {
+                        LoadFloatOperand(value, 1, op);
+                        EmitMovsdMemFromXmm(ArrResSlot, 1);
+                    }
+                    else
+                    {
+                        LoadIntOperand(value, Rax, op);
+                        EmitMovMemFromReg(ArrResSlot, Rax);
+                    }
+                    StoreAtCursor();
                 }
                 else
                 {
-                    LoadIntOperand(value, Rdx, op);
-                    EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                    IrOperand source = argument.Operand;
+                    string loopLabel = NewLocalLabel("arr-unshift-spread-loop");
+                    string loopDoneLabel = NewLocalLabel("arr-unshift-spread-done");
+                    string skipLenLabel = NewLocalLabel("arr-unshift-spread-skiplen");
+                    LoadIntOperand(source, Rax, op);
+                    EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitJumpIfNotHeapShaped(skipLenLabel);
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    MarkLocalLabel(skipLenLabel);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$strJ"), Rax);
+                    MarkLocalLabel(loopLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
+                    EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+                    EmitRegReg(0x39, Rax, Rcx);
+                    EmitJccLocal(0x3, loopDoneLabel);    // jae done
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitMovRegFromMem(Rcx, SlotOffset("$strJ"));
+                    if (IsStringOperand(source))
+                    {
+                        EmitMovzxRegFromIndex(Rax, Rax, Rcx, 16);
+                        EmitMovMemFromReg(SlotOffset("$strNum"), Rax);
+                        EmitAllocRaw(1, 2, 32);
+                        EmitMovRegFromMem(Rcx, SlotOffset("$strNum"));
+                        EmitXor32(Rdx);
+                        EmitStoreCharWord(Rcx, Rax, Rdx);
+                    }
+                    else
+                    {
+                        EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                    }
+                    EmitMovMemFromReg(ArrResSlot, Rax);
+                    StoreAtCursor();
+                    EmitIncSlot("$strJ");
+                    EmitJmp(loopLabel);
+                    MarkLocalLabel(loopDoneLabel);
                 }
             }
             EmitMovRegFromMem(Rax, ArrObjSlot);
             EmitMovRegFromMem(Rcx, ArrLenSlot);
-            EmitMovRegImm64(Rdx, n);
-            EmitRegReg(0x01, Rcx, Rdx);                  // new length = len + n
+            EmitMovRegFromMem(Rdx, ArrTmpSlot);
+            EmitRegReg(0x01, Rcx, Rdx);                  // new length = len + total
             EmitMovMemDispFromReg(0, Rax, Rcx);
             if (resultOffset >= 0) EmitMovMemFromReg(resultOffset, Rcx);
             EmitJmp(doneLabel);
@@ -7220,17 +7605,121 @@ public sealed class WindowsX64CodeGenerator
                 if (functionsByName.ContainsKey(candidate)) directName = candidate;
             }
 
-            LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
-            var plans = PlanArguments(instruction, overallOffset: 1, intClassStart: 1);
-            LoadRegisterArguments(instruction, plans);
-            int subAmount = CallFrameSubAmount(plans);
-            EmitStackArguments(instruction, plans, subAmount);
+            if (instruction.Arguments.Any(a => a.IsSpread))
+            {
+                // Spread method calls (residual cleanup): resolve the callable
+                // first (the find clobbers argument registers), then expand.
+                // Own done label: the C# return below skips the tail mark.
+                string spreadDoneLabel = NewLocalLabel("spread-method-done");
+                string op = OperationName(instruction);
+                LoadIntOperand(objOperand, Rcx, op);
+                EmitMovMemFromReg(SlotOffset("$concatL"), Rcx); // park `this`
+                if (directName is null)
+                {
+                    if (layout is not null && layout.Fields.Contains(instruction.MethodName))
+                    {
+                        int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
+                        LoadIntOperand(objOperand, Rax, op);
+                        EmitMovRegFromMemDisp(Rax, Rax, disp);
+                        EmitMovMemFromReg(ArrTmpSlot, Rax);
+                        if (_slotOffsets.TryGetValue("$envSelf", out int fixedEnvOff))
+                            EmitMovRegFromMem(R10, fixedEnvOff);
+                    }
+                    else
+                    {
+                        string legacyLabel = NewLocalLabel("spread-method-legacy");
+                        string readyLabel = NewLocalLabel("spread-method-ready");
+                        string missLabel = NewLocalLabel("spread-method-miss");
+                        LoadIntOperand(objOperand, Rax, op);
+                        EmitMovMemFromReg(DynObjSlot, Rax);
+                        EmitLeaString(Rax, internStringBlob(instruction.MethodName));
+                        EmitMovMemFromReg(DynKeySlot, Rax);
+                        EmitDynFindChain(mayBeString: layout is null);
+                        EmitMovRegFromMem(Rax, DynNodeSlot);
+                        EmitRegReg(0x85, Rax, Rax);
+                        EmitJccLocal(0x4, missLabel);
+                        EmitMovRegFromMemDisp(Rax, Rax, 24);
+                        EmitMovRegFromMemDisp(Rcx, Rax, 0);
+                        EmitMovRegImm64(Rdx, 2);
+                        EmitRegReg(0x39, Rcx, Rdx);
+                        EmitJccLocal(0x5, legacyLabel);
+                        EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                        EmitRegReg(0x39, Rcx, Rdx);
+                        EmitJccLocal(0x5, legacyLabel);
+                        EmitMovRegFromMemDisp(R10, Rax, 24);
+                        EmitMovRegFromMemDisp(Rax, Rax, 16);
+                        EmitJmp(readyLabel);
+                        MarkLocalLabel(legacyLabel);
+                        if (_slotOffsets.TryGetValue("$envSelf", out int legacyEnvOff))
+                            EmitMovRegFromMem(R10, legacyEnvOff);
+                        EmitJmp(readyLabel);
+                        MarkLocalLabel(missLabel);
+                        {
+                            string notStringLabel2 = NewLocalLabel("spread-method-notstring");
+                            string fbTrapLabel = NewLocalLabel("spread-method-trap");
+                            LoadIntOperand(objOperand, Rax, op);
+                            EmitJumpIfNotStringShaped(notStringLabel2);
+                            if (instruction.MethodName is "slice" or "substring" or "charAt" or "at" or "charCodeAt"
+                                or "indexOf" or "includes" or "startsWith" or "endsWith" or "split"
+                                or "trim" or "trimStart" or "trimEnd" or "toUpperCase" or "toLowerCase"
+                                or "replace" or "replaceAll" or "repeat" or "padStart" or "padEnd" or "concat")
+                            {
+                                EmitStringMethodCall(instruction, instruction.MethodName);
+                                EmitJmp(spreadDoneLabel);
+                            }
+                            EmitJmp(fbTrapLabel);
+                            MarkLocalLabel(notStringLabel2);
+                            LoadIntOperand(objOperand, Rax, op);
+                            EmitJumpIfNotHeapShaped(fbTrapLabel);
+                            if (instruction.MethodName is "push" or "pop" or "shift" or "unshift"
+                                or "includes" or "indexOf" or "map" or "filter" or "forEach"
+                                or "find" or "some" or "every" or "reduce")
+                            {
+                                EmitArrayMethodCall(instruction, objOperand);
+                                EmitJmp(spreadDoneLabel);
+                            }
+                            MarkLocalLabel(fbTrapLabel);
+                        }
+                        Emit(0x0F, 0x0B);
+                        MarkLocalLabel(readyLabel);
+                        EmitMovMemFromReg(ArrTmpSlot, Rax);
+                    }
+                }
+                else if (_slotOffsets.TryGetValue("$envSelf", out int methodEnvOff2))
+                {
+                    EmitMovRegFromMem(R10, methodEnvOff2);
+                }
+                EmitSpreadPlacement(instruction, overallOffset: 1, intClassStart: 1);
+                EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
+                if (directName is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
+                EmitSubRsp(544); // fixed spread frame: stack args were placed at this depth
+                if (directName is not null)
+                {
+                    Emit(0xE8);
+                    _callFixups.Add((_code.Count, directName));
+                    EmitInt32(0);
+                }
+                else
+                {
+                    Emit(0xFF, 0xD0); // call rax (loaded pre-sub above)
+                }
+                EmitAddRsp(544);
+                if (instruction.Result is not null)
+                {
+                    int resultOffset = SlotOffset(instruction.Result);
+                    bool calleeReturnsFloat = directName is not null
+                        && TypeOfRuntime(functionsByName[directName].ReturnType) == NumType.Float;
+                    if (calleeReturnsFloat) EmitMovsdMemFromXmm(resultOffset, 0);
+                    else EmitMovMemFromReg(resultOffset, Rax);
+                }
+                MarkLocalLabel(spreadDoneLabel);
+                return;
+            }
 
-            // Method activations receive the caller's environment in r10 (TR-036);
-            // a closure found dynamically overrides it with its own env below.
-            if (_slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
-                EmitMovRegFromMem(R10, methodEnvOff);
-
+            // Resolve the callable BEFORE loading arguments: the dynamic find
+            // clobbers rcx/rdx scratch (residual cleanup — dyn method calls with
+            // arguments previously lost them). The code pointer is parked in
+            // $arrTmp; closure env (r10) survives the argument loads below.
             if (directName is null)
             {
                 // Load the function-valued field into rax BEFORE adjusting rsp
@@ -7240,6 +7729,7 @@ public sealed class WindowsX64CodeGenerator
                     int disp = 16 + FieldIndex(layout, instruction.MethodName) * 8;
                     LoadIntOperand(objOperand, Rax, OperationName(instruction));
                     EmitMovRegFromMemDisp(Rax, Rax, disp);
+                    EmitMovMemFromReg(ArrTmpSlot, Rax); // park code pointer across argument loads
                 }
                 else
                 {
@@ -7273,6 +7763,8 @@ public sealed class WindowsX64CodeGenerator
                     EmitMovRegFromMemDisp(Rax, Rax, 16);   // closure code
                     EmitJmp(readyLabel);
                     MarkLocalLabel(legacyLabel);
+                    if (_slotOffsets.TryGetValue("$envSelf", out int legacyEnvOff2))
+                        EmitMovRegFromMem(R10, legacyEnvOff2); // caller env for raw function values
                     EmitJmp(readyLabel);
                     MarkLocalLabel(trapLabel);
                     {
@@ -7307,9 +7799,25 @@ public sealed class WindowsX64CodeGenerator
                     }
                     Emit(0x0F, 0x0B);                      // ud2: calling an undefined method
                     MarkLocalLabel(readyLabel);
-                    EmitMovRegFromMem(Rcx, SlotOffset("$concatL")); // restore `this`
+                    EmitMovMemFromReg(ArrTmpSlot, Rax);    // park code pointer across argument loads
                 }
             }
+
+            LoadIntOperand(objOperand, Rcx, OperationName(instruction)); // this = overall argument 0
+            var plans = PlanArguments(instruction, overallOffset: 1, intClassStart: 1);
+            LoadRegisterArguments(instruction, plans);
+            int subAmount = CallFrameSubAmount(plans);
+            EmitStackArguments(instruction, plans, subAmount);
+
+            // Method activations receive the caller's environment in r10 (TR-036);
+            // closure env was already loaded by the dynamic find above.
+            if (directName is not null && _slotOffsets.TryGetValue("$envSelf", out int methodEnvOff))
+                EmitMovRegFromMem(R10, methodEnvOff);
+            if (directName is null && layout is not null && layout.Fields.Contains(instruction.MethodName)
+                && _slotOffsets.TryGetValue("$envSelf", out int fixedEnvOff2))
+                EmitMovRegFromMem(R10, fixedEnvOff2);
+            if (directName is null) EmitMovRegFromMem(Rax, ArrTmpSlot);
+
             EmitSubRsp(subAmount); // shadow space + stack arguments (TR-020)
             if (directName is not null)
             {

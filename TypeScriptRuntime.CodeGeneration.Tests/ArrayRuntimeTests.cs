@@ -145,6 +145,33 @@ public class ArrayRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-039-D")]
+    public void SpreadCallsExpandArrayAndStringArguments()
+    {
+        var image = Compile("""
+            function sum5(a, b, c, d, e) { return a * 10000 + b * 1000 + c * 100 + d * 10 + e; }
+            function total(a, b, c, d, e, g) { return a + b + c + d + e + g; }
+            function lens(a, b, c) { return a.length * 100 + b.length * 10 + c.length; }
+            function make() { let k = 5; return function(a, b) { return a + b + k; }; }
+            function run() {
+                const a = [2, 3];
+                const f = make();
+                const m = [1, 2];
+                m.push(...[3, 4], 5);
+                return sum5(1, ...a, 4, 5) * 100000000
+                     + total(...[1, 2, 3, 4, 5, 6]) * 1000000
+                     + lens(... "xyz") * 10000
+                     + f(...[10, 20]) * 100
+                     + m.length * 10 + m[4];
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // 12345 * 10^8 + 21 * 10^6 + 111 * 10^4 + 35 * 100 + 5 * 10 + 5
+        Assert.Equal(1234500000000L + 21000000L + 1110000L + 3500L + 55L, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-039-D")]
     public void ArraySpreadCopiesElementsInOrder()
     {
         var image = Compile("""
