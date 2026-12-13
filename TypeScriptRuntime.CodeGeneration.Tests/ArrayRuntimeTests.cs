@@ -171,6 +171,34 @@ public class ArrayRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-039-G")]
+    public void JoinSliceConcatFillReverseWork()
+    {
+        var image = Compile("""
+            function run() {
+                let a = [1, 2, 3, 4, 5];
+                const sliced = a.slice(1, 4);
+                const tail = a.slice(-2);
+                const joined = a.join("-");
+                const cat = a.concat([6], 7);
+                const filled = [0, 0, 0, 0];
+                filled.fill(9, 1, 3);
+                const rev = [1, 2, 3].reverse();
+                return (joined === "1-2-3-4-5" ? 100000000 : 0)
+                     + sliced.length * 1000000 + sliced[0] * 100000
+                     + tail.length * 10000 + tail[1] * 1000
+                     + cat.length * 100 + cat[6]
+                     + filled[1] * 10 + rev[0];
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // joined ok; sliced=[2,3,4] len3 [0]=2; tail=[4,5] len2 [1]=5;
+        // cat len7 [6]=7; filled[1]=9; rev[0]=3
+        Assert.Equal(100000000L + 3000000L + 200000L + 20000L + 5000L + 700L + 7L + 90L + 3L, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-039-D")]
     public void ArraySpreadCopiesElementsInOrder()
     {

@@ -991,6 +991,24 @@ public sealed class WindowsX64CodeGenerator
                                             IsArray = true, Fields = [], Capacity = int.MaxValue, ClassName = elemClass,
                                         };
                                         break;
+                                    case "join":
+                                        _regLayouts[instruction.Result] = new AllocLayout
+                                        {
+                                            IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                        };
+                                        break;
+                                    case "slice":
+                                    case "concat":
+                                        _regLayouts[instruction.Result] = new AllocLayout
+                                        {
+                                            IsArray = true, Fields = [], Capacity = int.MaxValue,
+                                            ClassName = sourceIsStringArray ? "$ArrayOfString" : null,
+                                        };
+                                        break;
+                                    case "fill":
+                                    case "reverse":
+                                        _regLayouts[instruction.Result] = arrLayout;
+                                        break;
                                     case "find":
                                     case "pop":
                                     case "shift":
@@ -5844,6 +5862,11 @@ public sealed class WindowsX64CodeGenerator
                 case "unshift": EmitArrayUnshift(instruction, objOperand, resultOffset); break;
                 case "includes": EmitArraySearch(instruction, resultOffset, indexOfMode: false); break;
                 case "indexOf": EmitArraySearch(instruction, resultOffset, indexOfMode: true); break;
+                case "join": EmitArrayJoin(instruction, resultOffset); break;
+                case "slice": EmitArraySlice(instruction, resultOffset); break;
+                case "concat": EmitArrayConcat(instruction, objOperand, resultOffset); break;
+                case "fill": EmitArrayFill(instruction, resultOffset); break;
+                case "reverse": EmitArrayReverse(instruction, resultOffset); break;
                 case "map":
                 case "filter":
                 case "forEach":
@@ -6226,6 +6249,503 @@ public sealed class WindowsX64CodeGenerator
             if (resultOffset >= 0) EmitMovMemFromReg(resultOffset, Rcx);
             EmitJmp(doneLabel);
             MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Normalize a slice/fill bound from rawSlot into destSlot:
+        /// negative wraps from the end, clamped to [0, length].</summary>
+        private void EmitArrayNormBound(int rawSlot, int destSlot)
+        {
+            string nonNegLabel = NewLocalLabel("arr-bound-nonneg");
+            string storeLabel = NewLocalLabel("arr-bound-store");
+            EmitMovRegFromMem(Rax, rawSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0xD, nonNegLabel);              // jge nonNeg
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            EmitRegReg(0x01, Rax, Rcx);                  // len + raw
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0xD, storeLabel);               // jge store
+            EmitXor32(Rax);
+            EmitJmp(storeLabel);
+            MarkLocalLabel(nonNegLabel);
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            EmitRegReg(0x39, Rax, Rcx);                  // cmp raw, len
+            EmitJccLocal(0x6, storeLabel);               // jbe store
+            EmitRegReg(0x89, Rax, Rcx);                  // mov rax, rcx (len)
+            MarkLocalLabel(storeLabel);
+            EmitMovMemFromReg(destSlot, Rax);
+        }
+
+        private void EmitArraySlice(IrInstruction instruction, int resultOffset)
+        {
+            string op = OperationName(instruction);
+            if (instruction.Arguments.Count == 0)
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(ArrTmpSlot, Rax);      // start raw = 0
+            }
+            else EmitLoadNumberAsInt64(instruction.Arguments[0].Operand, op);
+            if (instruction.Arguments.Count > 0) EmitMovMemFromReg(ArrTmpSlot, Rax);
+            if (instruction.Arguments.Count > 1)
+            {
+                EmitLoadNumberAsInt64(instruction.Arguments[1].Operand, op);
+                EmitMovMemFromReg(ArrTmp2Slot, Rax);
+            }
+            else
+            {
+                EmitMovRegFromMem(Rax, ArrLenSlot);
+                EmitMovMemFromReg(ArrTmp2Slot, Rax);     // end raw = length
+            }
+            EmitArrayNormBound(ArrTmpSlot, ArrIdxSlot);  // start
+            EmitArrayNormBound(ArrTmp2Slot, ArrAccSlot); // end
+            // count = max(0, end-start) → $arrTmp
+            EmitMovRegFromMem(Rax, ArrAccSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitRegReg(0x29, Rax, Rcx);                  // end - start
+            string countOkLabel = NewLocalLabel("arr-slice-countok");
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0xD, countOkLabel);             // jge countOk
+            EmitXor32(Rax);
+            MarkLocalLabel(countOkLabel);
+            EmitMovMemFromReg(ArrTmpSlot, Rax);          // count
+            EmitAllocArrayWithCapacity(ArrTmpSlot);
+            EmitMovMemFromReg(ArrNewSlot, Rax);
+            if (resultOffset >= 0) EmitMovMemFromReg(resultOffset, Rax);
+            EmitMovRegFromMem(Rcx, ArrTmpSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);          // length = count
+            EmitXor32(Rax);
+            EmitMovMemFromReg(SlotOffset("$strJ"), Rax); // dst index
+            string loopLabel = NewLocalLabel("arr-slice-loop");
+            string doneLabel = NewLocalLabel("arr-slice-done");
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, ArrIdxSlot);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x3, doneLabel);                // jae done
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+            EmitMovMemFromReg(ArrElemSlot, Rax);
+            EmitMovRegFromMem(Rax, ArrNewSlot);
+            EmitMovRegFromMem(Rcx, SlotOffset("$strJ"));
+            EmitMovRegFromMem(Rdx, ArrElemSlot);
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+            EmitIncSlot("$arrIdx");
+            EmitIncSlot("$strJ");
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
+        private void EmitArrayFill(IrInstruction instruction, int resultOffset)
+        {
+            string op = OperationName(instruction);
+            if (instruction.Arguments.Count < 1) throw Unsupported(instruction);
+            IrOperand value = instruction.Arguments[0].Operand;
+            if (IsFloatOperand(value))
+            {
+                LoadFloatOperand(value, 1, op);
+                EmitMovsdMemFromXmm(ArrResSlot, 1);
+            }
+            else
+            {
+                LoadIntOperand(value, Rax, op);
+                EmitMovMemFromReg(ArrResSlot, Rax);
+            }
+            if (instruction.Arguments.Count > 1)
+            {
+                EmitLoadNumberAsInt64(instruction.Arguments[1].Operand, op);
+                EmitMovMemFromReg(ArrTmpSlot, Rax);
+            }
+            else
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(ArrTmpSlot, Rax);
+            }
+            if (instruction.Arguments.Count > 2)
+            {
+                EmitLoadNumberAsInt64(instruction.Arguments[2].Operand, op);
+                EmitMovMemFromReg(ArrTmp2Slot, Rax);
+            }
+            else
+            {
+                EmitMovRegFromMem(Rax, ArrLenSlot);
+                EmitMovMemFromReg(ArrTmp2Slot, Rax);
+            }
+            EmitArrayNormBound(ArrTmpSlot, ArrIdxSlot);
+            EmitArrayNormBound(ArrTmp2Slot, ArrAccSlot);
+            string loopLabel = NewLocalLabel("arr-fill-loop");
+            string doneLabel = NewLocalLabel("arr-fill-done");
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, ArrIdxSlot);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x3, doneLabel);                // jae done
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitMovRegFromMem(Rdx, ArrResSlot);
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+            EmitIncSlot("$arrIdx");
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+            if (resultOffset >= 0)
+            {
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+                EmitMovMemFromReg(resultOffset, Rax);    // fill returns the array
+            }
+        }
+
+        private void EmitArrayReverse(IrInstruction instruction, int resultOffset)
+        {
+            string loopLabel = NewLocalLabel("arr-reverse-loop");
+            string doneLabel = NewLocalLabel("arr-reverse-done");
+            EmitMovRegFromMem(Rax, ArrLenSlot);
+            EmitMovRegImm64(Rcx, 2);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x2, doneLabel);                // jb done (len < 2)
+            EmitXor32(Rax);
+            EmitMovMemFromReg(ArrIdxSlot, Rax);          // i = 0
+            EmitMovRegFromMem(Rax, ArrLenSlot);
+            Emit(0x48, 0xFF, 0xC8);                      // dec rax
+            EmitMovMemFromReg(ArrAccSlot, Rax);          // j = len-1
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, ArrIdxSlot);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x3, doneLabel);                // jae done (i >= j)
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+            EmitMovMemFromReg(ArrElemSlot, Rax);         // a
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+            EmitMovMemFromReg(ArrResSlot, Rax);          // b
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitMovRegFromMem(Rdx, ArrResSlot);
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);   // arr[i] = b
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitMovRegFromMem(Rdx, ArrElemSlot);
+            EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);   // arr[j] = a
+            EmitIncSlot("$arrIdx");
+            EmitDecSlot("$arrAcc");
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+            if (resultOffset >= 0)
+            {
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+                EmitMovMemFromReg(resultOffset, Rax);    // reverse returns the array
+            }
+        }
+
+        private void EmitArrayConcat(IrInstruction instruction, IrOperand objOperand, int resultOffset)
+        {
+            string op = OperationName(instruction);
+            // Total length in $arrTmp2 (runtime for unknown-layout arguments).
+            // Static array/string arguments are counted with runtime guards too.
+            EmitMovRegFromMem(Rax, ArrLenSlot);
+            EmitMovMemFromReg(ArrTmp2Slot, Rax);
+            foreach (IrArgument argument in instruction.Arguments)
+            {
+                IrOperand arg = argument.Operand;
+                string nextLabel = NewLocalLabel("arr-concat-count-next");
+                if (IsStringOperand(arg))
+                {
+                    EmitMovRegFromMem(Rax, ArrTmp2Slot);
+                    Emit(0x48, 0xFF, 0xC0);
+                    EmitMovMemFromReg(ArrTmp2Slot, Rax);
+                }
+                else if (OperandLayout(arg) is { IsArray: true })
+                {
+                    string skipLabel = NewLocalLabel("arr-concat-count-skip");
+                    LoadIntOperand(arg, Rax, op);
+                    EmitJumpIfNotHeapShaped(skipLabel);
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovRegFromMem(Rdx, ArrTmp2Slot);
+                    EmitRegReg(0x01, Rdx, Rax);
+                    EmitMovMemFromReg(ArrTmp2Slot, Rdx);
+                    MarkLocalLabel(skipLabel);
+                }
+                else
+                {
+                    // Unknown layout: string-shaped counts 1, heap-shaped its length.
+                    string notStringLabel = NewLocalLabel("arr-concat-notstring");
+                    string plusOneLabel = NewLocalLabel("arr-concat-plusone");
+                    LoadIntOperand(arg, Rax, op);
+                    EmitJumpIfNotStringShaped(notStringLabel);
+                    EmitMovRegFromMem(Rax, ArrTmp2Slot);
+                    Emit(0x48, 0xFF, 0xC0);
+                    EmitMovMemFromReg(ArrTmp2Slot, Rax);
+                    EmitJmp(nextLabel);
+                    MarkLocalLabel(notStringLabel);
+                    LoadIntOperand(arg, Rax, op);
+                    EmitJumpIfNotHeapShaped(plusOneLabel);
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovRegFromMem(Rdx, ArrTmp2Slot);
+                    EmitRegReg(0x01, Rdx, Rax);
+                    EmitMovMemFromReg(ArrTmp2Slot, Rdx);
+                    EmitJmp(nextLabel);
+                    MarkLocalLabel(plusOneLabel);
+                    EmitMovRegFromMem(Rax, ArrTmp2Slot);
+                    Emit(0x48, 0xFF, 0xC0);
+                    EmitMovMemFromReg(ArrTmp2Slot, Rax);
+                    MarkLocalLabel(nextLabel);
+                }
+            }
+            EmitAllocArrayWithCapacity(ArrTmp2Slot);
+            EmitMovMemFromReg(ArrNewSlot, Rax);
+            if (resultOffset >= 0) EmitMovMemFromReg(resultOffset, Rax);
+            EmitMovRegFromMem(Rcx, ArrTmp2Slot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);          // length = total
+            EmitXor32(Rax);
+            EmitMovMemFromReg(ArrIdxSlot, Rax);          // write cursor
+            void StoreAtCursor()
+            {
+                EmitMovRegFromMem(Rax, ArrNewSlot);
+                EmitMovRegFromMem(Rcx, ArrIdxSlot);
+                EmitMovRegFromMem(Rdx, ArrElemSlot);
+                EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
+                EmitIncSlot("$arrIdx");
+            }
+            void CopyElementsFrom(int srcSlot, int lenSlot)
+            {
+                string loopLabel = NewLocalLabel("arr-concat-copy-loop");
+                string doneLabel = NewLocalLabel("arr-concat-copy-done");
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset("$strJ"), Rax);
+                MarkLocalLabel(loopLabel);
+                EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
+                EmitMovRegFromMem(Rcx, lenSlot);
+                EmitRegReg(0x39, Rax, Rcx);
+                EmitJccLocal(0x3, doneLabel);
+                EmitMovRegFromMem(Rax, srcSlot);
+                EmitMovRegFromMem(Rcx, SlotOffset("$strJ"));
+                EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                EmitMovMemFromReg(ArrElemSlot, Rax);
+                StoreAtCursor();
+                EmitIncSlot("$strJ");
+                EmitJmp(loopLabel);
+                MarkLocalLabel(doneLabel);
+            }
+            // Receiver elements first.
+            {
+                string loopLabel = NewLocalLabel("arr-concat-self-loop");
+                string doneLabel = NewLocalLabel("arr-concat-self-done");
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset("$strJ"), Rax);
+                MarkLocalLabel(loopLabel);
+                EmitMovRegFromMem(Rax, SlotOffset("$strJ"));
+                EmitMovRegFromMem(Rcx, ArrLenSlot);
+                EmitRegReg(0x39, Rax, Rcx);
+                EmitJccLocal(0x3, doneLabel);
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+                EmitMovRegFromMem(Rcx, SlotOffset("$strJ"));
+                EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+                EmitMovMemFromReg(ArrElemSlot, Rax);
+                StoreAtCursor();
+                EmitIncSlot("$strJ");
+                EmitJmp(loopLabel);
+                MarkLocalLabel(doneLabel);
+            }
+            foreach (IrArgument argument in instruction.Arguments)
+            {
+                IrOperand arg = argument.Operand;
+                if (IsStringOperand(arg))
+                {
+                    LoadIntOperand(arg, Rax, op);
+                    EmitMovMemFromReg(ArrElemSlot, Rax);
+                    StoreAtCursor();
+                }
+                else if (OperandLayout(arg) is { IsArray: true })
+                {
+                    string skipLabel = NewLocalLabel("arr-concat-skip");
+                    string lenOkLabel = NewLocalLabel("arr-concat-lenok");
+                    LoadIntOperand(arg, Rax, op);
+                    EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitJumpIfNotHeapShaped(skipLabel);
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    MarkLocalLabel(skipLabel);
+                    CopyElementsFrom(SlotOffset("$pathSeg"), SlotOffset("$pathSegLen"));
+                }
+                else
+                {
+                    string notStringLabel = NewLocalLabel("arr-concat-copy-notstring");
+                    string argDoneLabel = NewLocalLabel("arr-concat-copy-done2");
+                    LoadIntOperand(arg, Rax, op);
+                    EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+                    EmitJumpIfNotStringShaped(notStringLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitMovMemFromReg(ArrElemSlot, Rax);
+                    StoreAtCursor();
+                    EmitJmp(argDoneLabel);
+                    MarkLocalLabel(notStringLabel);
+                    string plusOneLabel = NewLocalLabel("arr-concat-copy-plusone");
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitJumpIfNotHeapShaped(plusOneLabel);
+                    EmitMovRegFromMemDisp(Rax, Rax, 0);
+                    EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+                    CopyElementsFrom(SlotOffset("$pathSeg"), SlotOffset("$pathSegLen"));
+                    EmitJmp(argDoneLabel);
+                    MarkLocalLabel(plusOneLabel);
+                    EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+                    EmitMovMemFromReg(ArrElemSlot, Rax); // scalar appended as-is
+                    StoreAtCursor();
+                    MarkLocalLabel(argDoneLabel);
+                }
+            }
+        }
+
+        private void EmitArrayJoin(IrInstruction instruction, int resultOffset)
+        {
+            string op = OperationName(instruction);
+            int sepSlot = SlotOffset("$strRepl");     // not $pathSeg: number conversion clobbers it
+            int sepLenSlot = SlotOffset("$strSearchLen");
+            if (instruction.Arguments.Count >= 1)
+            {
+                IrOperand sep = instruction.Arguments[0].Operand;
+                if (IsStringOperand(sep))
+                {
+                    LoadIntOperand(sep, Rax, op);
+                    EmitMovMemFromReg(sepSlot, Rax);
+                }
+                else EmitConvertToString(sep, sepSlot, instruction);
+            }
+            else
+            {
+                EmitLeaString(Rax, internStringBlob(","));
+                EmitMovMemFromReg(sepSlot, Rax);
+            }
+            EmitMovRegFromMem(Rax, sepSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 0);
+            EmitMovMemFromReg(sepLenSlot, Rax);
+
+            void ConvertElemToArrRes()
+            {
+                string notStringLabel = NewLocalLabel("arr-join-notstring");
+                string doneLabel = NewLocalLabel("arr-join-converted");
+                EmitMovRegFromMem(Rax, ArrTmpSlot);
+                EmitJumpIfNotStringShaped(notStringLabel);
+                EmitMovRegFromMem(Rax, ArrTmpSlot);
+                EmitMovMemFromReg(ArrResSlot, Rax);      // already a string
+                EmitJmp(doneLabel);
+                MarkLocalLabel(notStringLabel);
+                EmitConvertToString(IrOperand.Variable("$arrTmp"), ArrResSlot, instruction);
+                MarkLocalLabel(doneLabel);
+            }
+            void CopyConvertedToResult()
+            {
+                // dst = result + 16 + written*2 (written chars in $arrAcc)
+                EmitMovRegFromMem(Rsi, ArrResSlot);
+                Emit(0x48, 0x83, 0xC6, 0x10);            // add rsi, 16
+                EmitMovRegFromMem(Rdi, ArrNewSlot);
+                EmitMovRegFromMem(Rcx, ArrAccSlot);
+                EmitRegReg(0x01, Rcx, Rcx);              // written*2
+                EmitRegReg(0x01, Rdi, Rcx);
+                Emit(0x48, 0x83, 0xC7, 0x10);            // add rdi, 16
+                EmitMovRegFromMem(Rax, ArrResSlot);
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);
+                EmitRegReg(0x01, Rcx, Rcx);              // bytes
+                Emit(0xF3, 0xA4);                        // rep movsb
+                EmitMovRegFromMem(Rax, ArrAccSlot);
+                EmitMovRegFromMem(Rcx, ArrResSlot);
+                EmitMovRegFromMemDisp(Rcx, Rcx, 0);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(ArrAccSlot, Rax);      // written += elemLen
+            }
+
+            // Pass 1: total length in $arrAcc.
+            EmitXor32(Rax);
+            EmitMovMemFromReg(ArrAccSlot, Rax);
+            EmitMovMemFromReg(ArrIdxSlot, Rax);
+            string loop1Label = NewLocalLabel("arr-join-pass1-loop");
+            string done1Label = NewLocalLabel("arr-join-pass1-done");
+            MarkLocalLabel(loop1Label);
+            EmitMovRegFromMem(Rax, ArrIdxSlot);
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x3, done1Label);
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+            EmitMovMemFromReg(ArrTmpSlot, Rax);
+            ConvertElemToArrRes();
+            EmitMovRegFromMem(Rax, ArrResSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 0);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitRegReg(0x01, Rcx, Rax);
+            EmitMovMemFromReg(ArrAccSlot, Rcx);
+            EmitIncSlot("$arrIdx");
+            EmitJmp(loop1Label);
+            MarkLocalLabel(done1Label);
+            // total += sepLen * (len-1) when len > 0
+            EmitMovRegFromMem(Rax, ArrLenSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            string noSepLabel = NewLocalLabel("arr-join-nosep");
+            EmitJccLocal(0x4, noSepLabel);               // je nosep (empty)
+            Emit(0x48, 0xFF, 0xC8);                      // dec rax (len-1)
+            EmitMovRegFromMem(Rcx, sepLenSlot);
+            EmitImul(Rax, Rcx);                          // (len-1) * sepLen
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitRegReg(0x01, Rcx, Rax);
+            EmitMovMemFromReg(ArrAccSlot, Rcx);
+            MarkLocalLabel(noSepLabel);
+
+            EmitMovRegFromMem(Rax, ArrAccSlot);
+            EmitMovMemFromReg(ArrTmp2Slot, Rax);         // total chars
+            EmitAllocArrayWithCapacity(ArrTmp2Slot);
+            // Reuse the fresh block as a runtime string: header0=chars, header8=chars*2.
+            EmitMovMemFromReg(ArrNewSlot, Rax);
+            if (resultOffset >= 0) EmitMovMemFromReg(resultOffset, Rax);
+            EmitMovRegFromMem(Rcx, ArrTmp2Slot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);
+            EmitRegReg(0x01, Rcx, Rcx);
+            EmitMovMemDispFromReg(8, Rax, Rcx);
+
+            // Pass 2: copy with separators.
+            EmitXor32(Rax);
+            EmitMovMemFromReg(ArrAccSlot, Rax);          // written = 0
+            EmitMovMemFromReg(ArrIdxSlot, Rax);
+            string loop2Label = NewLocalLabel("arr-join-pass2-loop");
+            string done2Label = NewLocalLabel("arr-join-pass2-done");
+            string skipSepLabel = NewLocalLabel("arr-join-skipsep");
+            MarkLocalLabel(loop2Label);
+            EmitMovRegFromMem(Rax, ArrIdxSlot);
+            EmitMovRegFromMem(Rcx, ArrLenSlot);
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x3, done2Label);
+            EmitMovRegFromMem(Rax, ArrIdxSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, skipSepLabel);             // je skip (first element)
+            EmitMovRegFromMem(Rsi, sepSlot);
+            Emit(0x48, 0x83, 0xC6, 0x10);
+            EmitMovRegFromMem(Rdi, ArrNewSlot);
+            EmitMovRegFromMem(Rcx, ArrAccSlot);
+            EmitRegReg(0x01, Rcx, Rcx);
+            EmitRegReg(0x01, Rdi, Rcx);
+            Emit(0x48, 0x83, 0xC7, 0x10);
+            EmitMovRegFromMem(Rcx, sepLenSlot);
+            EmitRegReg(0x01, Rcx, Rcx);
+            Emit(0xF3, 0xA4);                            // rep movsb (separator)
+            EmitMovRegFromMem(Rax, ArrAccSlot);
+            EmitMovRegFromMem(Rcx, sepLenSlot);
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovMemFromReg(ArrAccSlot, Rax);
+            MarkLocalLabel(skipSepLabel);
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitMovRegFromMem(Rcx, ArrIdxSlot);
+            EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
+            EmitMovMemFromReg(ArrTmpSlot, Rax);
+            ConvertElemToArrRes();
+            CopyConvertedToResult();
+            EmitIncSlot("$arrIdx");
+            EmitJmp(loop2Label);
+            MarkLocalLabel(done2Label);
         }
 
         private void EmitArraySearch(IrInstruction instruction, int resultOffset, bool indexOfMode)
@@ -7765,7 +8285,8 @@ public sealed class WindowsX64CodeGenerator
                             EmitJumpIfNotHeapShaped(fbTrapLabel);
                             if (instruction.MethodName is "push" or "pop" or "shift" or "unshift"
                                 or "includes" or "indexOf" or "map" or "filter" or "forEach"
-                                or "find" or "some" or "every" or "reduce")
+                                or "find" or "some" or "every" or "reduce"
+                                or "join" or "slice" or "concat" or "fill" or "reverse")
                             {
                                 EmitArrayMethodCall(instruction, objOperand);
                                 EmitJmp(spreadDoneLabel);
@@ -7882,7 +8403,8 @@ public sealed class WindowsX64CodeGenerator
                         EmitJumpIfNotHeapShaped(fbTrapLabel);
                         if (instruction.MethodName is "push" or "pop" or "shift" or "unshift"
                             or "includes" or "indexOf" or "map" or "filter" or "forEach"
-                            or "find" or "some" or "every" or "reduce")
+                            or "find" or "some" or "every" or "reduce"
+                            or "join" or "slice" or "concat" or "fill" or "reverse")
                         {
                             EmitArrayMethodCall(instruction, objOperand);
                             EmitJmp(callDoneLabel);

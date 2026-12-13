@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 54,
-  "updatedAt": "2026-12-13T00:15:09.927207+00:00",
+  "revision": 55,
+  "updatedAt": "2026-12-13T00:18:17.4581624+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -964,6 +964,10 @@
             {
               "id": "TR-039-F",
               "description": "Object spread copies own properties with later properties overriding when executed"
+            },
+            {
+              "id": "TR-039-G",
+              "description": "join/slice/concat/fill/reverse produce Node-identical results when executed"
             }
           ],
           "verificationMode": "automated",
