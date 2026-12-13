@@ -232,6 +232,26 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorYieldInsideSwitchCaseTest()
+    {
+        var image = Compile("""
+            function* g() { switch (2) { case (yield 99): yield 10; break; case 2: yield 20; break; default: yield 77; } yield 3; }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next(2);
+                const c = it.next();
+                return a.value * 100000 + b.value * 1000 + c.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // Sent 2 matches the discriminant, so the first case body runs.
+        Assert.Equal(9910003, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void GeneratorParametersSeedSegmentEnvironments()
     {
         var image = Compile("""

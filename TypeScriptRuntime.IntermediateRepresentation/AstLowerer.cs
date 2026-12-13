@@ -2431,7 +2431,8 @@ internal sealed class AstLowerer
                         // chain over all case tests in order, bodies with
                         // fallthrough jumps; default is the no-match target.
                         if (switchStmt.Cases.Count(c => c.Test is null) > 1) throw new SegmentAbortException();
-                        if (switchStmt.Cases.Any(c => c.Test is not null && ContainsSusp(c.Test))) throw new SegmentAbortException();
+                        // Case tests may themselves suspend (P2.9): they are
+                        // hoisted through TransformExpr like the discriminant.
                         string switchTempName = "delegateTemp" + body.Token.Start + "_" + delegateCounter++;
                         _delegateTemps.Add(switchTempName);
                         var (discPre, discSimple) = TransformExpr(switchStmt.Discriminant);
@@ -2447,8 +2448,10 @@ internal sealed class AstLowerer
                         {
                             SwitchCaseNode kase = switchStmt.Cases[i];
                             if (kase.Test is null) continue;
+                            var (testPre, testSimple) = TransformExpr(kase.Test);
+                            EmitPrefix(testPre);
                             PlanSegment cond = CloseCurrent(PlanEndKind.CondJump);
-                            cond.Cond = new BinaryExpressionNode(switchStmt.Token, TokenKind.StrictEquals, switchTempId, kase.Test);
+                            cond.Cond = new BinaryExpressionNode(switchStmt.Token, TokenKind.StrictEquals, switchTempId, testSimple);
                             cond.FalseTarget = segments.Count;
                             condSegs.Add((i, cond));
                         }
