@@ -344,7 +344,7 @@ public sealed class WindowsX64CodeGenerator
             if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
             if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
             if (target.StartsWith("$nodeBuffer", StringComparison.Ordinal)) { Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); continue; } // Buffer conversions (TR-043)
-            if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); continue; } // timers (TR-045)
+            if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
             {
                 Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); Bind("strtod"); Bind("snprintf");
@@ -8632,6 +8632,27 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaString(Rax, 0);
             EmitMovRegFromMem(Rcx, recSlot);
             EmitMovMemDispFromReg(0, Rax, Rcx);
+            // Uncaught timer/nextTick exceptions report like Node (residual
+            // cleanup): write the reason to stderr and exit nonzero in
+            // standalone executables; in-process hosts survive.
+            {
+                string skipWriteLabel = NewLocalLabel("timer-throw-skip");
+                EmitMovRegFromMem(Rax, SlotOffset("$mtExc"));
+                EmitMovMemFromReg(ArrTmpSlot, Rax);
+                EmitJumpIfNotStringShaped(skipWriteLabel);
+                EmitWriteStderrUtf16(ArrTmpSlot);
+                EmitLeaString(Rax, internStringBlob("\n"));
+                EmitMovMemFromReg(StrArgSlot, Rax);
+                EmitWriteStderrUtf16(StrArgSlot);
+                MarkLocalLabel(skipWriteLabel);
+                if (importExternCalls)
+                {
+                    EmitMovRegImm64(Rcx, 1);
+                    Emit(0x48, 0x83, 0xEC, 0x20);
+                    EmitBinderCall("ExitProcess");
+                    Emit(0x48, 0x83, 0xC4, 0x20);
+                }
+            }
             MarkLocalLabel(afterLabel);
         }
 

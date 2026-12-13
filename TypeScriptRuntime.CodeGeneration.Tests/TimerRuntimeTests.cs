@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using Specman.Testing;
 using TypeScriptRuntime.IntermediateRepresentation;
 using TypeScriptRuntime.Parsing;
@@ -126,6 +128,48 @@ public class TimerRuntimeTests
             Assert.Equal("ok", File.ReadAllText(output));
         }
         finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-045-A")]
+    public void UncaughtTimerExceptionReportsAndExitsNonzeroInExecutable()
+    {
+        byte[] pe = new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse("setTimeout(() => { throw \"timer-boom\"; }, 1);")),
+            "windows");
+
+        var (stdout, stderr, exitCode) = RunExecutableCapturingBoth(pe);
+        Assert.Contains("timer-boom", stderr);
+        Assert.Equal("", stdout);
+        Assert.NotEqual(0, exitCode);
+    }
+
+    private static (string Stdout, string Stderr, int ExitCode) RunExecutableCapturingBoth(byte[] bytes)
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        string path = Path.Combine(Path.GetTempPath(), $"tsrt-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(process);
+            using var outStream = new MemoryStream();
+            process.StandardOutput.BaseStream.CopyTo(outStream);
+            using var errStream = new MemoryStream();
+            process.StandardError.BaseStream.CopyTo(errStream);
+            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            return (Encoding.UTF8.GetString(outStream.ToArray()), Encoding.UTF8.GetString(errStream.ToArray()), process.ExitCode);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
     }
 
     [Fact]

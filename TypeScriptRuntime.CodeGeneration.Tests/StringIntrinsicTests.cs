@@ -161,6 +161,30 @@ public class StringIntrinsicTests
 
     [Fact]
     [SpecificationTest("TR-038-B")]
+    public void ExtremeMagnitudesFormatExactShortestRoundTrip()
+    {
+        string output = Path.Combine(Path.GetTempPath(), $"tsrt-num-extreme-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    fs.writeFileSync(\"{output}\", `${{5e-324}}|${{1.7976931348623157e308}}|${{2.2250738585072014e-308}}|${{0.1}}|${{1e21}}|${{123456789012345680000}}|${{0.000001}}|${{0.0000001}}`);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("5e-324|1.7976931348623157e+308|2.2250738585072014e-308|0.1|1e+21|123456789012345680000|0.000001|1e-7",
+                File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-B")]
     public void TemplateLiteralsInterpolateNumbersAndBooleans()
     {
         var image = Compile("""
