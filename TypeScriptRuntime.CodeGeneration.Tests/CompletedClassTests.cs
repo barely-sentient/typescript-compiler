@@ -150,6 +150,37 @@ public class CompletedClassTests
     }
 
     [Fact]
+    [SpecificationTest("TR-040-B")]
+    public void StaticBlocksAndInitializersBindThisToClass()
+    {
+        var image = Compile("""
+            function run() {
+                class Outer {
+                    constructor() { this.tag = 77; }
+                    make() {
+                        class C {
+                            static y = 5;
+                            static x = this.y;
+                            static { this.z = 8; C.x = this.x * 10 + this.z + this.tag; }
+                        }
+                        return C.x * 100 + C.z;
+                    }
+                }
+                const o = new Outer();
+                // this.y in the initializer reads the static field (5);
+                // the block's this is the class: this.x=5, this.z=8,
+                // this.tag is undefined (0) -> C.x = 58; make() = 5808.
+                // The enclosing instance this is restored afterwards.
+                return o.make() + thisTag(o);
+            }
+            function thisTag(o) { return o.tag; }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(5808 + 77, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-040-C")]
     public void PrivateFieldReadableInsideClass()
     {

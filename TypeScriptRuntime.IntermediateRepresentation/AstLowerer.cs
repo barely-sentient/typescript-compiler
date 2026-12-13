@@ -290,13 +290,33 @@ internal sealed class AstLowerer
                 if (privateNames.Count > 0) _privateNamesByClass[node] = privateNames;
                 var staticProps = classMembers.OfType<PropertyDefinitionNode>()
                     .Where(p => p.Modifiers.Contains(TokenKind.KeywordStatic)).ToList();
-                if (staticProps.Count > 0)
+                // Names assigned through `this` inside static blocks or
+                // static initializers are static fields too (JS creates
+                // them on the class), so class-name reads route to the
+                // static object for them as well.
+                var assignedStaticNames = new HashSet<string>(StringComparer.Ordinal);
+                void ScanStaticAssignments(AstNode scanNode)
+                {
+                    if (scanNode is ClassDeclarationNode or ClassExpressionNode) return;
+                    if (scanNode is FunctionDeclarationNode or FunctionExpressionNode) return;
+                    if (scanNode is AssignmentExpressionNode { Left: MemberExpressionNode { Object: ThisNode, PropertyName: { } assignedField } })
+                        assignedStaticNames.Add(MangleFieldName(node, assignedField));
+                    foreach (AstNode child in scanNode.Children) ScanStaticAssignments(child);
+                }
+                foreach (AstNode member in classMembers)
+                {
+                    if (member is StaticBlockNode staticBlock) ScanStaticAssignments(staticBlock.Body);
+                    else if (member is PropertyDefinitionNode { Initializer: { } init } prop2
+                        && prop2.Modifiers.Contains(TokenKind.KeywordStatic)) ScanStaticAssignments(init);
+                }
+                if (staticProps.Count > 0 || assignedStaticNames.Count > 0)
                 {
                     string field = $"$static@{node.Token.Start}";
                     _heapSlots.Add(field);
                     if (stack.Count > 0) AddOwnSynthetic(stack[^1], field);
                     var names = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var p in staticProps) names.Add(MangleFieldName(node, p.Name));
+                    foreach (string assigned in assignedStaticNames) names.Add(assigned);
                     _staticFieldsByClass[node] = (field, names);
                 }
             }
@@ -4077,6 +4097,39 @@ internal sealed class AstLowerer
         return proto;
     }
 
+    /// <summary>Static-context `this` value: the class's static fields
+    /// object when the class declares static fields (so `this.y` and `C.y`
+    /// agree), else the materialized constructor object.</summary>
+    private IrOperand EmitStaticThisValue(AstNode classNode, string? name)
+    {
+        if (_staticFieldsByClass.TryGetValue(classNode, out var info))
+            return EmitLoadSlotOperand(info.Slot);
+        if (name is not null && _declByNode.TryGetValue(classNode, out var declaration))
+            return LowerIdentifierFromDecl(declaration);
+        var codeOperand = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(classNode, "$unknown"));
+        return _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+    }
+
+    /// <summary>Lower a static block / static field initializer with `this`
+    /// bound to the class (JS semantics), restoring the enclosing receiver
+    /// afterwards. Arrow depth resets so `this` inside the block means the
+    /// class binding, not an enclosing arrow's capture.</summary>
+    private void LowerWithStaticThis(AstNode classNode, string? name, Action lower)
+    {
+        IrOperand saved = EmitLoadSlotOperand("$this");
+        EmitBindThisSlot(EmitStaticThisValue(classNode, name));
+        int savedDepth = _arrowDepth;
+        _arrowDepth = 0;
+        try { lower(); }
+        finally { _arrowDepth = savedDepth; }
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$this", Left = saved });
+    }
+
+    private void EmitBindThisSlot(IrOperand value)
+    {
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$this", Left = value });
+    }
+
     /// <summary>Static field storage (TR-040): one object per class in a
     /// synthetic env cell, initializers evaluated at class definition.</summary>
     private void EmitStaticFieldDefinitions(AstNode classNode)
@@ -4089,12 +4142,12 @@ internal sealed class AstLowerer
         {
             if (member is PropertyDefinitionNode prop && prop.Modifiers.Contains(TokenKind.KeywordStatic))
             {
-                IrOperand init = prop.Initializer is not null
-                    ? LowerExpression(prop.Initializer)
-                    : UndefinedOperand();
+                IrOperand? init = null;
+                if (prop.Initializer is not null)
+                    LowerWithStaticThis(classNode, null, () => init = LowerExpression(prop.Initializer));
                 _builder.Emit(new IrInstruction
                 {
-                    Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(reg), Right = init,
+                    Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(reg), Right = init ?? UndefinedOperand(),
                     Name = MangleFieldName(classNode, prop.Name),
                 });
             }
@@ -4132,7 +4185,8 @@ internal sealed class AstLowerer
             });
         }
         foreach (AstNode member in members)
-            if (member is StaticBlockNode staticBlock) LowerStatement(staticBlock.Body);
+            if (member is StaticBlockNode staticBlock)
+                LowerWithStaticThis(classNode, name, () => LowerStatement(staticBlock.Body));
     }
 
     private LoopContext FindLoopContext(string? label, AstNode node, bool forContinue = false)
@@ -4945,6 +4999,9 @@ internal sealed class AstLowerer
                 string cellReg = _builder.NewRegister();
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = cellReg, Left = IrOperand.Register(envReg), Name = fieldName });
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = IrOperand.Register(cellReg), Right = proto, Name = "value" });
+                foreach (AstNode member in ClassMembersOf(classExpr))
+                    if (member is StaticBlockNode staticBlock)
+                        LowerWithStaticThis(classExpr, null, () => LowerStatement(staticBlock.Body));
                 string ctorReg = _builder.NewRegister();
                 _builder.Emit(new IrInstruction
                 {
