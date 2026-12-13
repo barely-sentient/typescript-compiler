@@ -150,6 +150,33 @@ public class CompletedClassTests
     }
 
     [Fact]
+    [SpecificationTest("TR-040-D")]
+    public void ComputedSettersInterceptWrites()
+    {
+        var image = Compile("""
+            function run() {
+                class A { set v(val) { this.x = val; } }
+                class B extends A {
+                    constructor() { super(); this.x = 0; }
+                    setViaSuper(val) { super["v"] = val; }
+                }
+                const a = new A();
+                const k = "v";
+                a["v"] = 5;
+                a[k] = 7;
+                const b = new B();
+                b.setViaSuper(33);
+                // plain computed setter: 7 (var key overwrites literal key);
+                // super computed setter writes the instance: 33
+                return a.x * 100 + b.x;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(733, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-040-B")]
     public void StaticBlocksAndInitializersBindThisToClass()
     {

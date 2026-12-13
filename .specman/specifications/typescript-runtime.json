@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 56,
-  "updatedAt": "2026-12-13T01:12:05.5020919+00:00",
+  "revision": 58,
+  "updatedAt": "2026-12-13T16:49:50.4563655+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -579,6 +579,10 @@
             {
               "id": "TR-022-C",
               "description": "console.log of a string argument writes the string and a newline to stdout when the standalone executable runs"
+            },
+            {
+              "id": "TR-022-D",
+              "description": "The identifier \u0060undefined\u0060 evaluates to the undefined value in expressions (comparisons, typeof, template interpolation, variable initialization) and is shadowed by user declarations."
             }
           ],
           "verificationMode": "automated",
@@ -993,6 +997,10 @@
             {
               "id": "TR-040-C",
               "description": "A #private field is readable inside the class and rejected outside it when executed"
+            },
+            {
+              "id": "TR-040-D",
+              "description": "Computed-member assignment (obj[key] = value, including super[key]) invokes accessor setters found on the prototype chain with the correct receiver, matching named-assignment semantics."
             }
           ],
           "verificationMode": "automated",

@@ -13,6 +13,37 @@ public class NodeApiTests
             new IrLoweringPipeline().Lower(AstParser.Parse(source)));
 
     [Fact]
+    [SpecificationTest("TR-022-D")]
+    public void UndefinedIdentifierEvaluatesAndTypeofWorks()
+    {
+        var image = Compile("""
+            function run() {
+                let x = 5;
+                let u = undefined;
+                function shadowed() { let undefined = 5; return undefined; }
+                const closure = () => 1;
+                let score = 0;
+                if (x === undefined) score += 1000;
+                if (u === undefined) score += 100;
+                if (typeof undefined === "undefined") score += 10;
+                if (typeof x === "number") score += 1;
+                if (typeof "s" === "string") score += 10000;
+                if (typeof true === "boolean") score += 100000;
+                if (typeof null === "object") score += 1000000;
+                if (typeof closure === "function") score += 10000000;
+                if (typeof {} === "object") score += 100000000;
+                score += shadowed() * 1000000000;
+                return score;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // 100 (u undef) + 10 (typeof undef) + 1 (typeof number) + 10000
+        // + 100000 + 1000000 + 10000000 + 100000000 + 5*1000000000
+        Assert.Equal(5111110111L, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-022-B")]
     public void ProcessPidReturnsExecutingProcessId()
     {

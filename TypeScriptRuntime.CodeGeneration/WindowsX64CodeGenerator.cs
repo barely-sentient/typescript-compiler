@@ -614,6 +614,7 @@ public sealed class WindowsX64CodeGenerator
         private readonly List<byte> _code = [];
         private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
         private readonly Dictionary<string, NumType> _regTypes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IrConstantKind> _regConstantKinds = new(StringComparer.Ordinal);
         private readonly Dictionary<string, NumType> _slotTypes = new(StringComparer.Ordinal);
 
         // (String-returning functions are supplied via the constructor:
@@ -958,6 +959,8 @@ public sealed class WindowsX64CodeGenerator
                     switch (instruction.Opcode)
                     {
                         case IrOpcode.Constant when instruction.Result is not null:
+                            if (instruction.Constant is not null)
+                                _regConstantKinds[instruction.Result] = instruction.Constant.Kind;
                             if (instruction.Constant is { Kind: IrConstantKind.Numeric, Number: { } cnum }
                                 && cnum == Math.Truncate(cnum) && cnum >= 0 && cnum <= int.MaxValue)
                                 regConstInts[instruction.Result] = (int)cnum;
@@ -1167,7 +1170,21 @@ public sealed class WindowsX64CodeGenerator
                             }
                             break;
                         case IrOpcode.Unary when instruction.Result is not null && instruction.Operator is { } unaryOp:
-                            _regTypes[instruction.Result] = unaryOp == TokenKind.Not ? NumType.Bool : OperandType(instruction.Left);
+                            if (unaryOp == TokenKind.KeywordTypeOf)
+                            {
+                                // typeof results are strings (TR-022-D).
+                                // Legacy function values (raw code pointers)
+                                // are indistinguishable by runtime shape:
+                                // provenance candidates mark them "function".
+                                _regTypes[instruction.Result] = NumType.Unknown;
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                    ClassName = CandidatesOf(instruction.Left) is { Count: > 0 } ? "$typeofFn" : null,
+                                };
+                            }
+                            else
+                                _regTypes[instruction.Result] = unaryOp == TokenKind.Not ? NumType.Bool : OperandType(instruction.Left);
                             break;
                         case IrOpcode.Call when instruction.Result is not null:
                             _regTypes[instruction.Result] = instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } target }
@@ -3004,6 +3021,51 @@ public sealed class WindowsX64CodeGenerator
             LoadIntConverted(instruction.Right.Value, Rax, OperationName(instruction));
             EmitMovMemFromReg(DynKeySlot, Rax);
             EmitStoreDynValue(value, OperationName(instruction));
+            // Computed setter intercept (TR-040-D): a "$setter" wrapper
+            // (tag 6) for the runtime key intercepts the write, matching
+            // named-access semantics (super stores pass the current $this).
+            {
+                string noSetterLabel = NewLocalLabel("dyn-idx-setter-none");
+                EmitMovRegFromMem(Rax, DynKeySlot);
+                EmitMovMemFromReg(ArrTmpSlot, Rax);          // park original key
+                EmitJumpIfNotStringShaped(noSetterLabel);    // non-string keys can't name accessors
+                EmitStringConcat(instruction, instruction.Right.Value,
+                    IrOperand.Literal(IrConstant.String("$setter")), ArrTmp2Slot);
+                EmitMovRegFromMem(Rax, ArrTmp2Slot);
+                EmitMovMemFromReg(DynKeySlot, Rax);
+                EmitDynFindChain(mayBeString: false);
+                EmitMovRegFromMem(Rax, DynNodeSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, noSetterLabel);            // je noSetter (miss)
+                EmitMovRegFromMemDisp(Rcx, Rax, 24);
+                EmitMovMemFromReg(ArrElemSlot, Rcx);         // park wrapper value
+                EmitRegReg(0x89, Rax, Rcx);
+                EmitJumpIfNotHeapShaped(noSetterLabel);
+                EmitRegReg(0x89, Rcx, Rax);                  // mov rcx, rax (alignment: -1-sized values)
+                Emit(0x48, 0x83, 0xE1, 0x07);                // and rcx, 7
+                EmitJccLocal(0x5, noSetterLabel);            // jne noSetter
+                EmitMovRegFromMemDisp(Rcx, Rax, 32);         // wrapper tag field
+                EmitMovRegImm64(Rdx, 6);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, noSetterLabel);            // jne noSetter
+                EmitMovRegFromMemDisp(R10, Rax, 24);         // env
+                EmitMovRegFromMemDisp(Rax, Rax, 16);         // code
+                if (IsFloatOperand(value))
+                    EmitMovsdXmmFromMem(0, DynValueSlot);
+                else
+                    EmitMovRegFromMem(Rdx, DynValueSlot);
+                EmitAccessorReceiver(instruction);          // this (super stores: current $this)
+                Emit(0x48, 0x83, 0xEC, 0x20);
+                Emit(0xFF, 0xD0);                            // call rax
+                Emit(0x48, 0x83, 0xC4, 0x20);
+                EmitJmp(dynDone);
+                MarkLocalLabel(noSetterLabel);
+                // The find chain leaves DynObj at the last object searched;
+                // re-resolve the store target before the fixed-field loop.
+                EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
+                EmitMovRegFromMem(Rax, ArrTmpSlot);
+                EmitMovMemFromReg(DynKeySlot, Rax);          // restore original key
+            }
             if (layout is { IsArray: false })
             {
                 for (int fi = 0; fi < layout.Fields.Count; fi++)
@@ -3652,6 +3714,143 @@ public sealed class WindowsX64CodeGenerator
             MarkLocalLabel(doneLabel);
         }
 
+        /// <summary>typeof (TR-022-D): statically-known operand shapes map
+        /// directly; unknown values dispatch on runtime shape (undefined is
+        /// 0, closures/ctor objects are "function", strings by shape,
+        /// everything else heap-shaped is "object", the rest "number").</summary>
+        private void EmitTypeOf(IrInstruction instruction, IrOperand operand, int resultOffset)
+        {
+            void EmitTypeName(string typeName)
+            {
+                EmitLeaString(Rax, internStringBlob(typeName));
+                EmitMovMemFromReg(resultOffset, Rax);
+            }
+
+            // Provenance-marked function values (legacy raw code pointers).
+            if (instruction.Result is { } resultReg
+                && _regLayouts.GetValueOrDefault(resultReg) is { ClassName: "$typeofFn" })
+            {
+                EmitTypeName("function");
+                return;
+            }
+
+            if (operand is { Kind: IrOperandKind.Constant, Constant: { } constant })
+            {
+                EmitTypeName(constant.Kind switch
+                {
+                    IrConstantKind.Undefined => "undefined",
+                    IrConstantKind.Null => "object",
+                    IrConstantKind.String => "string",
+                    IrConstantKind.Boolean => "boolean",
+                    _ => "number",
+                });
+                return;
+            }
+            if (operand.Kind == IrOperandKind.FunctionReference)
+            {
+                EmitTypeName("function");
+                return;
+            }
+            // Registers produced by constant instructions keep their kind
+            // (typeof null is "object", distinct from undefined's 0 bits).
+            if (operand is { Kind: IrOperandKind.Register, Name: { } regName }
+                && _regConstantKinds.TryGetValue(regName, out var constKind))
+            {
+                EmitTypeName(constKind switch
+                {
+                    IrConstantKind.Undefined => "undefined",
+                    IrConstantKind.Null => "object",
+                    IrConstantKind.String => "string",
+                    IrConstantKind.Boolean => "boolean",
+                    _ => "number",
+                });
+                return;
+            }
+            AllocLayout? operandLayout = OperandLayout(operand);
+            if (operandLayout is { IsString: true })
+            {
+                EmitTypeName("string");
+                return;
+            }
+            if (operandLayout is { IsArray: true })
+            {
+                EmitTypeName("object");
+                return;
+            }
+            // Plain object layouts (empty ones are string-shaped by the
+            // numbers alone, so this must precede runtime dispatch);
+            // closure/ctor shapes carry a "code" field and fall through.
+            if (operandLayout is not null && !operandLayout.Fields.Contains("code"))
+            {
+                EmitTypeName("object");
+                return;
+            }
+            // Static numeric/bool answers only without a layout: closure
+            // and ctor-object layouts carry a "code" field and must reach
+            // the runtime shape dispatch below.
+            if (operandLayout is null)
+            {
+                switch (OperandType(operand))
+                {
+                    case NumType.Float:
+                    case NumType.Int:
+                        EmitTypeName("number");
+                        return;
+                    case NumType.Bool:
+                        EmitTypeName("boolean");
+                        return;
+                }
+            }
+
+            string undefinedLabel = NewLocalLabel("typeof-undefined");
+            string numberLabel = NewLocalLabel("typeof-number");
+            string notStringLabel = NewLocalLabel("typeof-notstring");
+            string checkCtorLabel = NewLocalLabel("typeof-check-ctor");
+            string functionLabel = NewLocalLabel("typeof-function");
+            string objectLabel = NewLocalLabel("typeof-object");
+            string doneLabel = NewLocalLabel("typeof-done");
+            LoadIntOperand(operand, Rax, OperationName(instruction));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, undefinedLabel);          // je undefined (0)
+            EmitJumpIfNotHeapShaped(numberLabel);       // jb number (numeric bits)
+            EmitJumpIfNotStringShaped(notStringLabel);
+            EmitLeaString(Rax, internStringBlob("string"));
+            EmitMovMemFromReg(resultOffset, Rax);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(notStringLabel);
+            LoadIntOperand(operand, Rax, OperationName(instruction));
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovRegImm64(Rdx, 2);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x5, checkCtorLabel);          // jne ctor check (header0 != 2)
+            EmitMovRegFromMemDisp(Rcx, Rax, 8);         // closure header8 also 2
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x4, functionLabel);           // je function (closure)
+            EmitJmp(objectLabel);
+            MarkLocalLabel(checkCtorLabel);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovRegImm64(Rdx, 4);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x5, objectLabel);             // jne object
+            EmitMovRegFromMemDisp(Rcx, Rax, 40);        // ctor tag field
+            EmitMovRegImm64(Rdx, 1);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x4, functionLabel);           // je function (ctor object tag=1)
+            EmitJmp(objectLabel);
+            MarkLocalLabel(undefinedLabel);
+            EmitTypeName("undefined");
+            EmitJmp(doneLabel);
+            MarkLocalLabel(numberLabel);
+            EmitTypeName("number");
+            EmitJmp(doneLabel);
+            MarkLocalLabel(functionLabel);
+            EmitTypeName("function");
+            EmitJmp(doneLabel);
+            MarkLocalLabel(objectLabel);
+            EmitTypeName("object");
+            MarkLocalLabel(doneLabel);
+        }
+
         private void EmitUnary(IrInstruction instruction)
         {
             if (instruction.Result is null || instruction.Left is null)
@@ -3687,6 +3886,12 @@ public sealed class WindowsX64CodeGenerator
             TokenKind op = instruction.Operator.Value;
             IrOperand operand = instruction.Left.Value;
             int resultOffset = SlotOffset(instruction.Result);
+
+            if (op == TokenKind.KeywordTypeOf)
+            {
+                EmitTypeOf(instruction, operand, resultOffset);
+                return;
+            }
 
             if (op == TokenKind.Not)
             {

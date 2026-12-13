@@ -5075,13 +5075,20 @@ internal sealed class AstLowerer
         }
     }
 
-    private IrOperand LowerIdentifier(IdentifierNode identifier) =>
-        identifier.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
-        || identifier.Name.StartsWith("yieldTemp", StringComparison.Ordinal)
-        || identifier.Name.StartsWith("delegate", StringComparison.Ordinal)
-        || identifier.Name.StartsWith("catchTemp", StringComparison.Ordinal)
-            ? EmitLoadSlotOperand("$" + identifier.Name)
-            : LowerIdentifierFromDecl(ResolveDecl(identifier));
+    private IrOperand LowerIdentifier(IdentifierNode identifier)
+    {
+        if (identifier.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
+            || identifier.Name.StartsWith("yieldTemp", StringComparison.Ordinal)
+            || identifier.Name.StartsWith("delegate", StringComparison.Ordinal)
+            || identifier.Name.StartsWith("catchTemp", StringComparison.Ordinal))
+            return EmitLoadSlotOperand("$" + identifier.Name);
+        // The ambient `undefined` binding (TR-022-D): evaluates to the
+        // undefined value unless shadowed by a user declaration.
+        if (identifier.Name == "undefined"
+            && !(_scopes.TryResolve(identifier, out var declaration) && declaration is not null))
+            return UndefinedOperand();
+        return LowerIdentifierFromDecl(ResolveDecl(identifier));
+    }
 
     /// <summary>Seed the lexical-this capture cell at arrow creation time
     /// (P3.14): the cell lives in the shared closure env and is owned
