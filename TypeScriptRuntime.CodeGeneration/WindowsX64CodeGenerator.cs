@@ -164,9 +164,10 @@ public sealed class WindowsX64CodeGenerator
         {
             if (instruction.Opcode == IrOpcode.AllocateObject)
                 foreach (string field in instruction.FieldNames)
-                    if (field.Contains('@')) envFieldSet.Add(field);
+                    if (field.Contains('@') || field.StartsWith("$delegate", StringComparison.Ordinal)) envFieldSet.Add(field);
             if (instruction.Opcode is IrOpcode.LoadMember or IrOpcode.StoreMember
-                && instruction.Name is { } memberName && memberName.Contains('@'))
+                && instruction.Name is { } memberName
+                && (memberName.Contains('@') || memberName.StartsWith("$delegate", StringComparison.Ordinal)))
                 envFieldSet.Add(memberName);
         }
         string[] envFields = envFieldSet.ToArray();

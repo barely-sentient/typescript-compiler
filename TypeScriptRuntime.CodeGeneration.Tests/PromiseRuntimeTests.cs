@@ -266,6 +266,26 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitInsideWhileLoopWithBreakDefersEachIteration()
+    {
+        string output = TempPath("await-while-break");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = 0; let i = 0; while (true) {{ i++; await Promise.resolve(1); s += i; if (i >= 3) {{ break; }} }} fs.writeFileSync(\"{output}\", `${{s}}`); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("6", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {

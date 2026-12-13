@@ -151,6 +151,86 @@ public class GeneratorRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-041-A")]
+    public void GeneratorBreakAndContinueAcrossSegments()
+    {
+        var image = Compile("""
+            function* g() { let i = 0; while (true) { i++; yield i; if (i >= 3) { break; } } return 50; }
+            function* k() { for (let i = 0; i < 5; i++) { if (i === 2) { continue; } yield i; } }
+            function run() {
+                const it = g();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const d = it.next();
+                const it2 = k();
+                const w = it2.next();
+                const x = it2.next();
+                const y = it2.next();
+                const z = it2.next();
+                return a.value * 10000000 + b.value * 1000000 + c.value * 100000 + d.value * 1000 + (d.done ? 100 : 0)
+                    + w.value * 10000 + x.value * 1000 + y.value * 100 + z.value * 10 + (z.done ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // g: 1,2,3,return 50 done -> 12350100... scaled: 1*10^7+2*10^6+3*10^5+50*10^3+100
+        // k: 0,1,3,4 done -> 0*10^4+1*10^3+3*100+4*10+1 = 1341; total below
+        Assert.Equal(12351440, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
+    public void YieldStarDelegatesAndCapturesReturnValue()
+    {
+        var image = Compile("""
+            function* inner() { yield 1; yield 2; return 9; }
+            function* outer() { const r = yield* inner(); yield r; }
+            function* sentOuter() { yield* inner2(); }
+            function* inner2() { const x = yield 1; yield x + 1; }
+            function run() {
+                const it = outer();
+                const a = it.next();
+                const b = it.next();
+                const c = it.next();
+                const d = it.next();
+                const it2 = sentOuter();
+                const p = it2.next();
+                const q = it2.next(41);
+                return a.value * 100000 + b.value * 10000 + c.value * 1000 + d.value * 100 + (d.done ? 1 : 0)
+                    + p.value * 1000000 + q.value;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // outer: 1,2,9(r),done -> 129001; sentOuter: p=1 (x1000000), q=42 (sent 41 + 1)
+        Assert.Equal(129001 + 1000042, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-C")]
+    public void AsyncGeneratorYieldStarDelegatesAwaitedValues()
+    {
+        string output = TempPath("async-gen-star");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    async function* inner() { yield await Promise.resolve(3); yield 4; }\n" +
+                "    async function* outer() { yield* inner(); yield 5; }\n" +
+                "    const g = outer();\n" +
+                $"    g.next().then(a => {{ fs.appendFileSync(\"{output}\", `${{a.value}}`); g.next().then(b => {{ fs.appendFileSync(\"{output}\", `,${{b.value}}`); g.next().then(c => {{ fs.appendFileSync(\"{output}\", `,${{c.value}}`); }}); }}); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("3,4,5", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-041-B")]
     public void ForOfConsumesGeneratorValues()
     {

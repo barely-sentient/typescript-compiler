@@ -352,12 +352,20 @@ internal sealed class AstLowerer
         foreach (AstNode fnNode in _functionDepth.Keys)
         {
             if (!IsGeneratorFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
+            var delegateTempsBefore = new HashSet<string>(_delegateTemps);
             if (TryPlanGeneratorSegments(blk, IsAsyncFunctionLike(fnNode)) is null
                 && TryPlanControlFlowSegments(blk, includeAwait: IsAsyncFunctionLike(fnNode), includeYield: true) is null) continue;
             _generatorFns.Add(fnNode);
             string field = $"$gen@{fnNode.Token.Start}";
             _heapSlots.Add(field);
             AddOwnSynthetic(fnNode, field);
+            foreach (string t in _delegateTemps)
+            {
+                if (delegateTempsBefore.Contains(t)) continue;
+                string f = "$" + t;
+                _heapSlots.Add(f);
+                AddOwnSynthetic(fnNode, f);
+            }
             foreach (SymbolDeclaration decl in _declByNode.Values)
             {
                 if (decl.Kind is DeclarationKind.Function or DeclarationKind.Class or DeclarationKind.ImportBinding) continue;
@@ -817,6 +825,7 @@ internal sealed class AstLowerer
 
     private readonly HashSet<AstNode> _segmentedAsyncFns = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<AstNode> _cfgAsyncFns = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<string> _delegateTemps = new(StringComparer.Ordinal);
     private int _segmentCounter;
 
     // ---------- generator segmentation (TR-041) ----------
@@ -1559,6 +1568,14 @@ internal sealed class AstLowerer
     // shapes are unaffected.
     private enum PlanEndKind { Fallthrough, Await, Yield, Jump, CondJump }
 
+    private sealed class CfgLoopCtx(string? label, bool isLoop)
+    {
+        public string? Label { get; } = label;
+        public bool IsLoop { get; } = isLoop;
+        public List<PlanSegment> Breaks { get; } = [];
+        public List<PlanSegment> Continues { get; } = [];
+    }
+
     private sealed class PlanSegment
     {
         public List<AstNode> Statements { get; } = [];
@@ -1580,6 +1597,7 @@ internal sealed class AstLowerer
             var cur = new List<AstNode>();
             string? curTemp = null;
             int tempCounter = 0;
+            int delegateCounter = 0;
 
             bool ContainsSusp(AstNode node)
             {
@@ -1601,6 +1619,70 @@ internal sealed class AstLowerer
                     or ClassDeclarationNode or ClassExpressionNode)
                     return false;
                 return node.Children.Any(ContainsBreakContinue);
+            }
+
+            var loopContexts = new Stack<CfgLoopCtx>();
+
+            CfgLoopCtx? FindLoopCtx(string? label, bool loopsOnly)
+            {
+                foreach (CfgLoopCtx ctx in loopContexts)
+                {
+                    if (loopsOnly && !ctx.IsLoop) continue;
+                    if (label is null || ctx.Label == label) return ctx;
+                }
+                return null;
+            }
+
+            IdentifierNode EmitYieldStarPrelude(YieldExpressionNode ystar)
+            {
+                int n = delegateCounter++;
+                string tempName = "delegateTemp" + n;
+                string resName = "delegateRes" + n;
+                string sentName = "delegateSent" + n;
+                string stepName = "delegateStep" + n;
+                foreach (string t in new[] { tempName, resName, sentName, stepName })
+                    _delegateTemps.Add(t);
+                Token tok = ystar.Token;
+                var tempId = new IdentifierNode(tok, tempName);
+                var sentId = new IdentifierNode(tok, sentName);
+                var resId = new IdentifierNode(tok, resName);
+                var stepId = new IdentifierNode(tok, stepName);
+                AstNode undef = new LiteralNode(tok, LiteralKind.Null, "undefined");
+                var prelude = new List<AstNode>
+                {
+                    new VariableDeclarationNode(tok, TokenKind.KeywordConst,
+                        [new VariableDeclaratorNode(tok, tempId, null, ystar.Argument!)]),
+                    new VariableDeclarationNode(tok, TokenKind.KeywordLet,
+                        [new VariableDeclaratorNode(tok, sentId, null, undef)]),
+                    new VariableDeclarationNode(tok, TokenKind.KeywordLet,
+                        [new VariableDeclaratorNode(tok, resId, null, undef)]),
+                    new WhileStatementNode(tok,
+                        new LiteralNode(tok, LiteralKind.True, "true"),
+                        new BlockNode(tok, [
+                            new VariableDeclarationNode(tok, TokenKind.KeywordConst,
+                                [new VariableDeclaratorNode(tok, stepId, null,
+                                    includeAwait
+                                        ? new AwaitExpressionNode(tok,
+                                            new CallExpressionNode(tok,
+                                                new MemberExpressionNode(tok, tempId, "next", null, false, false),
+                                                [sentId], null, false))
+                                        : new CallExpressionNode(tok,
+                                            new MemberExpressionNode(tok, tempId, "next", null, false, false),
+                                            [sentId], null, false))]),
+                            new IfStatementNode(tok,
+                                new MemberExpressionNode(tok, stepId, "done", null, false, false),
+                                new BlockNode(tok, [
+                                    new ExpressionStatementNode(tok, new AssignmentExpressionNode(tok, TokenKind.Assign, resId,
+                                        new MemberExpressionNode(tok, stepId, "value", null, false, false))),
+                                    new BreakStatementNode(tok, null),
+                                ]),
+                                null),
+                            new ExpressionStatementNode(tok, new AssignmentExpressionNode(tok, TokenKind.Assign, sentId,
+                                new YieldExpressionNode(tok, new MemberExpressionNode(tok, stepId, "value", null, false, false), false))),
+                        ])),
+                };
+                foreach (AstNode stmt in prelude) ProcessStmt(stmt);
+                return resId;
             }
 
             PlanSegment CloseCurrent(PlanEndKind kind)
@@ -1876,7 +1958,7 @@ internal sealed class AstLowerer
                 }
             }
 
-            void ProcessStmt(AstNode stmt)
+            void ProcessStmt(AstNode stmt, string? loopLabel = null)
             {
                 switch (stmt)
                 {
@@ -1885,6 +1967,11 @@ internal sealed class AstLowerer
                         break;
                     case ExpressionStatementNode es:
                     {
+                        if (includeYield && es.Expression is YieldExpressionNode { IsGenerator: true } ystar)
+                        {
+                            EmitYieldStarPrelude(ystar);
+                            break;
+                        }
                         var (pre, simple) = TransformExpr(es.Expression);
                         EmitPrefix(pre);
                         cur.Add(new ExpressionStatementNode(es.Token, simple));
@@ -1894,6 +1981,13 @@ internal sealed class AstLowerer
                     {
                         foreach (VariableDeclaratorNode declarator in vd.Declarations)
                         {
+                            if (includeYield && declarator.Initializer is YieldExpressionNode { IsGenerator: true } ystar)
+                            {
+                                IdentifierNode resId = EmitYieldStarPrelude(ystar);
+                                cur.Add(new VariableDeclarationNode(vd.Token, vd.DeclarationKind,
+                                    [new VariableDeclaratorNode(declarator.Token, declarator.Name, declarator.Type, resId)]));
+                                continue;
+                            }
                             if (declarator.Initializer is null)
                             {
                                 cur.Add(new VariableDeclarationNode(vd.Token, vd.DeclarationKind, [declarator]));
@@ -1908,7 +2002,12 @@ internal sealed class AstLowerer
                     }
                     case ReturnStatementNode r:
                     {
-                        if (r.Argument is null)
+                        if (includeYield && r.Argument is YieldExpressionNode { IsGenerator: true } ystar)
+                        {
+                            IdentifierNode resId = EmitYieldStarPrelude(ystar);
+                            cur.Add(new ReturnStatementNode(r.Token, resId));
+                        }
+                        else if (r.Argument is null)
                         {
                             cur.Add(stmt);
                         }
@@ -1929,7 +2028,10 @@ internal sealed class AstLowerer
                     }
                     case IfStatementNode ifStmt:
                     {
-                        if (!ContainsSusp(ifStmt)) { cur.Add(stmt); break; }
+                        // Decompose when the condition/branches suspend, or
+                        // when a branch breaks/continues across segments.
+                        if (!ContainsSusp(ifStmt)
+                            && !(loopContexts.Count > 0 && ContainsBreakContinue(ifStmt))) { cur.Add(stmt); break; }
                         var (pre, simpleCond) = TransformExpr(ifStmt.Condition);
                         EmitPrefix(pre);
                         PlanSegment seg = CloseCurrent(PlanEndKind.CondJump);
@@ -1956,7 +2058,6 @@ internal sealed class AstLowerer
                     case WhileStatementNode whileStmt:
                     {
                         if (!ContainsSusp(whileStmt)) { cur.Add(stmt); break; }
-                        if (ContainsBreakContinue(whileStmt.Body)) throw new SegmentAbortException();
                         var (pre, simpleCond) = TransformExpr(whileStmt.Condition);
                         EmitPrefix(pre);
                         PlanSegment preSeg = CloseCurrent(PlanEndKind.Jump);
@@ -1965,20 +2066,28 @@ internal sealed class AstLowerer
                         PlanSegment head = CloseCurrent(PlanEndKind.CondJump);
                         head.Cond = simpleCond;
                         head.TrueTarget = segments.Count;
+                        var ctx = new CfgLoopCtx(loopLabel, isLoop: true);
+                        loopContexts.Push(ctx);
                         ProcessStmt(whileStmt.Body);
+                        loopContexts.Pop();
                         PlanSegment bodyFinal = CloseCurrent(PlanEndKind.Jump);
                         bodyFinal.JumpTarget = headIndex;
-                        head.FalseTarget = segments.Count;
+                        int exitSeg = segments.Count;
+                        head.FalseTarget = exitSeg;
+                        foreach (PlanSegment b in ctx.Breaks) b.JumpTarget = exitSeg;
+                        foreach (PlanSegment c in ctx.Continues) c.JumpTarget = headIndex;
                         break;
                     }
                     case DoWhileStatementNode doWhile:
                     {
                         if (!ContainsSusp(doWhile)) { cur.Add(stmt); break; }
-                        if (ContainsBreakContinue(doWhile.Body)) throw new SegmentAbortException();
                         PlanSegment preSeg = CloseCurrent(PlanEndKind.Jump);
                         int bodySeg = segments.Count;
                         preSeg.JumpTarget = bodySeg;
+                        var ctx = new CfgLoopCtx(loopLabel, isLoop: true);
+                        loopContexts.Push(ctx);
                         ProcessStmt(doWhile.Body);
+                        loopContexts.Pop();
                         PlanSegment bodyFinal = CloseCurrent(PlanEndKind.Jump);
                         int headIndex = segments.Count;
                         bodyFinal.JumpTarget = headIndex;
@@ -1987,13 +2096,15 @@ internal sealed class AstLowerer
                         PlanSegment head = CloseCurrent(PlanEndKind.CondJump);
                         head.Cond = simpleCond;
                         head.TrueTarget = bodySeg;
-                        head.FalseTarget = segments.Count;
+                        int exitSeg = segments.Count;
+                        head.FalseTarget = exitSeg;
+                        foreach (PlanSegment b in ctx.Breaks) b.JumpTarget = exitSeg;
+                        foreach (PlanSegment c in ctx.Continues) c.JumpTarget = headIndex;
                         break;
                     }
                     case ForStatementNode forStmt:
                     {
                         if (!ContainsSusp(forStmt)) { cur.Add(stmt); break; }
-                        if (ContainsBreakContinue(forStmt.Body)) throw new SegmentAbortException();
                         if (forStmt.Initializer is not null) ProcessStmt(forStmt.Initializer);
                         AstNode simpleCond = new LiteralNode(forStmt.Token, LiteralKind.True, "true");
                         if (forStmt.Condition is not null)
@@ -2008,7 +2119,10 @@ internal sealed class AstLowerer
                         PlanSegment head = CloseCurrent(PlanEndKind.CondJump);
                         head.Cond = simpleCond;
                         head.TrueTarget = segments.Count;
+                        var ctx = new CfgLoopCtx(loopLabel, isLoop: true);
+                        loopContexts.Push(ctx);
                         ProcessStmt(forStmt.Body);
+                        loopContexts.Pop();
                         PlanSegment bodyFinal = CloseCurrent(PlanEndKind.Jump);
                         int incrSeg = segments.Count;
                         bodyFinal.JumpTarget = incrSeg;
@@ -2020,7 +2134,26 @@ internal sealed class AstLowerer
                         }
                         PlanSegment incrFinal = CloseCurrent(PlanEndKind.Jump);
                         incrFinal.JumpTarget = headIndex;
-                        head.FalseTarget = segments.Count;
+                        int exitSeg = segments.Count;
+                        head.FalseTarget = exitSeg;
+                        foreach (PlanSegment b in ctx.Breaks) b.JumpTarget = exitSeg;
+                        foreach (PlanSegment c in ctx.Continues) c.JumpTarget = incrSeg;
+                        break;
+                    }
+                    case BreakStatementNode breakStmt:
+                    {
+                        CfgLoopCtx? ctx = FindLoopCtx(breakStmt.Label, loopsOnly: false);
+                        if (ctx is null) throw new SegmentAbortException();
+                        PlanSegment seg = CloseCurrent(PlanEndKind.Jump);
+                        ctx.Breaks.Add(seg);
+                        break;
+                    }
+                    case ContinueStatementNode continueStmt:
+                    {
+                        CfgLoopCtx? ctx = FindLoopCtx(continueStmt.Label, loopsOnly: true);
+                        if (ctx is null) throw new SegmentAbortException();
+                        PlanSegment seg = CloseCurrent(PlanEndKind.Jump);
+                        ctx.Continues.Add(seg);
                         break;
                     }
                     case LabeledStatementNode labeled:
@@ -2028,12 +2161,16 @@ internal sealed class AstLowerer
                         if (!ContainsSusp(labeled)) { cur.Add(stmt); break; }
                         if (labeled.Statement is WhileStatementNode or DoWhileStatementNode or ForStatementNode)
                         {
-                            ProcessStmt(labeled.Statement);
+                            ProcessStmt(labeled.Statement, labeled.Label);
                         }
                         else
                         {
-                            if (ContainsBreakContinue(labeled.Statement)) throw new SegmentAbortException();
+                            var ctx = new CfgLoopCtx(labeled.Label, isLoop: false);
+                            loopContexts.Push(ctx);
                             ProcessStmt(labeled.Statement);
+                            loopContexts.Pop();
+                            int contSeg = segments.Count;
+                            foreach (PlanSegment b in ctx.Breaks) b.JumpTarget = contSeg;
                         }
                         break;
                     }
@@ -2403,7 +2540,7 @@ internal sealed class AstLowerer
         else
         {
             throw new IrLoweringException(node,
-                "Generator segmentation is not supported for this body shape: yields/awaits must not appear inside try blocks, for-of/for-in loops, or across break/continue, and yield* delegation is unsupported (TR-041).");
+                "Generator segmentation is not supported for this body shape: yields/awaits must not appear inside try blocks or for-of/for-in loops, and yield* delegation requires a .next() iterator in a whole statement (TR-041).");
         }
         string fieldSlot = $"$gen@{node.Token.Start}";
         int baseId = _genSegmentCounter++;
@@ -2811,7 +2948,10 @@ internal sealed class AstLowerer
     }
 
     private string SlotForPattern(IdentifierNode pattern) =>
-        _declByNode.TryGetValue(pattern, out var declaration)
+        // Synthetic yield* delegate temps (CFG planner) live in named heap
+        // fields so they persist across segments (residual cleanup).
+        pattern.Name.StartsWith("delegate", StringComparison.Ordinal) ? "$" + pattern.Name
+        : _declByNode.TryGetValue(pattern, out var declaration)
             ? SlotForDecl(declaration)
             : $"$anon@{pattern.Token.Start}";
 
@@ -4227,6 +4367,7 @@ internal sealed class AstLowerer
     private IrOperand LowerIdentifier(IdentifierNode identifier) =>
         identifier.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
         || identifier.Name.StartsWith("yieldTemp", StringComparison.Ordinal)
+        || identifier.Name.StartsWith("delegate", StringComparison.Ordinal)
             ? EmitLoadSlotOperand("$" + identifier.Name)
             : LowerIdentifierFromDecl(ResolveDecl(identifier));
 
@@ -4317,6 +4458,8 @@ internal sealed class AstLowerer
 
     private IrOperand LowerVariableLoad(IdentifierNode identifier)
     {
+        if (identifier.Name.StartsWith("delegate", StringComparison.Ordinal))
+            return EmitLoadSlotOperand("$" + identifier.Name);
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
@@ -4560,7 +4703,9 @@ internal sealed class AstLowerer
             case IdentifierNode id:
                 _builder.Emit(new IrInstruction
                 {
-                    Opcode = IrOpcode.StoreVariable, Name = SlotForDecl(ResolveDecl(id)), Left = value,
+                    Opcode = IrOpcode.StoreVariable,
+                    Name = id.Name.StartsWith("delegate", StringComparison.Ordinal) ? "$" + id.Name : SlotForDecl(ResolveDecl(id)),
+                    Left = value,
                 });
                 break;
             case MemberExpressionNode member when member.IsComputed && member.Property is not null:
