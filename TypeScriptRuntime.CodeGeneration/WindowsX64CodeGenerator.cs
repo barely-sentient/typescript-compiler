@@ -239,26 +239,35 @@ public sealed class WindowsX64CodeGenerator
                     && (layout.IsString || layout.IsArray || layout.ClassName is not null)))
                 envFieldLayouts[slot] = layout;
         }
-        foreach (var analysing in compilers)
+        void HarvestAll()
         {
-            foreach (var (slot, layout) in analysing.SlotLayoutsSnapshot)
-                HarvestLayout(slot, layout);
-            // Heap-cell stores: StoreMember "value" on a cell register carries
-            // the declared variable's layout (post-transform IR shape).
-            for (int fi = 0; fi < compilers.Count; fi++)
+            foreach (var analysing in compilers)
             {
-                var compiler = compilers[fi];
-                foreach (IrInstruction instruction in module.Functions[fi].AllInstructions)
+                foreach (var (slot, layout) in analysing.SlotLayoutsSnapshot)
+                    HarvestLayout(slot, layout);
+                // Heap-cell stores: StoreMember "value" on a cell register carries
+                // the declared variable's layout (post-transform IR shape).
+                for (int fi = 0; fi < compilers.Count; fi++)
                 {
-                    if (instruction.Opcode == IrOpcode.StoreMember && instruction.Name == "value"
-                        && instruction.Left is { Kind: IrOperandKind.Register, Name: { } cellReg }
-                        && compiler.CellRegisters.TryGetValue(cellReg, out string? field)
-                        && instruction.Right is { Name: { } valueReg }
-                        && compiler.RegLayoutsSnapshot.TryGetValue(valueReg, out var valueLayout))
-                        HarvestLayout(field, valueLayout);
+                    var compiler = compilers[fi];
+                    foreach (IrInstruction instruction in module.Functions[fi].AllInstructions)
+                    {
+                        if (instruction.Opcode == IrOpcode.StoreMember && instruction.Name == "value"
+                            && instruction.Left is { Kind: IrOperandKind.Register, Name: { } cellReg }
+                            && compiler.CellRegisters.TryGetValue(cellReg, out string? field)
+                            && instruction.Right is { Name: { } valueReg }
+                            && compiler.RegLayoutsSnapshot.TryGetValue(valueReg, out var valueLayout))
+                            HarvestLayout(field, valueLayout);
+                    }
                 }
             }
         }
+        HarvestAll();
+        // Second round (residual cleanup): cell-value layouts harvested above
+        // unlock multi-hop chains (cell -> element -> cell) during analysis;
+        // re-analyse so those propagate, then harvest again.
+        foreach (var analysing in compilers) analysing.AnalyseLayouts();
+        HarvestAll();
         for (int fi = 0; fi < compilers.Count; fi++)
         {
             var compiler = compilers[fi];
@@ -529,6 +538,9 @@ public sealed class WindowsX64CodeGenerator
         /// inference only, so the module-level harvest can seed env-cell layouts.</summary>
         public void AnalyseLayouts()
         {
+            _regLayouts.Clear();
+            _regTypes.Clear();
+            _slotLayouts.Clear();
             AllocateSlots();
             ScanLoadVariableSources();
             SeedThisLayout();
@@ -537,7 +549,8 @@ public sealed class WindowsX64CodeGenerator
             foreach (IrInstruction instruction in function.AllInstructions)
             {
                 if (instruction.Opcode == IrOpcode.LoadMember && instruction.Result is not null
-                    && instruction.Name is { } fieldName && fieldName.Contains('@'))
+                    && instruction.Name is { } fieldName
+                    && (fieldName.Contains('@') || fieldName.StartsWith("$delegate", StringComparison.Ordinal)))
                     CellRegisters[instruction.Result] = fieldName;
             }
         }
@@ -1078,6 +1091,13 @@ public sealed class WindowsX64CodeGenerator
                                 _regLayouts[instruction.Result] = new AllocLayout
                                 {
                                     IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                };
+                            // Object.keys yields a string array (residual cleanup):
+                            // element loads must stay string-typed across segments.
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeObjectKeys" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = true, Fields = [], Capacity = int.MaxValue, ClassName = "$ArrayOfString",
                                 };
                             // String intrinsics results (TR-038). Unannotated
                             // receivers have no layout; the method name alone

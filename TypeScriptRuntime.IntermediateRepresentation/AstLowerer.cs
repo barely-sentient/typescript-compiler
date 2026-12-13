@@ -1686,10 +1686,10 @@ internal sealed class AstLowerer
             IdentifierNode EmitYieldStarPrelude(YieldExpressionNode ystar)
             {
                 int n = delegateCounter++;
-                string tempName = "delegateTemp" + n;
-                string resName = "delegateRes" + n;
-                string sentName = "delegateSent" + n;
-                string stepName = "delegateStep" + n;
+                string tempName = "delegateTemp" + body.Token.Start + "_" + n;
+                string resName = "delegateRes" + body.Token.Start + "_" + n;
+                string sentName = "delegateSent" + body.Token.Start + "_" + n;
+                string stepName = "delegateStep" + body.Token.Start + "_" + n;
                 foreach (string t in new[] { tempName, resName, sentName, stepName })
                     _delegateTemps.Add(t);
                 Token tok = ystar.Token;
@@ -1742,9 +1742,9 @@ internal sealed class AstLowerer
             void EmitForOfDesugar(ForOfStatementNode forOf)
             {
                 int n = delegateCounter++;
-                string tempName = "delegateTemp" + n;
-                string stepName = "delegateStep" + n;
-                string idxName = "delegateIdx" + n;
+                string tempName = "delegateTemp" + body.Token.Start + "_" + n;
+                string stepName = "delegateStep" + body.Token.Start + "_" + n;
+                string idxName = "delegateIdx" + body.Token.Start + "_" + n;
                 _delegateTemps.Add(tempName);
                 _delegateTemps.Add(stepName);
                 _delegateTemps.Add(idxName);
@@ -1812,8 +1812,8 @@ internal sealed class AstLowerer
             void EmitForInDesugar(ForInStatementNode forIn)
             {
                 int n = delegateCounter++;
-                string tempName = "delegateTemp" + n;
-                string idxName = "delegateIdx" + n;
+                string tempName = "delegateTemp" + body.Token.Start + "_" + n;
+                string idxName = "delegateIdx" + body.Token.Start + "_" + n;
                 _delegateTemps.Add(tempName);
                 _delegateTemps.Add(idxName);
                 Token tok = forIn.Token;
@@ -2415,7 +2415,7 @@ internal sealed class AstLowerer
                         // fallthrough jumps; default is the no-match target.
                         if (switchStmt.Cases.Count(c => c.Test is null) > 1) throw new SegmentAbortException();
                         if (switchStmt.Cases.Any(c => c.Test is not null && ContainsSusp(c.Test))) throw new SegmentAbortException();
-                        string switchTempName = "delegateTemp" + delegateCounter++;
+                        string switchTempName = "delegateTemp" + body.Token.Start + "_" + delegateCounter++;
                         _delegateTemps.Add(switchTempName);
                         var (discPre, discSimple) = TransformExpr(switchStmt.Discriminant);
                         EmitPrefix(discPre);

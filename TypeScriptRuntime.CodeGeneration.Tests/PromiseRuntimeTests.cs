@@ -395,7 +395,7 @@ public class PromiseRuntimeTests
         {
             var image = Compile(
                 "function run() {\n" +
-                $"    (async () => {{ const o = {{ a: 1, b: 2 }}; let s = \"\"; for (const k in o) {{ await Promise.resolve(1); s += k; s += (k === \"a\" ? \"1\" : \"2\"); }} fs.writeFileSync(\"{output}\", s); }})();\n" +
+                $"    (async () => {{ const o = {{ a: 1, b: 2 }}; let s = \"\"; for (const k in o) {{ await Promise.resolve(1); s += k + o[k]; }} fs.writeFileSync(\"{output}\", s); }})();\n" +
                 "    return 1;\n" +
                 "}\n");
 
