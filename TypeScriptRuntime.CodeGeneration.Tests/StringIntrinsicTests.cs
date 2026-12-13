@@ -97,6 +97,29 @@ public class StringIntrinsicTests
 
     [Fact]
     [SpecificationTest("TR-038-B")]
+    public void ExtremeMagnitudeFormattingMatchesNode()
+    {
+        var image = Compile("""
+            function run() {
+                const a = `${1e21}`;
+                const b = `${1.5e-7}`;
+                const c = `${1e19}`;
+                const d = `${-1e21}`;
+                const e = `${0.0000012}`;
+                return (a === "1e+21" ? 10000 : 0)
+                     + (b === "1.5e-7" ? 1000 : 0)
+                     + (c === "10000000000000000000" ? 100 : 0)
+                     + (d === "-1e+21" ? 10 : 0)
+                     + (e === "0.0000012" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(11111, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-B")]
     public void TemplateLiteralsInterpolateNumbersAndBooleans()
     {
         var image = Compile("""

@@ -32,6 +32,16 @@ public class CodeGenerationTests
 
     [Fact]
     [SpecificationTest("TR-012-A")]
+    public void FloatDivisionExecutesWithExpectedResult()
+    {
+        var image = Compile("function div(a: number, b: number): number { return a / b; }");
+
+        double result = NativeExecution.Execute<FloatBinary, double>(image, "div", f => f(7.0, 2.0));
+        Assert.Equal(3.5, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-012-A")]
     public void AnnotatedNumberLoopVariableUsedAsIndexExecutes()
     {
         var image = Compile("""
