@@ -5627,6 +5627,10 @@ internal sealed class AstLowerer
                 return LowerConsoleLogCall(call, stderr: true);
             if (BuiltinModuleOf(oid) == "http" && prop == "createServer")
                 return LowerHttpCreateServer(call);
+            if (BuiltinModuleOf(oid) == "http" && prop == "get")
+                return LowerHttpRequest(call, isGet: true);
+            if (BuiltinModuleOf(oid) == "http" && prop == "request")
+                return LowerHttpRequest(call, isGet: false);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6004,9 +6008,23 @@ internal sealed class AstLowerer
         return EmitFsSpecialCall("$nodeHttpCreateServer", LowerExpression(call.Arguments[0]));
     }
 
+    /// <summary>http.get(urlOrOptions[, callback]) / http.request(options[, callback])
+    /// (TR-055): both lower to a client-request creation; get sends immediately.</summary>
+    private IrOperand LowerHttpRequest(CallExpressionNode call, bool isGet)
+    {
+        RequireArgumentCount(call, 1, 2, isGet ? "http.get" : "http.request");
+        IrOperand target = LowerExpression(call.Arguments[0]);
+        IrOperand callback = call.Arguments.Count == 2
+            ? LowerExpression(call.Arguments[1])
+            : EmitConstantOperand(IrConstant.Numeric("0"));
+        return EmitFsSpecialCall(isGet ? "$nodeHttpGet" : "$nodeHttpRequest", target, callback);
+    }
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported) => (module, imported) switch
     {
         ("http", "createServer") => LowerHttpCreateServer(call),
+        ("http", "get") => LowerHttpRequest(call, isGet: true),
+        ("http", "request") => LowerHttpRequest(call, isGet: false),
         ("fs", _) => LowerFsCall(call, imported),
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
         ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),

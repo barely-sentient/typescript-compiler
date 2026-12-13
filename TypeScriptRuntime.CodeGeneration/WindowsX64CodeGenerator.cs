@@ -167,10 +167,10 @@ public sealed class WindowsX64CodeGenerator
         bool moduleUsesTimers = module.Functions
             .SelectMany(f => f.AllInstructions)
             .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" });
-        // HTTP servers (TR-054) keep the epilogue alive on listening sockets.
+        // HTTP servers/clients (TR-054/TR-055) keep the epilogue alive on sockets.
         bool moduleUsesHttpServer = module.Functions
             .SelectMany(f => f.AllInstructions)
-            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeHttpCreateServer" });
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeHttpCreateServer" or "$nodeHttpGet" or "$nodeHttpRequest" });
         // Canonical heap-environment field list (TR-036): every captured/global
         // slot name appearing in member accesses or env allocations, sorted.
         var envFieldSet = new SortedSet<string>(StringComparer.Ordinal);
@@ -444,6 +444,7 @@ public sealed class WindowsX64CodeGenerator
             if (target.StartsWith("$nodeBuffer", StringComparison.Ordinal)) { Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); continue; } // Buffer conversions (TR-043)
             if (target == "$nodeObjectKeys") { Bind("VirtualAlloc"); continue; } // Object.keys enumeration (residual cleanup)
             if (target == "$nodeHttpCreateServer") { Bind("VirtualAlloc"); continue; } // http server objects (TR-054)
+            if (target is "$nodeHttpGet" or "$nodeHttpRequest") { Bind("VirtualAlloc"); Bind("WideCharToMultiByte"); Bind("WSAStartup"); Bind("socket"); Bind("connect"); Bind("getaddrinfo"); Bind("freeaddrinfo"); Bind("send"); Bind("recv"); Bind("select"); Bind("closesocket"); continue; } // http client (TR-055)
             if (target is "$nodeStreamPipeStdout" or "$nodeStreamPipeStderr") { Bind("GetStdHandle"); Bind("WriteFile"); Bind("CreateFileW"); Bind("GetFileSizeEx"); Bind("ReadFile"); Bind("CloseHandle"); Bind("VirtualAlloc"); Bind("MultiByteToWideChar"); continue; } // stream pipe to stdio (P3.11)
             if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
@@ -7233,6 +7234,8 @@ public sealed class WindowsX64CodeGenerator
         private const long HttpServerMagic = 0x4854545053525601;
         private const long HttpReqMagic = 0x4854545052455141;
         private const long HttpResMagic = 0x4854545052455331;
+        private const long HttpClientReqMagic = 0x48545450434C5201;
+        private const long HttpClientResMagic = 0x4854545043525301;
 
         private void EmitFsCreateReadStream(IrInstruction instruction)
         {
@@ -11490,6 +11493,8 @@ public sealed class WindowsX64CodeGenerator
             string readyLoopLabel = NewLocalLabel("http-step-readyloop");
             string matchLoopLabel = NewLocalLabel("http-step-matchloop");
             string nextFdLabel = NewLocalLabel("http-step-nextfd");
+            string clientWalkLabel = NewLocalLabel("http-step-cwalkstart");
+            string clientProcessLabel = NewLocalLabel("http-step-clientprocess");
             int fdSetSlot = SlotOffset("$pathBase");       // heap fd_set buffer (640B)
             int countSlot = SlotOffset("$pathTotal");
             int cursorSlot = SlotOffset("$pathDst");
@@ -11499,6 +11504,7 @@ public sealed class WindowsX64CodeGenerator
             int fdSlot = SlotOffset("$concatL");
 
             EmitHttpSweepConns();
+            EmitHttpClientDeliverErrors();
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 160);
             EmitRegReg(0x85, Rcx, Rcx);
@@ -11506,7 +11512,19 @@ public sealed class WindowsX64CodeGenerator
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 168);
             EmitRegReg(0x85, Rcx, Rcx);
-            EmitJccLocal(0x4, noWorkLabel);          // je noWork (both lists empty)
+            string connEmptyLabel = NewLocalLabel("http-step-connempty");
+            EmitJccLocal(0x4, connEmptyLabel);       // je connEmpty
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);    // client head? (TR-055)
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, sleepPollLabel);       // je sleepPoll (conns only)
+            EmitJmp(haveListenLabel);
+            MarkLocalLabel(connEmptyLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);    // client head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x4, noWorkLabel);          // je noWork (all lists empty)
+            EmitJmp(haveListenLabel);
             // connections pending but nothing listening: sleep-poll so async
             // completions (microtasks/timers handled at loop top) can end them
             MarkLocalLabel(sleepPollLabel);
@@ -11535,7 +11553,7 @@ public sealed class WindowsX64CodeGenerator
             MarkLocalLabel(walkLoopLabel);
             EmitMovRegFromMem(Rax, cursorSlot);
             EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x4, builtLabel);           // je built
+            EmitJccLocal(0x4, clientWalkLabel);      // je clientWalk (listen walk done)
             EmitMovRegFromMem(Rax, cursorSlot);
             EmitMovRegFromMemDisp(Rax, Rax, 16);     // server
             EmitMovMemFromReg(SlotOffset("$concatR"), Rax);
@@ -11562,6 +11580,50 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rax, Rax, 24);     // next node
             EmitMovMemFromReg(cursorSlot, Rax);
             EmitJmp(walkLoopLabel);
+            // Client walk (TR-055): append socks of state 2/3 client reqs.
+            MarkLocalLabel(clientWalkLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);
+            EmitMovMemFromReg(cursorSlot, Rcx);
+            string cwalkLoopLabel = NewLocalLabel("http-step-cwalk");
+            string cwalkNextLabel = NewLocalLabel("http-step-cwalknext");
+            string cwalkAdd = NewLocalLabel("http-step-cwalkadd");
+            MarkLocalLabel(cwalkLoopLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, builtLabel);           // je built
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 16);     // req
+            EmitMovMemFromReg(SlotOffset("$concatR"), Rax);
+            EmitStreamLoadProp(SlotOffset("$concatR"), "_state", SlotOffset("$fsSize"));
+            EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+            Emit(0x48, 0x83, 0xE8, 0x02);            // sub rax, 2
+            EmitCmpRegImm8ForHttp(Rax, 1);
+            EmitJccLocal(0x6, cwalkAdd);             // jbe cwalkAdd (state 2/3)
+            EmitJmp(cwalkNextLabel);
+            MarkLocalLabel(cwalkAdd);
+            EmitStreamLoadProp(SlotOffset("$concatR"), "_sock", SlotOffset("$fsSize"));
+            EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, cwalkNextLabel);       // je next (no sock)
+            EmitMovRegFromMem(Rax, countSlot);
+            Emit(0x48, 0x83, 0xF8, 0x40);            // cmp rax, 64
+            EmitJccLocal(0x3, builtLabel);           // jae built (fd_set full)
+            EmitMovRegFromMem(Rax, fdSetSlot);
+            Emit(0x48, 0x83, 0xC0, 0x08);
+            EmitMovRegFromMem(Rcx, countSlot);
+            Emit(0x48, 0xC1, 0xE1, 0x03);
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovRegFromMem(Rcx, SlotOffset("$fsSize"));
+            Emit(0x48, 0x89, 0x08);                  // mov [rax], rcx
+            EmitMovRegFromMem(Rax, countSlot);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(countSlot, Rax);
+            MarkLocalLabel(cwalkNextLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 24);
+            EmitMovMemFromReg(cursorSlot, Rax);
+            EmitJmp(cwalkLoopLabel);
             MarkLocalLabel(builtLabel);
             // store count dword at fd_set+0 (buffer MEMORY, not the slot holding its ptr)
             EmitMovRegFromMem(Rax, countSlot);
@@ -11636,7 +11698,7 @@ public sealed class WindowsX64CodeGenerator
             MarkLocalLabel(readyLoopLabel);
             EmitMovRegFromMem(Rax, remainSlot);
             EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x4, timeoutDoneLabel);     // je timeoutDone (none matched)
+            EmitJccLocal(0x4, clientProcessLabel);   // je clientProcess (no listen match left)
             EmitMovRegFromMem(Rax, fdCursorSlot);
             EmitMovRegFromMemDisp(Rdx, Rax, 0);      // fd
             EmitMovMemFromReg(fdSlot, Rdx);
@@ -11687,6 +11749,8 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rax, Rax, 16);
             EmitMovMemFromReg(ArrObjSlot, Rax);
             EmitHttpHandleRequest(loopLabel);
+            MarkLocalLabel(clientProcessLabel);
+            EmitHttpClientProcessReady(fdSetSlot, loopLabel);
             MarkLocalLabel(timeoutDoneLabel);
             EmitJmp(loopLabel);
             MarkLocalLabel(errorLabel);
@@ -11909,6 +11973,2013 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
+        // ---------- http client (TR-055) ----------
+
+        /// <summary>Slice a runtime string: dst = src[start .. start+len)
+        /// (UTF-16 units). Slots are caller scratch (sequential use).</summary>
+        private void EmitHttpSliceString(int srcSlot, int startSlot, int lenSlot, int dstSlot)
+        {
+            string loopLabel = NewLocalLabel("http-slice-loop");
+            string doneLabel = NewLocalLabel("http-slice-done");
+            int iSlot = SlotOffset("$pathSegLen");
+            EmitMovRegFromMem(Rdx, lenSlot);
+            Emit(0x48, 0xC1, 0xE2, 0x01);              // shl rdx, 1 (UTF-16 bytes)
+            Emit(0x48, 0x83, 0xC2, 0x10);              // add rdx, 16 (header)
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(dstSlot, Rax);
+            EmitMovRegFromMem(Rcx, lenSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);       // header[0] = char len
+            EmitXor32(Rcx);
+            EmitMovMemDispFromReg(8, Rax, Rcx);       // header[8] = 0
+            EmitXor32(Rax);
+            EmitMovMemFromReg(iSlot, Rax);
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, iSlot);
+            EmitMovRegFromMem(Rcx, lenSlot);
+            EmitRegReg(0x39, Rax, Rcx);               // cmp i, len
+            EmitJccLocal(0x3, doneLabel);             // jae done
+            EmitMovRegFromMem(Rcx, startSlot);
+            EmitMovRegFromMem(Rax, iSlot);
+            EmitRegReg(0x01, Rcx, Rax);               // rcx = start + i
+            EmitMovRegFromMem(Rax, srcSlot);
+            EmitLoadCharWord(Rdx, Rax, Rcx);          // dx = src[start+i]
+            EmitMovRegFromMem(Rax, dstSlot);
+            Emit(0x48, 0x83, 0xC0, 0x10);             // rax = dst + 16
+            EmitMovRegFromMem(Rcx, iSlot);
+            Emit(0x48, 0xC1, 0xE1, 0x01);             // shl rcx, 1
+            EmitRegReg(0x01, Rax, Rcx);               // rax += i*2
+            Emit(0x66, 0x89, 0x10);                   // mov [rax], dx
+            EmitIncSlot("$pathSegLen");
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Append the decimal of *valueSlot* to the head buffer
+        /// ($pathBase cursor / $pathDst base convention of EmitAppendAscii).</summary>
+        private void EmitHttpAppendDecimal(int valueSlot)
+        {
+            string itoaLoop = NewLocalLabel("http-append-dec-loop");
+            string itoaDone = NewLocalLabel("http-append-dec-done");
+            string zeroDigit = NewLocalLabel("http-append-dec-zero");
+            string copyDone = NewLocalLabel("http-append-dec-copied");
+            EmitMovRegFromMem(Rax, valueSlot);        // load BEFORE subbing (frame-relative slots)
+            EmitSubRsp(32);
+            EmitLeaRegRspDisp(Rsi, 32);               // write cursor from end
+            EmitXor32(R9);                            // index base 0 for stores
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, itoaLoop);              // jne itoaLoop
+            EmitJmp(zeroDigit);
+            MarkLocalLabel(itoaLoop);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, copyDone);              // je copyDone
+            EmitXor32(Rdx);
+            EmitMovRegImm64(Rcx, 10);
+            Emit(0x48, 0xF7, 0xF1);                   // div rcx
+            Emit(0x80, 0xC2, (byte)'0');              // add dl, '0'
+            Emit(0x48, 0x83, 0xEE, 0x01);             // dec rsi
+            EmitStoreByteAtIndex(Rsi, R9, Rdx);
+            EmitJmp(itoaLoop);
+            MarkLocalLabel(zeroDigit);
+            Emit(0x48, 0x83, 0xEE, 0x01);             // dec rsi
+            EmitMovRegImm64(Rdx, '0');
+            EmitStoreByteAtIndex(Rsi, R9, Rdx);
+            MarkLocalLabel(copyDone);
+            // copy digits [rsi, rsp+32) to head cursor (slot offset +32: rsp subbed)
+            EmitMovRegFromMem(Rdi, SlotOffset("$pathBase") + 32);
+            EmitRegReg(0x89, Rcx, Rsp);
+            Emit(0x48, 0x83, 0xC1, 0x20);             // rcx = rsp+32
+            EmitRegReg(0x29, Rcx, Rsi);               // rcx -= rsi (count)
+            Emit(0xFC);                               // cld
+            Emit(0xF3, 0xA4);                         // rep movsb
+            EmitMovMemFromReg(SlotOffset("$pathBase") + 32, Rdi);
+            EmitAddRsp(32);
+        }
+
+        /// <summary>http.get(urlOrOptions[, cb]) / http.request(options[, cb])
+        /// (TR-055): allocate the client request dyn object, parse the
+        /// target (URL string or options object), store the result; get
+        /// sends immediately.</summary>
+        private void EmitHttpRequestCreate(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count != 2) throw Unsupported(instruction);
+            string op = OperationName(instruction);
+            bool isGet = instruction.Left is { Name: "$nodeHttpGet" };
+            int reqSlot = ArrObjSlot;
+            int resultSlot = SlotOffset(instruction.Result);
+            int targetSlot = SlotOffset("$concatL");
+            int tmpSlot = SlotOffset("$pathTotal");
+            int intSlot = SlotOffset("$fsSize");
+            int strSlot = SlotOffset("$pathDst");
+            int headersSlot = SlotOffset("$arrAcc");
+
+            LoadIntOperand(instruction.Arguments[1].Operand, Rax, op);
+            EmitMovMemFromReg(SlotOffset("$concatR"), Rax); // callback park
+            EmitAllocRaw(0, HttpClientReqMagic, 32);
+            EmitMovMemFromReg(reqSlot, Rax);
+            EmitFsDynStore(reqSlot, "_cb", SlotOffset("$concatR"));
+            // Zero-valued scalar props.
+            EmitXor32(Rax);
+            EmitMovMemFromReg(intSlot, Rax);
+            foreach (string prop in new[] { "_respCb", "_errCb", "_sock", "_state", "_outLen", "_inTotal", "_inPos", "_bodyLen", "_parsed", "_headerEnd", "_mode", "_cl", "_chunkState", "_chunkRemaining", "_res", "_done", "_eof", "_statusCode", "_errObj" })
+                EmitFsDynStore(reqSlot, prop, intSlot);
+            // Buffers: out 4096, in 16384, body 4096.
+            EmitMovRegImm64(Rdx, 4096);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(tmpSlot, Rax);
+            EmitFsDynStore(reqSlot, "_outBuf", tmpSlot);
+            EmitMovRegImm64(Rax, 4096);
+            EmitMovMemFromReg(intSlot, Rax);
+            EmitFsDynStore(reqSlot, "_outCap", intSlot);
+            EmitMovRegImm64(Rdx, 16384);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(tmpSlot, Rax);
+            EmitFsDynStore(reqSlot, "_inBuf", tmpSlot);
+            EmitMovRegImm64(Rdx, 4096);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(tmpSlot, Rax);
+            EmitFsDynStore(reqSlot, "_bodyBuf", tmpSlot);
+            EmitMovRegImm64(Rax, 4096);
+            EmitMovMemFromReg(intSlot, Rax);
+            EmitFsDynStore(reqSlot, "_bodyCap", intSlot);
+            // Empty headers object (options form may replace it below).
+            EmitAllocRaw(0, 0, 32);
+            EmitMovMemFromReg(headersSlot, Rax);
+            EmitFsDynStore(reqSlot, "_headersObj", headersSlot);
+
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, op);
+            EmitMovMemFromReg(targetSlot, Rax);
+            string optionsLabel = NewLocalLabel("http-req-options");
+            string targetDoneLabel = NewLocalLabel("http-req-targetdone");
+            EmitJumpIfNotStringShaped(optionsLabel);
+            // URL form: scheme://host[:port][/path] (falls through). Index-based
+            // scan over UTF-16 units via EmitLoadCharWord; strictly linear
+            // fallthrough blocks (each label marked exactly once).
+            {
+                int lenSlot = intSlot;                    // $fsSize: total char len
+                int idxSlot = SlotOffset("$strArg");      // absolute char index
+                int hostStartSlot = SlotOffset("$arrRes");
+                int hostLenSlot = tmpSlot;                // $pathTotal
+                int portSlot = SlotOffset("$concatR");    // callback already stored: free
+                int pathLenSlot = SlotOffset("$strRepl"); // scratch (req is in ArrObjSlot)
+                string colonScan = NewLocalLabel("http-url-colonscan");
+                string afterColon = NewLocalLabel("http-url-aftercolon");
+                string hostScan = NewLocalLabel("http-url-hostscan");
+                string afterHost = NewLocalLabel("http-url-afterhost");
+                string afterPort = NewLocalLabel("http-url-afterport");
+                string portLoop = NewLocalLabel("http-url-portloop");
+                string noPath = NewLocalLabel("http-url-nopath");
+                string hostPart = NewLocalLabel("http-url-hostpart");
+                string hostSlice = NewLocalLabel("http-url-hostslice");
+                string hostStore = NewLocalLabel("http-url-hoststore");
+
+                void LoadCharAtIdx()
+                {
+                    EmitMovRegFromMem(Rcx, idxSlot);
+                    EmitMovRegFromMem(Rax, targetSlot);
+                    EmitLoadCharWord(Rdx, Rax, Rcx);   // dx = url[idx]
+                }
+                void IdxAtLeastLenJump(string label)
+                {
+                    EmitMovRegFromMem(Rax, idxSlot);
+                    EmitMovRegFromMem(Rcx, lenSlot);
+                    EmitRegReg(0x39, Rax, Rcx);        // cmp idx, len
+                    EmitJccLocal(0x3, label);          // jae label
+                }
+
+                EmitMovRegFromMem(Rax, targetSlot);
+                EmitMovRegFromMemDisp(Rax, Rax, 0);
+                EmitMovMemFromReg(lenSlot, Rax);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(idxSlot, Rax);
+                MarkLocalLabel(colonScan);
+                IdxAtLeastLenJump(afterColon);
+                LoadCharAtIdx();
+                EmitCmpDxImm8((byte)':');
+                EmitJccLocal(0x4, afterColon);         // je afterColon
+                EmitIncSlot("$strArg");
+                EmitJmp(colonScan);
+                MarkLocalLabel(afterColon);
+                // hostStart = min(idx+3, len); idx = hostStart
+                string hsOk = NewLocalLabel("http-url-hsok");
+                EmitMovRegFromMem(Rax, idxSlot);
+                Emit(0x48, 0x83, 0xC0, 0x03);          // add rax, 3
+                EmitMovRegFromMem(Rcx, lenSlot);
+                EmitRegReg(0x39, Rcx, Rax);            // cmp len, rax
+                EmitJccLocal(0x3, hsOk);               // jae hsOk (len >= idx+3: keep rax)
+                EmitMovRegFromMem(Rax, lenSlot);
+                MarkLocalLabel(hsOk);
+                EmitMovMemFromReg(hostStartSlot, Rax);
+                EmitMovMemFromReg(idxSlot, Rax);
+                // Host scan: count chars until ':', '/' or end.
+                EmitXor32(Rax);
+                EmitMovMemFromReg(hostLenSlot, Rax);
+                MarkLocalLabel(hostScan);
+                IdxAtLeastLenJump(afterHost);
+                LoadCharAtIdx();
+                EmitCmpDxImm8((byte)':');
+                EmitJccLocal(0x4, afterHost);
+                EmitCmpDxImm8((byte)'/');
+                EmitJccLocal(0x4, afterHost);
+                EmitIncSlot("$strArg");
+                EmitIncSlot("$pathTotal");
+                EmitJmp(hostScan);
+                MarkLocalLabel(afterHost);
+                // Port: default 80; ':' then digits.
+                EmitMovRegImm64(Rax, 80);
+                EmitMovMemFromReg(portSlot, Rax);
+                IdxAtLeastLenJump(afterPort);
+                LoadCharAtIdx();
+                EmitCmpDxImm8((byte)':');
+                EmitJccLocal(0x5, afterPort);          // jne afterPort
+                EmitXor32(Rax);
+                EmitMovMemFromReg(portSlot, Rax);
+                EmitIncSlot("$strArg");
+                MarkLocalLabel(portLoop);
+                IdxAtLeastLenJump(afterPort);
+                LoadCharAtIdx();
+                EmitCmpDxImm8((byte)'0');
+                EmitJccLocal(0x2, afterPort);          // jb afterPort
+                EmitCmpDxImm8((byte)'9');
+                EmitJccLocal(0x7, afterPort);          // ja afterPort
+                Emit(0x48, 0x83, 0xEA, 0x30);          // sub rdx, '0'
+                EmitMovRegFromMem(Rax, portSlot);
+                Emit(0x48, 0x69, 0xC0, 0x0A, 0, 0, 0); // imul rax, rax, 10
+                EmitRegReg(0x01, Rax, Rdx);
+                EmitMovMemFromReg(portSlot, Rax);
+                EmitIncSlot("$strArg");
+                EmitJmp(portLoop);
+                MarkLocalLabel(afterPort);
+                EmitFsDynStore(reqSlot, "_port", portSlot);
+                // _path: idx<len && url[idx]=='/' -> slice(idx, len-idx) else "/".
+                IdxAtLeastLenJump(noPath);
+                LoadCharAtIdx();
+                EmitCmpDxImm8((byte)'/');
+                EmitJccLocal(0x5, noPath);             // jne noPath
+                EmitMovRegFromMem(Rax, lenSlot);
+                EmitMovRegFromMem(Rcx, idxSlot);
+                EmitRegReg(0x29, Rax, Rcx);            // pathLen = len - idx
+                EmitMovMemFromReg(pathLenSlot, Rax);
+                EmitHttpSliceString(targetSlot, idxSlot, pathLenSlot, strSlot);
+                EmitFsDynStore(reqSlot, "_path", strSlot);
+                EmitJmp(hostPart);
+                MarkLocalLabel(noPath);
+                EmitLeaString(Rax, internStringBlob("/"));
+                EmitMovMemFromReg(strSlot, Rax);
+                EmitFsDynStore(reqSlot, "_path", strSlot);
+                MarkLocalLabel(hostPart);
+                // _host: hostLen==0 -> "localhost" else slice(hostStart, hostLen).
+                EmitMovRegFromMem(Rax, hostLenSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x5, hostSlice);          // jne hostSlice
+                EmitLeaString(Rax, internStringBlob("localhost"));
+                EmitMovMemFromReg(strSlot, Rax);
+                EmitJmp(hostStore);
+                MarkLocalLabel(hostSlice);
+                EmitHttpSliceString(targetSlot, hostStartSlot, hostLenSlot, strSlot);
+                MarkLocalLabel(hostStore);
+                EmitFsDynStore(reqSlot, "_host", strSlot);
+                EmitLeaString(Rax, internStringBlob("GET"));
+                EmitMovMemFromReg(strSlot, Rax);
+                EmitFsDynStore(reqSlot, "_method", strSlot);
+            }
+            EmitJmp(targetDoneLabel);
+            // (unreachable placeholder removed at splice time)
+            MarkLocalLabel(optionsLabel);
+            {
+                EmitStreamLoadProp(targetSlot, "hostname", strSlot);
+                EmitMovRegFromMem(Rax, strSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                string hostOk = NewLocalLabel("http-req-hostok");
+                EmitJccLocal(0x5, hostOk);
+                EmitStreamLoadProp(targetSlot, "host", strSlot);
+                EmitMovRegFromMem(Rax, strSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x5, hostOk);
+                EmitLeaString(Rax, internStringBlob("localhost"));
+                EmitMovMemFromReg(strSlot, Rax);
+                MarkLocalLabel(hostOk);
+                EmitFsDynStore(reqSlot, "_host", strSlot);
+                EmitStreamLoadProp(targetSlot, "port", intSlot);
+                EmitMovRegFromMem(Rax, intSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                string portOk = NewLocalLabel("http-req-portok");
+                EmitJccLocal(0x5, portOk);
+                EmitMovRegImm64(Rax, 80);
+                EmitMovMemFromReg(intSlot, Rax);
+                MarkLocalLabel(portOk);
+                EmitFsDynStore(reqSlot, "_port", intSlot);
+                EmitStreamLoadProp(targetSlot, "path", strSlot);
+                EmitMovRegFromMem(Rax, strSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                string pathOk = NewLocalLabel("http-req-pathok");
+                EmitJccLocal(0x5, pathOk);
+                EmitLeaString(Rax, internStringBlob("/"));
+                EmitMovMemFromReg(strSlot, Rax);
+                MarkLocalLabel(pathOk);
+                EmitFsDynStore(reqSlot, "_path", strSlot);
+                EmitStreamLoadProp(targetSlot, "method", strSlot);
+                EmitMovRegFromMem(Rax, strSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                string methodOk = NewLocalLabel("http-req-methodok");
+                EmitJccLocal(0x5, methodOk);           // jne methodOk (keep loaded)
+                EmitLeaString(Rax, internStringBlob("GET"));
+                EmitMovMemFromReg(strSlot, Rax);
+                MarkLocalLabel(methodOk);
+                EmitFsDynStore(reqSlot, "_method", strSlot);
+                EmitStreamLoadProp(targetSlot, "headers", headersSlot);
+                EmitMovRegFromMem(Rax, headersSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                string headersOk = NewLocalLabel("http-req-headersok");
+                EmitJccLocal(0x5, headersOk);
+                EmitAllocRaw(0, 0, 32);
+                EmitMovMemFromReg(headersSlot, Rax);
+                MarkLocalLabel(headersOk);
+                EmitFsDynStore(reqSlot, "_headersObj", headersSlot);
+            }
+            MarkLocalLabel(targetDoneLabel);
+            EmitMovRegFromMem(Rax, reqSlot);
+            EmitMovMemFromReg(resultSlot, Rax);
+            if (isGet) EmitHttpClientSend(reqSlot, instruction);
+        }
+
+        /// <summary>Link a client node {req@16, next@24, numeric state
+        /// fields @32..64} at blob+176. Fields are arena-zeroed.</summary>
+        private void EmitHttpClientLinkNode(int reqSlot)
+        {
+            EmitAllocRaw(0, 0, 72);
+            EmitMovMemFromReg(ArrTmp2Slot, Rax);
+            EmitMovRegFromMem(Rcx, reqSlot);
+            EmitMovMemDispFromReg(16, Rax, Rcx);
+            EmitLeaString(Rdx, 0);
+            EmitMovRegFromMemDisp(Rcx, Rdx, 176);    // old head
+            EmitMovMemDispFromReg(24, Rax, Rcx);     // node.next = old head
+            EmitLeaString(Rdx, 0);
+            EmitMovRegFromMem(Rcx, ArrTmp2Slot);
+            EmitMovMemDispFromReg(176, Rdx, Rcx);    // head = node
+        }
+
+        /// <summary>Park a client error {name,message,code} on the request
+        /// and mark it error-pending (state 9); the epilogue delivers it
+        /// to the 'error' callback (TR-055-D).</summary>
+        private void EmitHttpClientSetError(int reqSlot, string code, string message)
+        {
+            EmitFsErrorObject(code, message);
+            EmitFsDynStore(reqSlot, "_errObj", SlotOffset("$fsErr"));
+            EmitMovRegImm64(Rax, 9);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
+            EmitFsDynStore(reqSlot, "_state", SlotOffset("$fsSize"));
+        }
+
+        /// <summary>Send the buffered client request: builds the head
+        /// (request line, Host, user headers, Content-Length), resolves
+        /// via getaddrinfo, connects, sends head+body, links the client
+        /// node (blob+176) in state 2. Failures park an error (state 9)
+        /// instead of trapping.</summary>
+        private void EmitHttpClientSend(int reqSlot, IrInstruction instruction)
+        {
+            int sockSlot = SlotOffset("$fsHandle");
+            int headBaseSlot = SlotOffset("$pathDst");
+            int headLenSlot = SlotOffset("$arrAcc");
+            int hostCApiSlot = SlotOffset("$arrRes");
+            int portBufSlot = SlotOffset("$pathSegLen");
+            int portCApiSlot = SlotOffset("$strRepl");
+            int resCellSlot = SlotOffset("$fsErr");
+            int resPtrSlot = SlotOffset("$concatR");
+            int sockaddrSlot = SlotOffset("$strArg");
+            string gaddrErr = NewLocalLabel("http-client-gaddrerr");
+            string connErr = NewLocalLabel("http-client-connerr");
+            string sockErr = NewLocalLabel("http-client-sockerr");
+            string sendDone = NewLocalLabel("http-client-senddone");
+
+            // Head buffer ($pathDst base, $pathBase cursor).
+            EmitMovRegImm64(Rdx, 8192);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(headBaseSlot, Rax);
+            EmitMovMemFromReg(SlotOffset("$pathBase"), Rax);
+            EmitStreamLoadProp(reqSlot, "_method", SlotOffset("$concatL"));
+            EmitAppendRuntimeString(SlotOffset("$concatL"));
+            EmitAppendAscii(" ");
+            EmitStreamLoadProp(reqSlot, "_path", SlotOffset("$concatL"));
+            EmitAppendRuntimeString(SlotOffset("$concatL"));
+            EmitAppendAscii(" HTTP/1.1\r\nHost: ");
+            EmitStreamLoadProp(reqSlot, "_host", SlotOffset("$concatL"));
+            EmitAppendRuntimeString(SlotOffset("$concatL"));
+            EmitStreamLoadProp(reqSlot, "_port", SlotOffset("$fsSize"));
+            EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+            EmitCmpRegImm8ForHttp(Rax, 80);
+            string skipPort = NewLocalLabel("http-client-skipport");
+            EmitJccLocal(0x4, skipPort);               // je skipPort
+            EmitAppendAscii(":");
+            EmitConvertToString(IrOperand.Variable("$fsSize"), SlotOffset("$concatR"), instruction);
+            EmitAppendRuntimeString(SlotOffset("$concatR"));
+            MarkLocalLabel(skipPort);
+            EmitAppendAscii("\r\n");
+            // User headers from _headersObj (dyn walk, SendHeaders pattern).
+            {
+                int nodeSlot = SlotOffset("$strArg");
+                string headersJoin = NewLocalLabel("http-client-headersjoin");
+                string hLoop = NewLocalLabel("http-client-hloop");
+                string hNext = NewLocalLabel("http-client-hnext");
+                EmitStreamLoadProp(reqSlot, "_headersObj", SlotOffset("$arrRes"));
+                EmitMovRegFromMem(Rax, SlotOffset("$arrRes"));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, headersJoin);        // je headersJoin (none)
+                EmitMovRegFromMemDisp(Rax, Rax, 16);
+                EmitMovMemFromReg(nodeSlot, Rax);
+                MarkLocalLabel(hLoop);
+                EmitMovRegFromMem(Rax, nodeSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, headersJoin);        // je headersJoin (done)
+                EmitMovRegFromMemDisp(Rax, Rax, 24);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, hNext);              // je next (removed)
+                EmitMovRegFromMem(Rax, nodeSlot);
+                EmitMovRegFromMemDisp(Rax, Rax, 16);
+                EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+                EmitAppendRuntimeString(SlotOffset("$concatL"));
+                EmitAppendAscii(": ");
+                EmitMovRegFromMem(Rax, nodeSlot);
+                EmitMovRegFromMemDisp(Rax, Rax, 24);
+                EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+                EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                string isStr = NewLocalLabel("http-client-hdrstr");
+                EmitJumpIfNotStringShaped(isStr);
+                EmitAppendRuntimeString(SlotOffset("$concatL"));
+                EmitJmp(hNext);
+                MarkLocalLabel(isStr);
+                EmitConvertToString(IrOperand.Variable("$concatL"), SlotOffset("$concatR"), instruction);
+                EmitAppendRuntimeString(SlotOffset("$concatR"));
+                MarkLocalLabel(hNext);
+                EmitAppendAscii("\r\n");
+                EmitMovRegFromMem(Rax, nodeSlot);
+                EmitMovRegFromMemDisp(Rax, Rax, 32);
+                EmitMovMemFromReg(nodeSlot, Rax);
+                EmitJmp(hLoop);
+                MarkLocalLabel(headersJoin);
+            }
+            EmitAppendAscii("Content-Length: ");
+            EmitStreamLoadProp(reqSlot, "_outLen", SlotOffset("$fsSize"));
+            EmitHttpAppendDecimal(SlotOffset("$fsSize"));
+            EmitAppendAscii("\r\nConnection: close\r\n\r\n");
+            EmitMovRegFromMem(Rax, SlotOffset("$pathBase"));
+            EmitMovRegFromMem(Rcx, headBaseSlot);
+            EmitRegReg(0x29, Rax, Rcx);                // headLen = cursor - base
+            EmitMovMemFromReg(headLenSlot, Rax);
+
+            // Host C string via the UTF-8 scratch conversion.
+            EmitStreamLoadProp(reqSlot, "_host", SlotOffset("$concatL"));
+            EmitWideCharToScratch(SlotOffset("$concatL"));
+            EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+            EmitMovMemFromReg(hostCApiSlot, Rax);
+            EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+            EmitXor32(Rdx);
+            Emit(0x88, 0x14, 0x08);                    // mov [rax+rcx], dl (NUL)
+            // Port C string: decimal digits into a 64-byte scratch.
+            EmitMovRegImm64(Rdx, 64);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(portBufSlot, Rax);
+            EmitMovRegFromMem(Rax, portBufSlot);
+            Emit(0x48, 0x83, 0xC0, 0x20);              // rax = buf+32 (digit end)
+            EmitMovMemFromReg(portCApiSlot, Rax);
+            EmitMovRegFromMem(Rax, portBufSlot);
+            Emit(0xC6, 0x40, 0x20, 0x00);              // mov byte [rax+32], 0
+            EmitStreamLoadProp(reqSlot, "_port", SlotOffset("$fsSize"));
+            {
+                string itoaLoop = NewLocalLabel("http-send-portloop");
+                string itoaDone = NewLocalLabel("http-send-portdone");
+                string nonzero = NewLocalLabel("http-send-portnz");
+                EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x5, nonzero);            // jne nonzero
+                EmitMovRegFromMem(Rax, portCApiSlot);
+                Emit(0x48, 0x83, 0xE8, 0x01);          // sub rax, 1
+                EmitMovMemFromReg(portCApiSlot, Rax);
+                Emit(0xC6, 0x00, (byte)'0');           // mov byte [rax], '0'
+                EmitJmp(itoaDone);
+                MarkLocalLabel(nonzero);
+                MarkLocalLabel(itoaLoop);
+                EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, itoaDone);           // je done
+                EmitXor32(Rdx);
+                EmitMovRegImm64(Rcx, 10);
+                Emit(0x48, 0xF7, 0xF1);                // div rcx
+                Emit(0x80, 0xC2, (byte)'0');           // add dl, '0'
+                EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
+                EmitMovRegFromMem(Rcx, portCApiSlot);
+                Emit(0x48, 0x83, 0xE9, 0x01);          // sub rcx, 1
+                EmitMovMemFromReg(portCApiSlot, Rcx);
+                Emit(0x88, 0x11);                      // mov [rcx], dl
+                EmitJmp(itoaLoop);
+                MarkLocalLabel(itoaDone);
+            }
+            // resCell (8 bytes) for getaddrinfo out-param.
+            EmitMovRegImm64(Rdx, 8);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(resCellSlot, Rax);
+            // WSAStartup(0x0202, data) — no-op thunk on Linux.
+            EmitSubRsp(416);
+            EmitMovRegImm64(Rcx, 0x0202);
+            EmitLeaRegRspDisp(Rdx, 32);
+            EmitBinderCall("WSAStartup");
+            EmitAddRsp(416);
+            // getaddrinfo(host, port, hints, &res); hints zeroed + family/socktype.
+            EmitMovRegFromMem(Rcx, hostCApiSlot);
+            EmitMovRegFromMem(Rdx, portCApiSlot);
+            EmitMovRegFromMem(R9, resCellSlot);
+            EmitSubRsp(96);
+            EmitLeaRegRspDisp(R8, 40);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(40, Rax);
+            EmitMovMemFromReg(48, Rax);
+            EmitMovMemFromReg(56, Rax);
+            EmitMovMemFromReg(64, Rax);
+            EmitMovMemFromReg(72, Rax);
+            EmitMovMemFromReg(80, Rax);                // ai_next = 0 (getaddrinfo validates it)
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(48, Rax);                // ai_socktype = 1 at hint+8
+            Emit(0x66, 0xC7, 0x44, 0x24, 0x2C, 0x02, 0x00); // word [rsp+44] = AF_INET (hint+4; disp 44)
+            EmitBinderCall("getaddrinfo");
+            EmitAddRsp(96);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, gaddrErr);               // jne gaddrErr
+            EmitMovRegFromMem(Rax, resCellSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 0);        // addrinfo head = *resCell
+            EmitMovMemFromReg(resPtrSlot, Rax);
+            EmitMovRegFromMemDisp(Rax, Rax, linuxMode ? 24 : 32); // ai_addr (Linux/Windows layouts)
+            EmitMovMemFromReg(sockaddrSlot, Rax);
+            // socket(AF_INET, SOCK_STREAM, 0)
+            EmitMovRegImm64(Rcx, 2);
+            EmitMovRegImm64(Rdx, 1);
+            EmitXor32(R8);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("socket");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovMemFromReg(sockSlot, Rax);
+            Emit(0x48, 0x83, 0xF8, 0xFF);              // cmp rax, -1
+            EmitJccLocal(0x4, sockErr);                // je sockErr
+            // connect(sock, sockaddr, 16)
+            EmitMovRegFromMem(Rcx, sockSlot);
+            EmitMovRegFromMem(Rdx, sockaddrSlot);
+            EmitMovRegImm64(R8, 16);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("connect");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            Emit(0x83, 0xF8, 0xFF);                    // cmp eax, -1
+            EmitJccLocal(0x4, connErr);                // je connErr
+            // freeaddrinfo(res)
+            EmitMovRegFromMem(Rcx, resPtrSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("freeaddrinfo");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitFsDynStore(reqSlot, "_sock", sockSlot);
+            EmitHttpSendAll(sockSlot, headBaseSlot, headLenSlot);
+            EmitStreamLoadProp(reqSlot, "_outBuf", SlotOffset("$arrRes"));
+            EmitStreamLoadProp(reqSlot, "_outLen", SlotOffset("$pathTotal"));
+            EmitMovRegFromMem(Rax, SlotOffset("$pathTotal"));
+            EmitCmpRegImm8ForHttp(Rax, 0);
+            string skipBody = NewLocalLabel("http-client-skipbody");
+            EmitJccLocal(0xE, skipBody);               // jle skipBody
+            EmitHttpSendAll(sockSlot, SlotOffset("$arrRes"), SlotOffset("$pathTotal"));
+            MarkLocalLabel(skipBody);
+            EmitMovRegImm64(Rax, 2);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
+            EmitFsDynStore(reqSlot, "_state", SlotOffset("$fsSize"));
+            EmitHttpClientLinkNode(reqSlot);
+            EmitJmp(sendDone);
+            MarkLocalLabel(gaddrErr);
+            EmitHttpClientSetError(reqSlot, "ENOTFOUND", "getaddrinfo ENOTFOUND");
+            EmitHttpClientLinkNode(reqSlot);
+            EmitJmp(sendDone);
+            MarkLocalLabel(sockErr);
+            EmitHttpClientSetError(reqSlot, "ECONNREFUSED", "socket failed");
+            EmitHttpClientLinkNode(reqSlot);
+            EmitJmp(sendDone);
+            MarkLocalLabel(connErr);
+            EmitMovRegFromMem(Rcx, sockSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("closesocket");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitHttpClientSetError(reqSlot, "ECONNREFUSED", "connect ECONNREFUSED");
+            EmitHttpClientLinkNode(reqSlot);
+            MarkLocalLabel(sendDone);
+        }
+
+        /// <summary>Append one write chunk to the request out-buffer
+        /// (_outBuf/_outLen/_outCap), growing by doubling. Buffers append
+        /// raw; other values are UTF-8 stringified. Unified parks:
+        /// src bytes ptr $pathSeg, byte len $pathSegLen.</summary>
+        private void EmitHttpClientAppend(int reqSlot, IrOperand chunkOperand, IrInstruction instruction)
+        {
+            string op = OperationName(instruction);
+            int outBufSlot = SlotOffset("$arrRes");
+            int outLenSlot = SlotOffset("$arrAcc");
+            int capSlot = SlotOffset("$pathTotal");
+            int newBufSlot = SlotOffset("$strArg");
+            int neededSlot = SlotOffset("$fsErr");
+            string notBuffer = NewLocalLabel("http-client-wnotbuf");
+            string haveBytes = NewLocalLabel("http-client-havebytes");
+            string capLoop = NewLocalLabel("http-client-caploop");
+            string capOk = NewLocalLabel("http-client-capok");
+            string noGrow = NewLocalLabel("http-client-nogrow");
+            LoadIntOperand(chunkOperand, Rax, op);
+            EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+            EmitJumpIfNotHeapShaped(notBuffer);
+            EmitRegReg(0x89, Rcx, Rax);
+            Emit(0x48, 0x83, 0xE1, 0x07);              // and rcx, 7
+            EmitJccLocal(0x5, notBuffer);
+            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+            EmitMovRegImm64(Rdx, BufferMagic);
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccLocal(0x5, notBuffer);             // header8 != BufferMagic
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);       // byte length
+            EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rcx);
+            Emit(0x48, 0x83, 0xC0, 0x10);             // rax += 16 (payload)
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+            EmitJmp(haveBytes);
+            MarkLocalLabel(notBuffer);
+            EmitConvertToString(IrOperand.Variable("$concatL"), SlotOffset("$concatR"), instruction);
+            EmitWideCharToScratch(SlotOffset("$concatR")); // $pathSeg/$pathSegLen set
+            MarkLocalLabel(haveBytes);
+            EmitStreamLoadProp(reqSlot, "_outBuf", outBufSlot);
+            EmitStreamLoadProp(reqSlot, "_outLen", outLenSlot);
+            EmitStreamLoadProp(reqSlot, "_outCap", capSlot);
+            EmitStreamLoadProp(reqSlot, "_outCap", SlotOffset("$strRepl")); // original cap
+            EmitMovRegFromMem(Rax, outLenSlot);
+            EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovMemFromReg(neededSlot, Rax);
+            MarkLocalLabel(capLoop);
+            EmitMovRegFromMem(Rax, capSlot);
+            EmitMovRegFromMem(Rcx, neededSlot);
+            EmitRegReg(0x39, Rax, Rcx);                // cmp cap, needed
+            EmitJccLocal(0x3, capOk);                  // jae capOk
+            EmitMovRegFromMem(Rax, capSlot);
+            Emit(0x48, 0xC1, 0xE0, 0x01);              // shl rax, 1
+            EmitMovMemFromReg(capSlot, Rax);
+            EmitJmp(capLoop);
+            MarkLocalLabel(capOk);
+            EmitMovRegFromMem(Rax, capSlot);
+            EmitMovRegFromMem(Rcx, SlotOffset("$strRepl"));
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x4, noGrow);                 // je noGrow
+            EmitRegReg(0x89, Rdx, Rax);                // rdx = new cap
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(newBufSlot, Rax);
+            EmitMovRegFromMem(Rsi, outBufSlot);
+            EmitMovRegFromMem(Rdi, newBufSlot);
+            EmitMovRegFromMem(Rcx, outLenSlot);
+            Emit(0xFC);                                // cld
+            Emit(0xF3, 0xA4);                          // rep movsb
+            EmitFsDynStore(reqSlot, "_outBuf", newBufSlot);
+            EmitFsDynStore(reqSlot, "_outCap", capSlot);
+            EmitMovRegFromMem(Rax, newBufSlot);
+            EmitMovMemFromReg(outBufSlot, Rax);
+            MarkLocalLabel(noGrow);
+            EmitMovRegFromMem(Rsi, SlotOffset("$pathSeg"));
+            EmitMovRegFromMem(Rdi, outBufSlot);
+            EmitMovRegFromMem(Rax, outLenSlot);
+            EmitRegReg(0x01, Rdi, Rax);                // dst = outBuf + outLen
+            EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+            Emit(0xFC);
+            Emit(0xF3, 0xA4);
+            EmitMovRegFromMem(Rax, outLenSlot);
+            EmitMovRegFromMem(Rcx, SlotOffset("$pathSegLen"));
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovMemFromReg(outLenSlot, Rax);
+            EmitFsDynStore(reqSlot, "_outLen", outLenSlot);
+        }
+
+        /// <summary>ClientRequest.write(chunk): append; returns true.</summary>
+        private void EmitHttpClientWrite(IrInstruction instruction, IrOperand objOperand)
+        {
+            string op = OperationName(instruction);
+            LoadIntOperand(objOperand, Rax, op);
+            EmitMovMemFromReg(ArrObjSlot, Rax);
+            if (instruction.Arguments.Count > 0)
+                EmitHttpClientAppend(ArrObjSlot, instruction.Arguments[0].Operand, instruction);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegImm64(Rax, 1);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        /// <summary>ClientRequest.end([chunk]): append optional chunk, send,
+        /// return the request.</summary>
+        private void EmitHttpClientEnd(IrInstruction instruction, IrOperand objOperand)
+        {
+            string op = OperationName(instruction);
+            LoadIntOperand(objOperand, Rax, op);
+            EmitMovMemFromReg(ArrObjSlot, Rax);
+            if (instruction.Arguments.Count > 0)
+                EmitHttpClientAppend(ArrObjSlot, instruction.Arguments[0].Operand, instruction);
+            EmitHttpClientSend(ArrObjSlot, instruction);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegFromMem(Rax, ArrObjSlot);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        /// <summary>ClientRequest.on(event, cb): 'r' -> _respCb (response),
+        /// 'e'+'r' -> _errCb (error); others ignored. Returns req.</summary>
+        private void EmitHttpClientReqOn(IrInstruction instruction, IrOperand objOperand)
+        {
+            string op = OperationName(instruction);
+            int reqSlot = ArrObjSlot;
+            string respLabel = NewLocalLabel("http-creqon-resp");
+            string errLabel = NewLocalLabel("http-creqon-err");
+            string doneLabel = NewLocalLabel("http-creqon-done");
+            LoadIntOperand(objOperand, Rax, op);
+            EmitMovMemFromReg(reqSlot, Rax);
+            LoadIntOperand(instruction.Arguments[1].Operand, Rax, op);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, op);
+            EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitMovzxRegFromMemDisp(Rax, Rax, 16);   // first char
+            EmitCmpRegImm8ForHttp(Rax, 'r');
+            EmitJccLocal(0x4, respLabel);            // je resp
+            EmitCmpRegImm8ForHttp(Rax, 'e');
+            EmitJccLocal(0x5, doneLabel);            // jne done (unknown)
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitMovzxRegFromMemDisp(Rax, Rax, 18);   // second char
+            EmitCmpRegImm8ForHttp(Rax, 'r');
+            EmitJccLocal(0x5, doneLabel);            // jne done
+            EmitJmp(errLabel);
+            MarkLocalLabel(respLabel);
+            EmitFsDynStore(reqSlot, "_respCb", SlotOffset("$fsSize"));
+            EmitJmp(doneLabel);
+            MarkLocalLabel(errLabel);
+            EmitFsDynStore(reqSlot, "_errCb", SlotOffset("$fsSize"));
+            MarkLocalLabel(doneLabel);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegFromMem(Rax, reqSlot);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        /// <summary>ClientResponse.on(event, cb): 'd' -> _dataCb,
+        /// 'e'+'n' -> _endCb, 'e'+'r' -> _errorCb. Returns res.</summary>
+        private void EmitHttpClientResOn(IrInstruction instruction, IrOperand objOperand)
+        {
+            string op = OperationName(instruction);
+            int resSlot = ArrObjSlot;
+            string dataLabel = NewLocalLabel("http-creson-data");
+            string endLabel = NewLocalLabel("http-creson-end");
+            string errorLabel = NewLocalLabel("http-creson-error");
+            string doneLabel = NewLocalLabel("http-creson-done");
+            LoadIntOperand(objOperand, Rax, op);
+            EmitMovMemFromReg(resSlot, Rax);
+            LoadIntOperand(instruction.Arguments[1].Operand, Rax, op);
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax);
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, op);
+            EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitMovzxRegFromMemDisp(Rax, Rax, 16);   // first char
+            EmitCmpRegImm8ForHttp(Rax, 'd');
+            EmitJccLocal(0x4, dataLabel);            // je data
+            EmitCmpRegImm8ForHttp(Rax, 'e');
+            EmitJccLocal(0x5, doneLabel);            // jne done (unknown)
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitMovzxRegFromMemDisp(Rax, Rax, 18);   // second char
+            EmitCmpRegImm8ForHttp(Rax, 'n');
+            EmitJccLocal(0x4, endLabel);             // je end
+            EmitCmpRegImm8ForHttp(Rax, 'r');
+            EmitJccLocal(0x5, doneLabel);            // jne done
+            EmitJmp(errorLabel);
+            MarkLocalLabel(dataLabel);
+            EmitFsDynStore(resSlot, "_dataCb", SlotOffset("$fsSize"));
+            EmitJmp(doneLabel);
+            MarkLocalLabel(endLabel);
+            EmitFsDynStore(resSlot, "_endCb", SlotOffset("$fsSize"));
+            EmitJmp(doneLabel);
+            MarkLocalLabel(errorLabel);
+            EmitFsDynStore(resSlot, "_errorCb", SlotOffset("$fsSize"));
+            MarkLocalLabel(doneLabel);
+            if (instruction.Result is not null)
+            {
+                EmitMovRegFromMem(Rax, resSlot);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        /// <summary>Invoke res[prop] (data/end/error callback) with this=res
+        /// when set; argSlot -1 passes zero.</summary>
+        private void EmitHttpClientFire(int resSlot, string prop, int argSlot)
+        {
+            int cbSlot = SlotOffset("$fsHandle");
+            string doneLabel = NewLocalLabel("http-client-fire-done");
+            EmitStreamLoadProp(resSlot, prop, cbSlot);
+            EmitMovRegFromMem(Rax, cbSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, doneLabel);            // je done (unset)
+            EmitInvokeHttpHandler(cbSlot, resSlot, argSlot, -1);
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Fire a data event with a fresh Buffer copying
+        /// src[0..len) (chunk slices and whole-body delivery).</summary>
+        private void EmitHttpClientFireData(int resSlot, int srcSlot, int lenSlot)
+        {
+            int chunkSlot = SlotOffset("$concatR");
+            EmitMovRegFromMem(Rdx, lenSlot);
+            Emit(0x48, 0x83, 0xC2, 0x10);              // add rdx, 16
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(chunkSlot, Rax);
+            EmitMovRegFromMem(Rcx, lenSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);       // header[0] = len
+            EmitMovRegImm64(Rcx, BufferMagic);
+            EmitMovMemDispFromReg(8, Rax, Rcx);       // header[8] = BufferMagic
+            EmitMovRegFromMem(Rsi, srcSlot);
+            EmitMovRegFromMem(Rdi, chunkSlot);
+            Emit(0x48, 0x83, 0xC7, 0x10);              // rdi += 16
+            EmitMovRegFromMem(Rcx, lenSlot);
+            Emit(0xFC);                                // cld
+            Emit(0xF3, 0xA4);                          // rep movsb
+            EmitHttpClientFire(resSlot, "_dataCb", chunkSlot);
+        }
+
+        /// <summary>Unlink client node (ptr in nodeSlot) from blob+176.</summary>
+        private void EmitHttpClientUnlinkNode(int nodeSlot)
+        {
+            int prevSlot = SlotOffset("$pathBase");
+            int cursorSlot = SlotOffset("$pathDst");
+            string loopLabel = NewLocalLabel("http-client-unlink-loop");
+            string doneLabel = NewLocalLabel("http-client-unlink-done");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(prevSlot, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);
+            EmitMovMemFromReg(cursorSlot, Rcx);
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, doneLabel);            // je done
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);     // node.req
+            EmitMovRegFromMem(Rdx, nodeSlot);
+            EmitRegReg(0x39, Rcx, Rdx);
+            string unlinkLabel = NewLocalLabel("http-client-unlink-hit");
+            string setPrevLabel = NewLocalLabel("http-client-unlink-setprev");
+            EmitJccLocal(0x4, unlinkLabel);          // je unlink
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovMemFromReg(prevSlot, Rax);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 24);
+            EmitMovMemFromReg(cursorSlot, Rax);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(unlinkLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);     // next
+            EmitMovRegFromMem(Rax, prevSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, setPrevLabel);         // jne setPrev
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(176, Rax, Rcx);    // head = next
+            EmitJmp(doneLabel);
+            MarkLocalLabel(setPrevLabel);
+            EmitMovRegFromMem(Rax, prevSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);     // prev.next = next
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Deliver parked client errors (state 9) at socket-step
+        /// entry: invoke _errCb with the error object (this = req), mark
+        /// done, unlink. Unhandled errors trap with ud2 (Node crashes on
+        /// unhandled 'error').</summary>
+        private void EmitHttpClientDeliverErrors()
+        {
+            int prevSlot = SlotOffset("$pathBase");
+            int cursorSlot = SlotOffset("$pathDst");
+            int reqSlot = SlotOffset("$strArg");
+            int nextSlot = SlotOffset("$fsSize");
+            string loopLabel = NewLocalLabel("http-client-errloop");
+            string advanceLabel = NewLocalLabel("http-client-erradv");
+            string doneLabel = NewLocalLabel("http-client-errdone");
+            string trapLabel = NewLocalLabel("http-client-errtrap");
+            string deliverLabel = NewLocalLabel("http-client-errdeliver");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(prevSlot, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);
+            EmitMovMemFromReg(cursorSlot, Rcx);
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, doneLabel);            // je done
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 16);     // req
+            EmitMovMemFromReg(reqSlot, Rax);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 24);     // next
+            EmitMovMemFromReg(nextSlot, Rax);
+            EmitStreamLoadProp(reqSlot, "_state", SlotOffset("$arrAcc"));
+            EmitMovRegFromMem(Rax, SlotOffset("$arrAcc"));
+            EmitCmpRegImm8ForHttp(Rax, 9);
+            EmitJccLocal(0x5, advanceLabel);         // jne advance (not error)
+            EmitStreamLoadProp(reqSlot, "_errCb", SlotOffset("$concatL"));
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, trapLabel);            // je trap (unhandled)
+            EmitJmp(deliverLabel);
+            MarkLocalLabel(trapLabel);
+            Emit(0x0F, 0x0B);                        // ud2: unhandled 'error'
+            MarkLocalLabel(deliverLabel);
+            EmitStreamLoadProp(reqSlot, "_errObj", SlotOffset("$concatR"));
+            EmitInvokeHttpHandler(SlotOffset("$concatL"), reqSlot, SlotOffset("$concatR"), -1);
+            // _state = 4 (done), then unlink this node.
+            EmitMovRegImm64(Rax, 4);
+            EmitMovMemFromReg(SlotOffset("$arrAcc"), Rax);
+            EmitFsDynStore(reqSlot, "_state", SlotOffset("$arrAcc"));
+            EmitMovRegFromMem(Rax, prevSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            string setPrevLabel = NewLocalLabel("http-client-errsetprev");
+            EmitJccLocal(0x5, setPrevLabel);         // jne setPrev
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, nextSlot);
+            EmitMovMemDispFromReg(176, Rax, Rcx);    // head = next
+            EmitMovMemFromReg(cursorSlot, Rcx);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(setPrevLabel);
+            EmitMovRegFromMem(Rax, prevSlot);
+            EmitMovRegFromMem(Rcx, nextSlot);
+            EmitMovMemDispFromReg(24, Rax, Rcx);     // prev.next = next
+            EmitMovRegFromMem(Rax, nextSlot);
+            EmitMovMemFromReg(cursorSlot, Rax);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(advanceLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovMemFromReg(prevSlot, Rax);
+            EmitMovRegFromMem(Rax, nextSlot);
+            EmitMovMemFromReg(cursorSlot, Rax);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
+        /// <summary>Load a numeric client-node field ({req@16, next@24,
+        /// inTotal@32, inPos@40, bodyLen@48, chunkRemaining@56,
+        /// chunkState@64}) — fixed-offset access avoiding dyn-map finds
+        /// in the hot path (TR-055).</summary>
+        private void EmitHttpClientLoadField(int nodeSlot, int off, int dstSlot)
+        {
+            EmitMovRegFromMem(Rax, nodeSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, off);
+            EmitMovMemFromReg(dstSlot, Rax);
+        }
+
+        private void EmitHttpClientStoreField(int nodeSlot, int off, int srcSlot)
+        {
+            EmitMovRegFromMem(Rcx, srcSlot);
+            EmitMovRegFromMem(Rax, nodeSlot);
+            EmitMovMemDispFromReg(off, Rax, Rcx);
+        }
+
+        /// <summary>Append bytes src[0..len) to the request decoded-body
+        /// buffer (_bodyBuf/_bodyLen/_bodyCap), growing by doubling.
+        /// Re-parks src/len first (callers may pass slots this uses).</summary>
+        private void EmitHttpClientAppendBody(int reqSlot, int srcSlot, int lenSlot)
+        {
+            int srcPark = SlotOffset("$concatL");
+            int lenPark = SlotOffset("$fsSize");
+            int bodyBufSlot = SlotOffset("$pathSeg");
+            int bodyLenSlot = SlotOffset("$arrAcc");
+            int capSlot = SlotOffset("$pathTotal");
+            int neededSlot = SlotOffset("$fsErr");
+            int newBufSlot = SlotOffset("$arrObj");
+            int reqObj = SlotOffset("$arrIdx");
+            EmitMovRegFromMem(Rax, reqSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 16); // reqObj = [node+16]
+            EmitMovMemFromReg(reqObj, Rax);
+            string capLoop = NewLocalLabel("http-client-bcaploop");
+            string capOk = NewLocalLabel("http-client-bcapok");
+            string noGrow = NewLocalLabel("http-client-bnogrow");
+            EmitMovRegFromMem(Rax, srcSlot);
+            EmitMovMemFromReg(srcPark, Rax);
+            EmitMovRegFromMem(Rax, lenSlot);
+            EmitMovMemFromReg(lenPark, Rax);
+            EmitStreamLoadProp(reqObj, "_bodyBuf", bodyBufSlot);
+            EmitHttpClientLoadField(reqSlot, 48, bodyLenSlot);
+            EmitStreamLoadProp(reqObj, "_bodyCap", capSlot);
+            EmitStreamLoadProp(reqObj, "_bodyCap", SlotOffset("$concatR")); // original cap
+            EmitMovRegFromMem(Rax, bodyLenSlot);
+            EmitMovRegFromMem(Rcx, lenPark);
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovMemFromReg(neededSlot, Rax);
+            MarkLocalLabel(capLoop);
+            EmitMovRegFromMem(Rax, capSlot);
+            EmitMovRegFromMem(Rcx, neededSlot);
+            EmitRegReg(0x39, Rax, Rcx);                // cmp cap, needed
+            EmitJccLocal(0x3, capOk);                  // jae capOk
+            EmitMovRegFromMem(Rax, capSlot);
+            Emit(0x48, 0xC1, 0xE0, 0x01);              // shl rax, 1
+            EmitMovMemFromReg(capSlot, Rax);
+            EmitJmp(capLoop);
+            MarkLocalLabel(capOk);
+            EmitMovRegFromMem(Rax, capSlot);
+            EmitMovRegFromMem(Rcx, SlotOffset("$concatR"));
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x4, noGrow);                 // je noGrow
+            EmitRegReg(0x89, Rdx, Rax);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(newBufSlot, Rax);
+            EmitMovRegFromMem(Rsi, bodyBufSlot);
+            EmitMovRegFromMem(Rdi, newBufSlot);
+            EmitMovRegFromMem(Rcx, bodyLenSlot);
+            Emit(0xFC);
+            Emit(0xF3, 0xA4);
+            EmitFsDynStore(reqObj, "_bodyBuf", newBufSlot);
+            EmitFsDynStore(reqObj, "_bodyCap", capSlot);
+            EmitMovRegFromMem(Rax, newBufSlot);
+            EmitMovMemFromReg(bodyBufSlot, Rax);
+            MarkLocalLabel(noGrow);
+            EmitMovRegFromMem(Rsi, srcPark);
+            EmitMovRegFromMem(Rdi, bodyBufSlot);
+            EmitMovRegFromMem(Rax, bodyLenSlot);
+            EmitRegReg(0x01, Rdi, Rax);
+            EmitMovRegFromMem(Rcx, lenPark);
+            Emit(0xFC);
+            Emit(0xF3, 0xA4);
+            EmitMovRegFromMem(Rax, bodyLenSlot);
+            EmitMovRegFromMem(Rcx, lenPark);
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovMemFromReg(bodyLenSlot, Rax);
+            EmitHttpClientStoreField(reqSlot, 48, bodyLenSlot);
+        }
+
+        /// <summary>Process ready client sockets after select: for each
+        /// client node in state 2/3 whose sock is in the ready fd_set,
+        /// recv+advance once. Node park $arrTmp2, next park $arrTmp,
+        /// fd_set park $arrRes (advance avoids all three).</summary>
+        private void EmitHttpClientProcessReady(int fdSetSlot, string loopLabel)
+        {
+            int fdSetPark = SlotOffset("$arrRes");
+            int nodePark = ArrTmp2Slot;
+            int nextPark = SlotOffset("$arrElem"); // ArrTmpSlot is clobbered by EmitInvokeHttpHandler during Advance
+            int reqPark = SlotOffset("$strArg");
+            int sockSlot = SlotOffset("$fsHandle");
+            string loop = NewLocalLabel("http-client-readyloop");
+            string doneAll = NewLocalLabel("http-client-readydone");
+            string trySock = NewLocalLabel("http-client-readytrysock");
+            string doAdvance = NewLocalLabel("http-client-readyadv");
+            string advanceCursor = NewLocalLabel("http-client-readynext");
+            string scanLoop = NewLocalLabel("http-client-fdscan");
+            string notFound = NewLocalLabel("http-client-fdnotfound");
+            EmitMovRegFromMem(Rax, fdSetSlot);
+            EmitMovMemFromReg(fdSetPark, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);
+            EmitMovMemFromReg(nodePark, Rcx);
+            MarkLocalLabel(loop);
+            EmitMovRegFromMem(Rax, nodePark);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, doneAll);              // je doneAll
+            EmitMovRegFromMem(Rax, nodePark);
+            EmitMovRegFromMemDisp(Rax, Rax, 24);     // next
+            EmitMovMemFromReg(nextPark, Rax);
+            EmitMovRegFromMem(Rax, nodePark);
+            EmitMovRegFromMemDisp(Rax, Rax, 16);     // req
+            EmitMovMemFromReg(reqPark, Rax);
+            EmitStreamLoadProp(reqPark, "_state", SlotOffset("$fsSize"));
+            EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+            Emit(0x48, 0x83, 0xE8, 0x02);            // sub rax, 2
+            EmitCmpRegImm8ForHttp(Rax, 1);
+            EmitJccLocal(0x6, trySock);              // jbe trySock (state 2 or 3)
+            EmitJmp(advanceCursor);
+            MarkLocalLabel(trySock);
+            EmitStreamLoadProp(reqPark, "_sock", sockSlot);
+            // Membership: scan fd_set[0..readyCount) for sock (count re-read
+            // from the buffer select compacted).
+            EmitMovRegFromMem(Rcx, fdSetPark);
+            Emit(0x8B, 0x01);                        // mov eax, dword [rcx]
+            EmitMovMemFromReg(SlotOffset("$arrAcc"), Rax);
+            EmitRegReg(0x89, Rdx, Rcx);              // mov rdx, rcx
+            Emit(0x48, 0x83, 0xC2, 0x08);            // add rdx, 8
+            EmitMovRegFromMem(R8, sockSlot);
+            MarkLocalLabel(scanLoop);
+            EmitMovRegFromMem(Rax, SlotOffset("$arrAcc"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, notFound);             // je notFound
+            Emit(0x4C, 0x39, 0x02);                  // cmp qword [rdx], r8 (rm=010: [rdx] direct, no SIB)
+            EmitJccLocal(0x4, doAdvance);            // je doAdvance
+            Emit(0x48, 0x83, 0xC2, 0x08);            // add rdx, 8
+            EmitMovRegFromMem(Rax, SlotOffset("$arrAcc"));
+            Emit(0x48, 0x83, 0xE8, 0x01);            // sub rax, 1
+            EmitMovMemFromReg(SlotOffset("$arrAcc"), Rax);
+            EmitJmp(scanLoop);
+            MarkLocalLabel(notFound);
+            EmitJmp(advanceCursor);
+            MarkLocalLabel(doAdvance);
+            EmitHttpClientAdvance(nodePark);
+            MarkLocalLabel(advanceCursor);
+            EmitMovRegFromMem(Rax, nextPark);
+            EmitMovMemFromReg(nodePark, Rax);
+            EmitJmp(loop);
+            MarkLocalLabel(doneAll);
+            EmitJmp(loopLabel);
+        }
+
+        /// <summary>Client advance (TR-055): one recv-driven step of the
+        /// per-request state machine (state 2 = awaiting head, 3 = body).
+        /// Parses the status line + lowercased headers, fires the
+        /// response callbacks, then decodes the body per mode
+        /// (0 content-length, 1 chunked, 2 EOF-delimited) firing data/end.
+        /// req is re-parked to $strRepl; $arrRes/$arrTmp/$arrTmp2 are
+        /// reserved for the ready-loop caller and never touched here.</summary>
+        private void EmitHttpClientAdvance(int reqSlotParam)
+        {
+            int req = SlotOffset("$strRepl");
+            int res = SlotOffset("$strArg");
+            int headersObj = SlotOffset("$arrAcc");
+            int inBufP = ArrObjSlot;
+            int cursor = SlotOffset("$pathDst");
+            int tok = SlotOffset("$pathTotal");
+            int acc = SlotOffset("$fsSize");
+            int sockSlot = SlotOffset("$fsHandle");
+            int reqObj = SlotOffset("$arrIdx");
+            int availSlot = SlotOffset("$pathSegLen");
+            int nameStr = SlotOffset("$fsErr");
+            string advMain = NewLocalLabel("http-client-advmain");
+            string st2 = NewLocalLabel("http-client-st2");
+            string st3 = NewLocalLabel("http-client-st3");
+            string scanLoop = NewLocalLabel("http-client-headscan");
+            string scanAdv = NewLocalLabel("http-client-headadv");
+            string scanFail = NewLocalLabel("http-client-headfail");
+            string parseHead = NewLocalLabel("http-client-parsehead");
+            string verSkip = NewLocalLabel("http-client-verskip");
+            string verDone = NewLocalLabel("http-client-verdone");
+            string statLoop = NewLocalLabel("http-client-statloop");
+            string statDone = NewLocalLabel("http-client-statdone");
+            string toCrLoop = NewLocalLabel("http-client-tocr");
+            string toCrDone = NewLocalLabel("http-client-tocrdone");
+            string hdrLoop = NewLocalLabel("http-client-hdrloop");
+            string colonScan = NewLocalLabel("http-client-colonscan");
+            string colonFound = NewLocalLabel("http-client-colonfound");
+            string lcLoop = NewLocalLabel("http-client-lcloop");
+            string lcNext = NewLocalLabel("http-client-lcnext");
+            string lcDone = NewLocalLabel("http-client-lcdone");
+            string skipSpace = NewLocalLabel("http-client-skipspace");
+            string skipAdv = NewLocalLabel("http-client-skipadv");
+            string skipDone = NewLocalLabel("http-client-skipdone");
+            string valScan = NewLocalLabel("http-client-valscan");
+            string valDone = NewLocalLabel("http-client-valdone");
+            string headersDone = NewLocalLabel("http-client-headersdone");
+            string clCheck = NewLocalLabel("http-client-clcheck");
+            string teOuter = NewLocalLabel("http-client-teouter");
+            string teInner = NewLocalLabel("http-client-teinner");
+            string teNext = NewLocalLabel("http-client-tenext");
+            string teFound = NewLocalLabel("http-client-tefound");
+            string eofMode = NewLocalLabel("http-client-eofmode");
+            string modeDone = NewLocalLabel("http-client-modedone");
+            string noCb1 = NewLocalLabel("http-client-nocb1");
+            string noCb2 = NewLocalLabel("http-client-nocb2");
+            string clLoop = NewLocalLabel("http-client-cloop");
+            string clDoneL = NewLocalLabel("http-client-cldone");
+            string clBlock = NewLocalLabel("http-client-clblock");
+            string takeOk = NewLocalLabel("http-client-takeok");
+            string eofBlock = NewLocalLabel("http-client-eofblock");
+            string chunkLoop = NewLocalLabel("http-client-chunkloop");
+            string chunkSize = NewLocalLabel("http-client-chunksize");
+            string sizeScan = NewLocalLabel("http-client-sizescan");
+            string sizeNext = NewLocalLabel("http-client-sizenext");
+            string hexLoop = NewLocalLabel("http-client-hexloop");
+            string hexUpper = NewLocalLabel("http-client-hexupper");
+            string dig09 = NewLocalLabel("http-client-dig09");
+            string hexAdvance = NewLocalLabel("http-client-hexadv");
+            string hexDone = NewLocalLabel("http-client-hexdone");
+            string chunkData = NewLocalLabel("http-client-chunkdata");
+            string chunkCrlf = NewLocalLabel("http-client-chunkcrlf");
+            string chunkTrailer = NewLocalLabel("http-client-chunktrailer");
+            string trailerScan = NewLocalLabel("http-client-trailerscan");
+            string trailerNext = NewLocalLabel("http-client-trailernext");
+            string completeDeliver = NewLocalLabel("http-client-complete");
+            string completeChunked = NewLocalLabel("http-client-completechunked");
+            string fireEndPart = NewLocalLabel("http-client-fireend");
+            string closePart = NewLocalLabel("http-client-close");
+            string closeSkip = NewLocalLabel("http-client-closeskip");
+            string skipData = NewLocalLabel("http-client-skipdata");
+            string recvStep = NewLocalLabel("http-client-recvstep");
+            string doRecv = NewLocalLabel("http-client-dorecv");
+            string recvNz = NewLocalLabel("http-client-recvnz");
+            string advErrReset = NewLocalLabel("http-client-errreset");
+            string advErrHeaders = NewLocalLabel("http-client-errheaders");
+            string advDone = NewLocalLabel("http-client-advdone");
+            string errCloseSkip = NewLocalLabel("http-client-errcloseskip");
+
+            EmitMovRegFromMem(Rax, reqSlotParam);
+            EmitMovMemFromReg(req, Rax);
+            EmitMovRegFromMemDisp(Rax, Rax, 16);     // reqObj = [node+16]
+            EmitMovMemFromReg(reqObj, Rax);
+
+            MarkLocalLabel(advMain);
+            EmitStreamLoadProp(reqObj, "_state", acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitCmpRegImm8ForHttp(Rax, 2);
+            EmitJccLocal(0x4, st2);
+            EmitCmpRegImm8ForHttp(Rax, 3);
+            EmitJccLocal(0x4, st3);
+            EmitJmp(advDone);
+
+            // ---- state 2: awaiting complete head ----
+            MarkLocalLabel(st2);
+            EmitStreamLoadProp(reqObj, "_parsed", acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, st3);                  // jne st3 (already parsed)
+            EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+            EmitHttpClientLoadField(req, 32, availSlot);
+            EmitMovRegFromMem(Rax, availSlot);
+            EmitCmpRegImm8ForHttp(Rax, 4);
+            EmitJccLocal(0x2, recvStep);             // jb recvStep (too short)
+            EmitMovRegFromMem(Rax, inBufP);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitMovRegFromMem(Rax, availSlot);
+            Emit(0x48, 0x83, 0xE8, 0x03);            // sub rax, 3
+            EmitMovMemFromReg(tok, Rax);             // remain = total-3 (tok slot temp)
+            MarkLocalLabel(scanLoop);
+            EmitMovRegFromMem(Rax, tok);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, scanFail);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, 0x0D);
+            EmitJccLocal(0x5, scanAdv);
+            EmitLoadByteDisp(Rax, Rcx, 1);
+            EmitCmpRegImm8ForHttp(Rax, 0x0A);
+            EmitJccLocal(0x5, scanAdv);
+            EmitLoadByteDisp(Rax, Rcx, 2);
+            EmitCmpRegImm8ForHttp(Rax, 0x0D);
+            EmitJccLocal(0x5, scanAdv);
+            EmitLoadByteDisp(Rax, Rcx, 3);
+            EmitCmpRegImm8ForHttp(Rax, 0x0A);
+            EmitJccLocal(0x5, scanAdv);
+            // found: headerEnd = (cursor - inBuf) + 4
+            EmitMovRegFromMem(Rax, cursor);
+            EmitMovRegFromMem(Rcx, inBufP);
+            EmitRegReg(0x29, Rax, Rcx);
+            Emit(0x48, 0x83, 0xC0, 0x04);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_headerEnd", acc);
+            EmitJmp(parseHead);
+            MarkLocalLabel(scanAdv);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitMovRegFromMem(Rax, tok);
+            Emit(0x48, 0x83, 0xE8, 0x01);
+            EmitMovMemFromReg(tok, Rax);
+            EmitJmp(scanLoop);
+            MarkLocalLabel(scanFail);
+            EmitStreamLoadProp(reqObj, "_eof", acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, advErrReset);
+            EmitHttpClientLoadField(req, 32, acc);
+            EmitMovRegFromMem(Rax, acc);
+            Emit(0x48, 0x81, 0xF8); EmitInt32(16384);
+            EmitJccLocal(0x3, advErrHeaders);        // jae full
+            EmitJmp(recvStep);
+
+            // ---- parse response head ----
+            MarkLocalLabel(parseHead);
+            int namePtr = inBufP;                    // $arrObj reused as lowercase cursor
+            EmitAllocRaw(0, HttpClientResMagic, 32);
+            EmitMovMemFromReg(res, Rax);
+            EmitAllocRaw(0, 0, 32);
+            EmitMovMemFromReg(headersObj, Rax);
+            EmitFsDynStore(reqObj, "_res", res);
+            EmitFsDynStore(res, "headers", headersObj);
+            EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+            EmitMovRegFromMem(Rax, inBufP);
+            EmitMovMemFromReg(cursor, Rax);
+            MarkLocalLabel(verSkip);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, ' ');
+            EmitJccLocal(0x4, verDone);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(verSkip);
+            MarkLocalLabel(verDone);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);          // past space: status digits
+            EmitXor32(Rax);
+            EmitMovMemFromReg(acc, Rax);
+            MarkLocalLabel(statLoop);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rdx, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rdx, '0');
+            EmitJccLocal(0x2, statDone);             // jb statDone
+            EmitCmpRegImm8ForHttp(Rdx, '9');
+            EmitJccLocal(0x7, statDone);             // ja statDone
+            Emit(0x48, 0x83, 0xEA, 0x30);            // sub rdx, '0'
+            EmitMovRegFromMem(Rax, acc);
+            Emit(0x48, 0x69, 0xC0, 0x0A, 0, 0, 0);
+            EmitRegReg(0x01, Rax, Rdx);
+            EmitMovMemFromReg(acc, Rax);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(statLoop);
+            MarkLocalLabel(statDone);
+            EmitFsDynStore(res, "statusCode", acc);
+            EmitFsDynStore(reqObj, "_statusCode", acc);
+            MarkLocalLabel(toCrLoop);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, 0x0D);
+            EmitJccLocal(0x4, toCrDone);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(toCrLoop);
+            MarkLocalLabel(toCrDone);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x02);
+            EmitMovMemFromReg(cursor, Rax);          // past CRLF
+            MarkLocalLabel(hdrLoop);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, 0x0D);
+            EmitJccLocal(0x4, headersDone);
+            EmitMovRegFromMem(Rax, cursor);
+            EmitMovMemFromReg(tok, Rax);
+            MarkLocalLabel(colonScan);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, ':');
+            EmitJccLocal(0x4, colonFound);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(colonScan);
+            MarkLocalLabel(colonFound);
+            EmitMovRegFromMem(Rax, cursor);
+            EmitMovMemFromReg(acc, Rax);             // colon ptr park
+            EmitMovRegFromMem(Rax, tok);
+            EmitMovMemFromReg(namePtr, Rax);
+            MarkLocalLabel(lcLoop);
+            EmitMovRegFromMem(Rax, namePtr);
+            EmitMovRegFromMem(Rcx, acc);
+            EmitRegReg(0x39, Rax, Rcx);              // cmp ptr, colon
+            EmitJccLocal(0x4, lcDone);
+            EmitMovRegFromMem(Rcx, namePtr);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, 'A');
+            EmitJccLocal(0x2, lcNext);               // jb lcNext
+            EmitCmpRegImm8ForHttp(Rax, 'Z');
+            EmitJccLocal(0x7, lcNext);               // ja lcNext
+            Emit(0x80, 0xC0, 0x20);                  // add al, 32
+            Emit(0x88, 0x01);                        // mov [rcx], al
+            MarkLocalLabel(lcNext);
+            EmitMovRegFromMem(Rax, namePtr);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(namePtr, Rax);
+            EmitJmp(lcLoop);
+            MarkLocalLabel(lcDone);
+            EmitMovRegFromMem(Rax, acc);
+            Emit(0xC6, 0x00, 0x00);                  // [colon] = 0
+            EmitMovRegFromMem(Rax, tok);
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+            EmitConvertUtf8SlotToWide();
+            EmitConvertWideToRuntimeString();
+            EmitMovRegFromMem(Rax, SlotOffset("$argvStr"));
+            EmitMovMemFromReg(nameStr, Rax);
+            EmitMovRegFromMem(Rax, acc);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);          // colon+1
+            MarkLocalLabel(skipSpace);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, ' ');
+            EmitJccLocal(0x4, skipAdv);
+            EmitCmpRegImm8ForHttp(Rax, 0x09);
+            EmitJccLocal(0x5, skipDone);
+            MarkLocalLabel(skipAdv);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(skipSpace);
+            MarkLocalLabel(skipDone);
+            EmitMovRegFromMem(Rax, cursor);
+            EmitMovMemFromReg(tok, Rax);             // valStart
+            MarkLocalLabel(valScan);
+            EmitMovRegFromMem(Rcx, cursor);
+            EmitLoadByteDisp(Rax, Rcx, 0);
+            EmitCmpRegImm8ForHttp(Rax, 0x0D);
+            EmitJccLocal(0x4, valDone);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x01);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(valScan);
+            MarkLocalLabel(valDone);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0xC6, 0x00, 0x00);                  // [valEnd] = 0
+            EmitMovRegFromMem(Rax, tok);
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+            EmitConvertUtf8SlotToWide();
+            EmitConvertWideToRuntimeString();
+            EmitMovRegFromMem(Rax, headersObj);
+            EmitMovMemFromReg(DynObjSlot, Rax);
+            EmitMovRegFromMem(Rax, nameStr);
+            EmitMovMemFromReg(DynKeySlot, Rax);
+            EmitMovRegFromMem(Rax, SlotOffset("$argvStr"));
+            EmitMovMemFromReg(DynValueSlot, Rax);
+            EmitDynStore(mayBeString: false);
+            EmitMovRegFromMem(Rax, cursor);
+            Emit(0x48, 0x83, 0xC0, 0x02);
+            EmitMovMemFromReg(cursor, Rax);
+            EmitJmp(hdrLoop);
+            MarkLocalLabel(headersDone);
+            EmitStreamLoadProp(reqObj, "_inBuf", inBufP);   // reload (namePtr reused the slot)
+            EmitMovRegFromMem(Rax, cursor);
+            EmitMovRegFromMem(Rcx, inBufP);
+            EmitRegReg(0x29, Rax, Rcx);              // offset = cursor - inBuf
+            Emit(0x48, 0x83, 0xC0, 0x02);            // +2 (past final CRLF)
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_headerEnd", acc);
+            EmitHttpClientStoreField(req, 40, acc);
+            // mode detect: transfer-encoding contains "chunked"?
+            EmitStreamLoadProp(headersObj, "transfer-encoding", SlotOffset("$concatL"));
+            EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, clCheck);
+            {
+                int iSlot = inBufP;
+                int jSlot = acc;
+                int lenSlot = availSlot;
+                EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                EmitMovRegFromMemDisp(Rax, Rax, 0);
+                EmitMovMemFromReg(lenSlot, Rax);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(iSlot, Rax);
+                MarkLocalLabel(teOuter);
+                EmitMovRegFromMem(Rax, iSlot);
+                EmitMovRegFromMem(Rcx, lenSlot);
+                Emit(0x48, 0x83, 0xE9, 0x07);        // sub rcx, 7
+                EmitRegReg(0x39, Rax, Rcx);          // cmp i, len-7
+                EmitJccLocal(0x7, clCheck);          // ja clCheck (no match)
+                EmitXor32(Rax);
+                EmitMovMemFromReg(jSlot, Rax);
+                MarkLocalLabel(teInner);
+                EmitMovRegFromMem(Rax, jSlot);
+                EmitCmpRegImm8ForHttp(Rax, 7);
+                EmitJccLocal(0x3, teFound);          // jae teFound
+                EmitMovRegFromMem(Rcx, iSlot);
+                EmitMovRegFromMem(Rax, jSlot);
+                EmitRegReg(0x01, Rcx, Rax);          // rcx = i + j
+                EmitMovRegFromMem(Rax, SlotOffset("$concatL"));
+                EmitLoadCharWord(Rdx, Rax, Rcx);     // my char
+                EmitMovRegFromMem(Rcx, jSlot);
+                EmitLeaString(Rax, internStringBlob("chunked"));
+                EmitLoadCharWord(R8, Rax, Rcx);      // target char
+                EmitRegReg(0x39, Rdx, R8);           // cmp my, target
+                EmitJccLocal(0x5, teNext);           // jne nextI
+                EmitMovRegFromMem(Rax, jSlot);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovMemFromReg(jSlot, Rax);
+                EmitJmp(teInner);
+                MarkLocalLabel(teNext);
+                EmitMovRegFromMem(Rax, iSlot);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovMemFromReg(iSlot, Rax);
+                EmitJmp(teOuter);
+                MarkLocalLabel(teFound);
+                EmitMovRegImm64(Rax, 1);
+                EmitMovMemFromReg(acc, Rax);
+                EmitFsDynStore(reqObj, "_mode", acc);
+                EmitJmp(modeDone);
+            }
+            MarkLocalLabel(clCheck);
+            EmitStreamLoadProp(headersObj, "content-length", acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, eofMode);
+            {
+                int strPtr = SlotOffset("$pathSeg");
+                EmitMovMemFromReg(strPtr, Rax);
+                EmitXor32(Rax);                      // acc value in rax
+                MarkLocalLabel(clLoop);
+                EmitMovRegFromMem(Rcx, strPtr);
+                EmitMovzxRegFromMemDisp(Rcx, Rcx, 16);
+                EmitCmpRegImm8ForHttp(Rcx, '0');
+                EmitJccLocal(0x2, clDoneL);          // jb clDone
+                EmitCmpRegImm8ForHttp(Rcx, '9');
+                EmitJccLocal(0x7, clDoneL);          // ja clDone
+                Emit(0x48, 0x83, 0xE9, 0x30);        // sub rcx, '0'
+                Emit(0x48, 0x69, 0xC0, 0x0A, 0, 0, 0);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovRegFromMem(Rcx, strPtr);
+                Emit(0x48, 0x83, 0xC1, 0x02);
+                EmitMovMemFromReg(strPtr, Rcx);
+                EmitJmp(clLoop);
+                MarkLocalLabel(clDoneL);
+                EmitMovMemFromReg(acc, Rax);
+                EmitFsDynStore(reqObj, "_cl", acc);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(acc, Rax);
+                EmitFsDynStore(reqObj, "_mode", acc);
+                EmitJmp(modeDone);
+            }
+            MarkLocalLabel(eofMode);
+            EmitMovRegImm64(Rax, 2);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_mode", acc);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_cl", acc);
+            MarkLocalLabel(modeDone);
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_parsed", acc);
+            EmitMovRegImm64(Rax, 3);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_state", acc);
+            EmitStreamLoadProp(reqObj, "_cb", sockSlot);
+            EmitMovRegFromMem(Rax, sockSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, noCb1);
+            EmitInvokeHttpHandler(sockSlot, reqObj, res, -1);
+            MarkLocalLabel(noCb1);
+            EmitStreamLoadProp(reqObj, "_respCb", sockSlot);
+            EmitMovRegFromMem(Rax, sockSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, noCb2);
+            EmitInvokeHttpHandler(sockSlot, reqObj, res, -1);
+            MarkLocalLabel(noCb2);
+            EmitJmp(advMain);
+
+            // ---- state 3: body ----
+            MarkLocalLabel(st3);
+            EmitStreamLoadProp(reqObj, "_mode", acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitCmpRegImm8ForHttp(Rax, 1);
+            EmitJccLocal(0x4, chunkLoop);
+            EmitCmpRegImm8ForHttp(Rax, 2);
+            EmitJccLocal(0x4, eofBlock);
+            EmitJmp(clBlock);
+
+            MarkLocalLabel(clBlock);
+            EmitStreamLoadProp(reqObj, "_eof", acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, completeDeliver);
+            {
+                int remainSlot = SlotOffset("$fsErr");
+                EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+                EmitHttpClientLoadField(req, 32, availSlot);
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x29, Rax, Rcx);          // avail = total - pos (loads clobber rax: reload after)
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitStreamLoadProp(reqObj, "_cl", remainSlot);
+                EmitHttpClientLoadField(req, 48, tok);
+                EmitMovRegFromMem(Rax, remainSlot);
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x29, Rax, Rcx);          // remain = cl - bodyLen
+                EmitMovMemFromReg(remainSlot, Rax);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, remainSlot);
+                EmitRegReg(0x39, Rax, Rcx);          // cmp avail, remain
+                EmitJccLocal(0x2, takeOk);           // jb takeOk (take = avail)
+                EmitRegReg(0x89, Rax, Rcx);          // take = remain
+                MarkLocalLabel(takeOk);
+                EmitMovMemFromReg(availSlot, Rax);   // take -> availSlot (dead after this)
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, inBufP);      // reload rax after load (clobbers rax)
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(tok, Rax);         // absSrc in tok slot
+                EmitHttpClientAppendBody(req, tok, availSlot);
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, tok);
+                EmitMovRegFromMem(Rcx, availSlot);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitHttpClientStoreField(req, 40, availSlot);
+                EmitHttpClientLoadField(req, 48, availSlot);
+                EmitStreamLoadProp(reqObj, "_cl", tok);
+                EmitMovRegFromMem(Rax, availSlot);   // reload rax after load
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x39, Rax, Rcx);          // cmp bodyLen, cl
+                EmitJccLocal(0x3, completeDeliver);  // jae complete
+                EmitJmp(recvStep);
+            }
+
+            MarkLocalLabel(eofBlock);
+            {
+                EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+                EmitHttpClientLoadField(req, 32, availSlot);
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x29, Rax, Rcx);          // avail (reload rax after loads)
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, inBufP);      // reload rax after load
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(tok, Rax);
+                EmitHttpClientAppendBody(req, tok, availSlot);
+                EmitHttpClientLoadField(req, 32, acc);
+                EmitHttpClientStoreField(req, 40, acc);
+                EmitStreamLoadProp(reqObj, "_eof", acc);
+                EmitMovRegFromMem(Rax, acc);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x5, completeDeliver);
+                EmitJmp(recvStep);
+            }
+
+            MarkLocalLabel(chunkLoop);
+            EmitHttpClientLoadField(req, 64, acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitCmpRegImm8ForHttp(Rax, 1);
+            EmitJccLocal(0x4, chunkData);
+            EmitCmpRegImm8ForHttp(Rax, 2);
+            EmitJccLocal(0x4, chunkTrailer);
+            EmitCmpRegImm8ForHttp(Rax, 3);
+            EmitJccLocal(0x4, chunkCrlf);
+            EmitJmp(chunkSize);
+
+            MarkLocalLabel(chunkSize);
+            {
+                int scanEnd = SlotOffset("$fsErr");
+                int hexAcc = SlotOffset("$concatR");
+                EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+                EmitHttpClientLoadField(req, 40, availSlot);
+                EmitHttpClientLoadField(req, 32, acc);
+                EmitMovRegFromMem(Rax, inBufP);      // reload rax after loads (they clobber rax)
+                EmitMovRegFromMem(Rcx, availSlot);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(cursor, Rax);      // scanPtr
+                EmitMovRegFromMem(Rax, inBufP);
+                EmitMovRegFromMem(Rcx, acc);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(scanEnd, Rax);
+                MarkLocalLabel(sizeScan);
+                EmitMovRegFromMem(Rax, cursor);
+                Emit(0x48, 0x83, 0xC0, 0x01);        // ptr+1
+                EmitMovRegFromMem(Rcx, scanEnd);
+                EmitRegReg(0x39, Rax, Rcx);          // cmp ptr+1, end
+                EmitJccLocal(0x3, recvStep);         // jae recvStep (need pair)
+                EmitMovRegFromMem(Rcx, cursor);
+                EmitLoadByteDisp(Rax, Rcx, 0);
+                EmitCmpRegImm8ForHttp(Rax, 0x0D);
+                EmitJccLocal(0x5, sizeNext);
+                EmitLoadByteDisp(Rax, Rcx, 1);
+                EmitCmpRegImm8ForHttp(Rax, 0x0A);
+                string hexInit = NewLocalLabel("http-client-hexinit");
+                EmitJccLocal(0x4, hexInit);
+                MarkLocalLabel(sizeNext);
+                EmitMovRegFromMem(Rax, cursor);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovMemFromReg(cursor, Rax);
+                EmitJmp(sizeScan);
+                // CRLF found: hex-parse from line start (inPosAbs in scanEnd slot).
+                MarkLocalLabel(hexInit);
+                EmitMovRegFromMem(Rax, inBufP);
+                EmitMovRegFromMem(Rcx, availSlot);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(scanEnd, Rax);     // hexPtr
+                EmitXor32(Rax);
+                EmitMovMemFromReg(hexAcc, Rax);
+                MarkLocalLabel(hexLoop);
+                EmitMovRegFromMem(Rcx, scanEnd);
+                EmitLoadByteDisp(Rdx, Rcx, 0);
+                EmitCmpRegImm8ForHttp(Rdx, '0');
+                EmitJccLocal(0x2, hexDone);          // jb hexDone
+                EmitCmpRegImm8ForHttp(Rdx, '9');
+                EmitJccLocal(0x6, dig09);            // jbe dig09
+                EmitCmpRegImm8ForHttp(Rdx, 'a');
+                EmitJccLocal(0x2, hexUpper);         // jb hexUpper
+                EmitCmpRegImm8ForHttp(Rdx, 'f');
+                EmitJccLocal(0x7, hexDone);          // ja hexDone
+                Emit(0x48, 0x83, 0xEA, 0x57);        // sub rdx, 'a'-10
+                EmitJmp(hexAdvance);
+                MarkLocalLabel(hexUpper);
+                EmitCmpRegImm8ForHttp(Rdx, 'A');
+                EmitJccLocal(0x2, hexDone);          // jb hexDone
+                EmitCmpRegImm8ForHttp(Rdx, 'F');
+                EmitJccLocal(0x7, hexDone);          // ja hexDone
+                Emit(0x48, 0x83, 0xEA, 0x37);        // sub rdx, 'A'-10
+                EmitJmp(hexAdvance);
+                MarkLocalLabel(dig09);
+                Emit(0x48, 0x83, 0xEA, 0x30);        // sub rdx, '0'
+                MarkLocalLabel(hexAdvance);
+                EmitMovRegFromMem(Rax, hexAcc);
+                Emit(0x48, 0xC1, 0xE0, 0x04);        // shl rax, 4
+                EmitRegReg(0x01, Rax, Rdx);
+                EmitMovMemFromReg(hexAcc, Rax);
+                EmitMovRegFromMem(Rax, scanEnd);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovMemFromReg(scanEnd, Rax);
+                EmitJmp(hexLoop);
+                MarkLocalLabel(hexDone);
+                // inPos = (hexPtr - inBuf) + 2 (hexPtr stopped at CR)
+                EmitMovRegFromMem(Rax, scanEnd);
+                EmitMovRegFromMem(Rcx, inBufP);
+                EmitRegReg(0x29, Rax, Rcx);
+                Emit(0x48, 0x83, 0xC0, 0x02);
+                EmitMovMemFromReg(acc, Rax);
+                EmitHttpClientStoreField(req, 40, acc);
+                EmitMovRegFromMem(Rax, hexAcc);
+                EmitRegReg(0x85, Rax, Rax);
+                string setRemain = NewLocalLabel("http-client-setremain");
+                EmitJccLocal(0x5, setRemain);        // jne setRemain
+                EmitMovRegImm64(Rax, 2);
+                EmitMovMemFromReg(acc, Rax);
+                EmitHttpClientStoreField(req, 64, acc);
+                EmitJmp(chunkLoop);
+                MarkLocalLabel(setRemain);
+                EmitMovRegFromMem(Rax, hexAcc);
+                EmitMovMemFromReg(acc, Rax);
+                EmitHttpClientStoreField(req, 56, acc);
+                EmitMovRegImm64(Rax, 1);
+                EmitMovMemFromReg(acc, Rax);
+                EmitHttpClientStoreField(req, 64, acc);
+                EmitJmp(chunkLoop);
+            }
+
+            MarkLocalLabel(chunkData);
+            {
+                int remainSlot = SlotOffset("$pathDst"); // AppendBody-safe park (not $fsErr)
+                EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+                EmitHttpClientLoadField(req, 32, availSlot);
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x29, Rax, Rcx);          // avail (reload rax after loads)
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, recvStep);         // je recvStep (no data yet)
+                EmitHttpClientLoadField(req, 56, remainSlot);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, remainSlot);
+                EmitRegReg(0x39, Rax, Rcx);          // cmp avail, remain
+                string takeOk2 = NewLocalLabel("http-client-takeok2");
+                EmitJccLocal(0x2, takeOk2);          // jb takeOk2 (take = avail)
+                EmitRegReg(0x89, Rax, Rcx);          // take = remain
+                MarkLocalLabel(takeOk2);
+                EmitMovMemFromReg(acc, Rax);         // take
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, inBufP);      // reload rax after load
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(tok, Rax);         // absSrc
+                EmitHttpClientFireData(res, tok, acc);
+                EmitHttpClientAppendBody(req, tok, acc);
+                EmitHttpClientLoadField(req, 40, availSlot);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, acc);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitHttpClientStoreField(req, 40, availSlot);
+                EmitMovRegFromMem(Rax, remainSlot);
+                EmitMovRegFromMem(Rcx, acc);
+                EmitRegReg(0x29, Rax, Rcx);          // remain -= take
+                EmitMovMemFromReg(remainSlot, Rax);
+                EmitHttpClientStoreField(req, 56, remainSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, chunkCrlf);        // je chunkCrlf (chunk done)
+                EmitJmp(recvStep);
+            }
+
+            MarkLocalLabel(chunkCrlf);
+            {
+                EmitHttpClientLoadField(req, 32, availSlot);
+                EmitHttpClientLoadField(req, 40, tok);
+                EmitMovRegFromMem(Rax, availSlot);
+                EmitMovRegFromMem(Rcx, tok);
+                EmitRegReg(0x29, Rax, Rcx);          // avail (reload rax after loads)
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitCmpRegImm8ForHttp(Rax, 2);
+                EmitJccLocal(0x2, recvStep);         // jb recvStep (need 2)
+                EmitMovRegFromMem(Rax, availSlot);
+                Emit(0x48, 0x83, 0xC0, 0x02);
+                EmitMovMemFromReg(availSlot, Rax);
+                EmitHttpClientStoreField(req, 40, availSlot);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(acc, Rax);
+                EmitHttpClientStoreField(req, 64, acc);
+                EmitJmp(chunkLoop);
+            }
+
+            MarkLocalLabel(chunkTrailer);
+            {
+                int scanEnd = SlotOffset("$fsErr");
+                EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+                EmitHttpClientLoadField(req, 40, availSlot);
+                EmitHttpClientLoadField(req, 32, acc);
+                EmitMovRegFromMem(Rax, inBufP);      // reload rax after loads
+                EmitMovRegFromMem(Rcx, availSlot);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(cursor, Rax);      // scanPtr = inPosAbs
+                EmitMovRegFromMem(Rax, inBufP);
+                EmitMovRegFromMem(Rcx, acc);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(scanEnd, Rax);
+                // empty line at cursor? -> complete
+                EmitMovRegFromMem(Rax, cursor);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovRegFromMem(Rcx, scanEnd);
+                EmitRegReg(0x39, Rax, Rcx);          // cmp ptr+1, end
+                EmitJccLocal(0x3, recvStep);         // jae recvStep
+                EmitMovRegFromMem(Rcx, cursor);
+                EmitLoadByteDisp(Rax, Rcx, 0);
+                EmitCmpRegImm8ForHttp(Rax, 0x0D);
+                EmitJccLocal(0x5, trailerScan);
+                EmitLoadByteDisp(Rax, Rcx, 1);
+                EmitCmpRegImm8ForHttp(Rax, 0x0A);
+                EmitJccLocal(0x4, completeChunked);
+                MarkLocalLabel(trailerScan);
+                EmitMovRegFromMem(Rax, cursor);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovRegFromMem(Rcx, scanEnd);
+                EmitRegReg(0x39, Rax, Rcx);
+                EmitJccLocal(0x3, recvStep);         // jae recvStep
+                EmitMovRegFromMem(Rcx, cursor);
+                EmitLoadByteDisp(Rax, Rcx, 0);
+                EmitCmpRegImm8ForHttp(Rax, 0x0D);
+                EmitJccLocal(0x5, trailerNext);
+                EmitLoadByteDisp(Rax, Rcx, 1);
+                EmitCmpRegImm8ForHttp(Rax, 0x0A);
+                EmitJccLocal(0x5, trailerNext);
+                // CRLF found: inPos = (cursor-inBuf)+2; recheck empty line.
+                EmitMovRegFromMem(Rax, cursor);
+                EmitMovRegFromMem(Rcx, inBufP);
+                EmitRegReg(0x29, Rax, Rcx);
+                Emit(0x48, 0x83, 0xC0, 0x02);
+                EmitMovMemFromReg(acc, Rax);
+                EmitHttpClientStoreField(req, 40, acc);
+                EmitJmp(chunkTrailer);
+                MarkLocalLabel(trailerNext);
+                EmitMovRegFromMem(Rax, cursor);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovMemFromReg(cursor, Rax);
+                EmitJmp(trailerScan);
+            }
+
+            MarkLocalLabel(completeDeliver);
+            EmitHttpClientLoadField(req, 48, availSlot);
+            EmitMovRegFromMem(Rax, availSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, skipData);             // je skipData (empty body)
+            EmitStreamLoadProp(reqObj, "_bodyBuf", SlotOffset("$pathSeg"));
+            EmitHttpClientFireData(res, SlotOffset("$pathSeg"), availSlot);
+            MarkLocalLabel(skipData);
+            EmitJmp(fireEndPart);
+            MarkLocalLabel(completeChunked);
+            MarkLocalLabel(fireEndPart);
+            EmitHttpClientFire(res, "_endCb", -1);
+            MarkLocalLabel(closePart);
+            EmitStreamLoadProp(reqObj, "_sock", sockSlot);
+            EmitMovRegFromMem(Rax, sockSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, closeSkip);
+            EmitMovRegFromMem(Rcx, sockSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("closesocket");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            MarkLocalLabel(closeSkip);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_sock", acc);
+            EmitMovRegImm64(Rax, 4);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_state", acc);
+            EmitHttpClientUnlinkNode(reqObj);
+            EmitJmp(advDone);
+
+            MarkLocalLabel(recvStep);
+            EmitHttpClientLoadField(req, 32, availSlot);
+            EmitMovRegFromMem(Rax, availSlot);
+            Emit(0x48, 0x81, 0xF8); EmitInt32(16384);
+            EmitJccLocal(0x2, doRecv);               // jb doRecv (space left)
+            EmitHttpClientLoadField(req, 40, acc);
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, advErrHeaders);        // je full+unconsumed
+            // compact: move [inPos, inTotal) to buffer start.
+            EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+            EmitMovRegFromMem(Rsi, inBufP);
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x01, Rsi, Rax);              // src = buf + pos
+            EmitMovRegFromMem(Rdi, inBufP);
+            EmitMovRegFromMem(Rcx, availSlot);
+            EmitRegReg(0x29, Rcx, Rax);              // rcx = total - pos (rax=pos)
+            Emit(0xFC);
+            Emit(0xF3, 0xA4);
+            EmitMovRegFromMem(Rax, availSlot);
+            EmitMovRegFromMem(Rcx, acc);
+            EmitRegReg(0x29, Rax, Rcx);              // new total
+            EmitMovMemFromReg(availSlot, Rax);
+            EmitHttpClientStoreField(req, 32, availSlot);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(acc, Rax);
+            EmitHttpClientStoreField(req, 40, acc);
+            MarkLocalLabel(doRecv);
+            EmitStreamLoadProp(reqObj, "_sock", sockSlot);
+            EmitStreamLoadProp(reqObj, "_inBuf", inBufP);
+            EmitHttpClientLoadField(req, 32, availSlot);
+            EmitMovRegFromMem(Rcx, sockSlot);
+            EmitMovRegFromMem(Rdx, inBufP);
+            EmitMovRegFromMem(Rax, availSlot);
+            EmitRegReg(0x01, Rdx, Rax);              // rdx = buf + total
+            EmitMovRegImm64(R8, 16384);
+            EmitMovRegFromMem(Rax, availSlot);
+            EmitRegReg(0x29, R8, Rax);               // r8 = 16384 - total
+            EmitXor32(R9);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("recv");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovMemFromReg(acc, Rax);             // n park
+            EmitMovRegFromMem(Rax, acc);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, recvNz);               // jne recvNz
+            // rax == 0: EOF
+            EmitMovRegImm64(Rax, 1);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_eof", acc);
+            EmitJmp(advMain);
+            MarkLocalLabel(recvNz);
+            EmitMovRegFromMem(Rax, acc);
+            EmitCmpRegImm8ForHttp(Rax, 0);
+            EmitJccLocal(0xC, advErrReset);          // jl err
+            Emit(0x89, 0xC0);                        // mov eax, eax (zero-extend recv count)
+            EmitMovMemFromReg(acc, Rax);
+            EmitHttpClientLoadField(req, 32, availSlot);
+            EmitMovRegFromMem(Rax, availSlot);
+            EmitMovRegFromMem(Rcx, acc);
+            EmitRegReg(0x01, Rax, Rcx);
+            EmitMovMemFromReg(availSlot, Rax);
+            EmitHttpClientStoreField(req, 32, availSlot);
+            EmitJmp(advMain);
+
+            MarkLocalLabel(advErrReset);
+            EmitHttpClientSetError(reqObj, "ECONNRESET", "socket hang up");
+            EmitStreamLoadProp(reqObj, "_sock", sockSlot);
+            EmitMovRegFromMem(Rax, sockSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, errCloseSkip);
+            EmitMovRegFromMem(Rcx, sockSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("closesocket");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            MarkLocalLabel(errCloseSkip);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(acc, Rax);
+            EmitFsDynStore(reqObj, "_sock", acc);
+            EmitJmp(advDone);
+            MarkLocalLabel(advErrHeaders);
+            EmitHttpClientSetError(reqObj, "ERR_HTTP_HEADERS", "response headers too large");
+            EmitStreamLoadProp(reqObj, "_sock", sockSlot);
+            EmitMovRegFromMem(Rax, sockSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, errCloseSkip);
+            EmitMovRegFromMem(Rcx, sockSlot);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("closesocket");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitJmp(errCloseSkip);
+            MarkLocalLabel(advDone);
+        }
+
         private void EmitDrainEventLoop()
         {
             string loopLabel = NewLocalLabel("ev-loop");
@@ -11947,6 +14018,10 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rcx, Rax, 168);  // connection head?
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(sockStepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);  // client head? (TR-055)
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(sockStepLabel);
             EmitJmp(doneLabel);
             MarkLocalLabel(timerWorkLabel);
             Emit(0x48, 0x83, 0xEC, 0x20);
@@ -11982,6 +14057,10 @@ public sealed class WindowsX64CodeGenerator
             // timeout instead of sleeping through accepts.
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 160);  // listen head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(sockStepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 176);  // client head? (TR-055)
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(sockStepLabel);
             EmitLeaString(Rax, 0);
@@ -12127,6 +14206,11 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeHttpCreateServer" })
             {
                 EmitHttpCreateServer(instruction);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeHttpGet" or "$nodeHttpRequest" })
+            {
+                EmitHttpRequestCreate(instruction);
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeStreamPipeStdout" })
@@ -15892,6 +17976,54 @@ public sealed class WindowsX64CodeGenerator
                             if (instruction.MethodName == "on")
                             {
                                 EmitHttpReqOn(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            MarkLocalLabel(missLabel);
+                        }
+                        // HttpClientReq receivers (TR-055): header[8] == client-req magic.
+                        {
+                            string missLabel = NewLocalLabel("method-httpclientreq-miss");
+                            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                            EmitJumpIfNotHeapShaped(missLabel);
+                            EmitRegReg(0x89, Rcx, Rax);
+                            Emit(0x48, 0x83, 0xE1, 0x07); // and rcx, 7
+                            EmitJccLocal(0x5, missLabel);
+                            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                            EmitMovRegImm64(Rdx, HttpClientReqMagic);
+                            EmitRegReg(0x39, Rcx, Rdx);
+                            EmitJccLocal(0x5, missLabel); // header8 != http-client-req magic
+                            if (instruction.MethodName == "write")
+                            {
+                                EmitHttpClientWrite(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "end")
+                            {
+                                EmitHttpClientEnd(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "on")
+                            {
+                                EmitHttpClientReqOn(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            MarkLocalLabel(missLabel);
+                        }
+                        // HttpClientRes receivers (TR-055): header[8] == client-res magic.
+                        {
+                            string missLabel = NewLocalLabel("method-httpclientres-miss");
+                            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                            EmitJumpIfNotHeapShaped(missLabel);
+                            EmitRegReg(0x89, Rcx, Rax);
+                            Emit(0x48, 0x83, 0xE1, 0x07); // and rcx, 7
+                            EmitJccLocal(0x5, missLabel);
+                            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                            EmitMovRegImm64(Rdx, HttpClientResMagic);
+                            EmitRegReg(0x39, Rcx, Rdx);
+                            EmitJccLocal(0x5, missLabel); // header8 != http-client-res magic
+                            if (instruction.MethodName == "on")
+                            {
+                                EmitHttpClientResOn(instruction, objOperand);
                                 EmitJmp(callDoneLabel);
                             }
                             MarkLocalLabel(missLabel);

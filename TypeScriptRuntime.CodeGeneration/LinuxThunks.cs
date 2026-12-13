@@ -61,6 +61,9 @@ internal static class LinuxThunks
         "select" => SelectThunk(),
         "inet_addr" => InetAddrThunk(),
         "inet_ntop" => InetNtopThunk(),
+        "connect" => SockSyscall(42),
+        "getaddrinfo" => GetAddrInfoThunk(),
+        "freeaddrinfo" => ZeroReturn(),
         _ => throw new MachineCodeException(
             $"No Linux syscall thunk for extern '{externName}' (TR-049 supports a fixed Win32-shaped surface)."),
     };
@@ -371,6 +374,131 @@ internal static class LinuxThunks
         w.AddRegImm(RSP, 32);
         w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
         w.XorReg32(RAX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>getaddrinfo(node, service, hints, &amp;res) minimal Linux
+    /// resolver (TR-055-E): "localhost" and dotted-quad literals only;
+    /// allocates the addrinfo+sockaddr_in via mmap (leaked, like the
+    /// arena). Returns 0 on success, 1 (EAI_NONAME-style) otherwise.
+    /// Linux addrinfo layout: ai_family@4, ai_socktype@8, ai_addrlen@16,
+    /// ai_addr@24 (codegen reads with a mode-dependent offset).</summary>
+    private static byte[] GetAddrInfoThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), done = w.NewLabel();
+        string dotted = w.NewLabel(), haveAddr = w.NewLabel();
+        string octetLoop = w.NewLabel(), digitLoop = w.NewLabel(), octetDone = w.NewLabel();
+        string portLoop = w.NewLabel(), portDone = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14); w.Push(R15);
+        w.MovRegReg(R15, R9);                  // out res**
+        w.MovRegReg(RBX, RCX);                 // node cursor
+        w.MovRegReg(RSI, RDX);                 // service cursor
+        w.XorReg32(R12);                       // result = 0
+        // mmap(NULL, 4096, PROT_RW=3, MAP_PRIVATE|MAP_ANONYMOUS=0x22, -1, 0)
+        w.XorReg32(RDI);
+        w.MovRegImm32(RSI, 4096);
+        w.MovRegImm32(RDX, 3);
+        w.MovRegImm32(R10, 0x22);
+        w.MovRegImm32Sign(R8, -1);
+        w.XorReg32(R9);
+        w.MovRegImm32(RAX, 9);                 // mmap
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                      // jl fail
+        w.MovRegReg(R13, RAX);                 // addrinfo base
+        w.MovRegReg(R14, RAX);
+        w.AddRegImm(R14, 64);                  // sockaddr_in at +64
+        // "loca..." prefix -> 127.0.0.1
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, 'l');
+        w.Jcc(0x5, dotted);                    // jne dotted
+        w.MovzxByteMem(RAX, RBX, 1);
+        w.CmpRegImm(RAX, 'o');
+        w.Jcc(0x5, dotted);
+        w.MovzxByteMem(RAX, RBX, 2);
+        w.CmpRegImm(RAX, 'c');
+        w.Jcc(0x5, dotted);
+        w.MovzxByteMem(RAX, RBX, 3);
+        w.CmpRegImm(RAX, 'a');
+        w.Jcc(0x5, dotted);
+        w.MovRegImm32(RAX, 127);
+        w.MovByteMemReg(R14, 4, RAX);
+        w.XorReg32(RAX);
+        w.MovByteMemReg(R14, 5, RAX);
+        w.MovByteMemReg(R14, 6, RAX);
+        w.MovRegImm32(RAX, 1);
+        w.MovByteMemReg(R14, 7, RAX);
+        w.Jmp(haveAddr);
+        // Dotted-quad parse from RBX; R8 = octet index.
+        w.Mark(dotted);
+        w.XorReg32(R8);
+        w.Mark(octetLoop);
+        w.XorReg32(RDX);                       // octet acc
+        w.Mark(digitLoop);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, octetDone);                 // jb octetDone
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x7, octetDone);                 // ja octetDone
+        w.SubRegImm(RAX, '0');
+        w.ImulRegImm32(RDX, 10);
+        w.AddRegReg(RDX, RAX);
+        w.IncReg(RBX);
+        w.Jmp(digitLoop);
+        w.Mark(octetDone);
+        // store octet byte at [r14 + 4 + r8]: mov [r14+r8+4], dl via disp8 form:
+        // encode as mov [r14+rcx] after computing rcx = r8+4.
+        w.MovRegReg(RCX, R8);
+        w.AddRegImm(RCX, 4);
+        w.Emit(0x41, 0x88, 0x14, 0x0E);        // mov [r14+rcx], dl (REX.B; SIB idx=rcx base=r14low)
+        w.IncReg(R8);
+        w.CmpRegImm(R8, 4);
+        w.Jcc(0x4, haveAddr);                  // je haveAddr (4 octets)
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '.');
+        w.Jcc(0x5, fail);                      // jne fail
+        w.IncReg(RBX);
+        w.Jmp(octetLoop);
+        w.Mark(haveAddr);
+        // sockaddr_in: family dword [r14]=2 (port fixed below), rest zeroed by mmap.
+        w.MovRegImm32(RAX, 2);
+        w.MovMemReg32(R14, 0, RAX);
+        // service decimal -> port (BE word at +2); RSI = service cursor.
+        w.XorReg32(RDX);
+        w.TestSame(RSI);
+        w.Jcc(0x4, portDone);                  // je portDone (null service)
+        w.Mark(portLoop);
+        w.MovzxByteMem(RAX, RSI, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, portDone);                  // jb portDone
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x7, portDone);                  // ja portDone
+        w.SubRegImm(RAX, '0');
+        w.ImulRegImm32(RDX, 10);
+        w.AddRegReg(RDX, RAX);
+        w.IncReg(RSI);
+        w.Jmp(portLoop);
+        w.Mark(portDone);
+        w.MovRegReg(RAX, RDX);
+        w.Emit(0x66, 0xC1, 0xC0, 0x08);        // rol ax, 8 (BE port)
+        w.Emit(0x66, 0x41, 0x89, 0x46, 0x02);  // mov word [r14+2], ax
+        // addrinfo fields (Linux layout).
+        w.MovRegImm32(RAX, 2);
+        w.MovMemReg32(R13, 4, RAX);            // ai_family
+        w.MovRegImm32(RAX, 1);
+        w.MovMemReg32(R13, 8, RAX);            // ai_socktype
+        w.MovRegImm32(RAX, 16);
+        w.MovMemReg32(R13, 16, RAX);           // ai_addrlen
+        w.MovMemReg(R13, 24, R14);             // ai_addr
+        w.MovMemReg(R15, 0, R13);              // *res = addrinfo
+        w.Jmp(done);
+        w.Mark(fail);
+        w.MovRegImm32(R12, 1);
+        w.Mark(done);
+        w.MovRegReg(RAX, R12);
+        w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
         w.Ret();
         return w.Build();
     }
