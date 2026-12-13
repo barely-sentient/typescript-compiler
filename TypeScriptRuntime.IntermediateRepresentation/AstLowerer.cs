@@ -3876,6 +3876,11 @@ internal sealed class AstLowerer
             && pathCallee.PropertyName is { } pathProp && BuiltinModuleOf(pathId) == "path")
             return LowerPathCall(call, pathProp);
 
+        // Buffer statics (TR-043): Buffer.from / byteLength / isBuffer / alloc.
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode bufferId } bufferMember
+            && bufferMember.PropertyName is { } bufferProp && BuiltinModuleOf(bufferId) == "Buffer")
+            return LowerBufferCall(call, bufferProp);
+
         // Named builtin imports called directly (TR-025).
         if (!isNew && call.Callee is IdentifierNode namedId
             && TryNamedBuiltinImport(namedId, out string namedModule, out string namedImported))
@@ -3971,7 +3976,8 @@ internal sealed class AstLowerer
             instruction = new IrInstruction
             {
                 Opcode = IrOpcode.Call, Result = _builder.NewRegister(), Left = obj,
-                MethodName = methodName, Arguments = arguments, IsOptional = call.IsOptional, Name = instrName,
+                MethodName = methodName, Arguments = arguments, IsOptional = call.IsOptional,
+                Name = instrName ?? BufferToStringTag(call, methodName),
             };
         }
         else
@@ -3999,6 +4005,98 @@ internal sealed class AstLowerer
     }
 
     // ---------- shared builtin-call helpers (TR-022..025) ----------
+
+    // ---------- Buffer surface (TR-043) ----------
+    // A Buffer is a byte block shaped like a string header with
+    // header[0] = header[8] = byte length and payload bytes at +16.
+    // Encodings travel on the instruction Name ("bufenc:<enc>") because
+    // they are restricted to string literals in this slice.
+
+    private static string? StringLiteralInner(AstNode node) =>
+        node is LiteralNode { LiteralKind: LiteralKind.String } literal
+            ? UnquoteModuleSpecifier(literal.Text)
+            : null;
+
+    private static string? NormalizeBufferEncoding(string inner) => inner.ToLowerInvariant() switch
+    {
+        "utf8" or "utf-8" => "utf8",
+        "hex" => "hex",
+        "base64" => "base64",
+        _ => null,
+    };
+
+    private string BufferEncodingArgument(AstNode node, CallExpressionNode call, string api)
+    {
+        string? inner = StringLiteralInner(node);
+        if (inner is null || NormalizeBufferEncoding(inner) is not { } enc)
+            throw new IrLoweringException(call,
+                $"{api} requires a string literal 'utf8', 'hex' or 'base64' encoding argument in this slice (TR-043).");
+        return enc;
+    }
+
+    /// <summary>Tag for `buf.toString('<enc>')` method calls (TR-043); other
+    /// receivers ignore the tag in codegen.</summary>
+    private string? BufferToStringTag(CallExpressionNode call, string methodName)
+    {
+        if (methodName != "toString" || call.Arguments.Count != 1) return null;
+        string? inner = StringLiteralInner(call.Arguments[0]);
+        if (inner is null) return null;
+        return NormalizeBufferEncoding(inner) is { } enc ? "bufenc:" + enc : null;
+    }
+
+    private IrOperand LowerBufferCall(CallExpressionNode call, string prop) => prop switch
+    {
+        "from" => LowerBufferFrom(call),
+        "byteLength" => LowerBufferByteLength(call),
+        "isBuffer" => LowerBufferIsBuffer(call),
+        "alloc" or "allocUnsafe" => LowerBufferAlloc(call, prop),
+        _ => throw new IrLoweringException(call,
+            $"Buffer.{prop} is not supported in this runtime slice (TR-043 supports from, byteLength, isBuffer and alloc)."),
+    };
+
+    private IrOperand LowerBufferFrom(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 2, "Buffer.from");
+        if (call.Arguments[0] is SpreadElementNode)
+            throw new IrLoweringException(call, "Buffer.from spread arguments are not supported (TR-043).");
+        IrOperand value = LowerExpression(call.Arguments[0]);
+        string enc = call.Arguments.Count == 2
+            ? BufferEncodingArgument(call.Arguments[1], call, "Buffer.from")
+            : "utf8";
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function("$nodeBufferFrom"),
+            Name = "bufenc:" + enc, Arguments = [new IrArgument(value)],
+        });
+        return IrOperand.Register(result);
+    }
+
+    private IrOperand LowerBufferByteLength(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 2, "Buffer.byteLength");
+        IrOperand value = LowerExpression(call.Arguments[0]);
+        if (call.Arguments.Count == 2)
+        {
+            string enc = BufferEncodingArgument(call.Arguments[1], call, "Buffer.byteLength");
+            if (enc != "utf8")
+                throw new IrLoweringException(call,
+                    $"Buffer.byteLength with '{enc}' encoding is not supported in this slice (TR-043 supports utf8).");
+        }
+        return EmitFsSpecialCall("$nodeBufferByteLength", value);
+    }
+
+    private IrOperand LowerBufferIsBuffer(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 1, "Buffer.isBuffer");
+        return EmitFsSpecialCall("$nodeBufferIsBuffer", LowerExpression(call.Arguments[0]));
+    }
+
+    private IrOperand LowerBufferAlloc(CallExpressionNode call, string prop)
+    {
+        RequireArgumentCount(call, 1, 1, $"Buffer.{prop}");
+        return EmitFsSpecialCall("$nodeBufferAlloc", LowerExpression(call.Arguments[0]));
+    }
 
     private IrOperand LowerConsoleLogCall(CallExpressionNode call)
     {
@@ -4148,15 +4246,21 @@ internal sealed class AstLowerer
 
     private IrOperand LowerFsReadSync(CallExpressionNode call, string api = "fs.readFileSync", string special = "$nodeFsReadUtf8")
     {
-        RequireArgumentCount(call, 2, 2, api);
-        RequireUtf8Encoding(call.Arguments[1], call, api);
+        RequireArgumentCount(call, 1, 2, api);
         IrOperand path = LowerExpression(call.Arguments[0]);
+        // No (or null/undefined) encoding: the result is a Buffer (TR-043).
+        string bufferSpecial = special == "$nodeFsReadPromise" ? "$nodeFsReadBufferPromise" : "$nodeFsReadBuffer";
+        if (call.Arguments.Count == 1) return EmitFsSpecialCall(bufferSpecial, path);
+        if (call.Arguments[1] is LiteralNode { LiteralKind: LiteralKind.Null })
+            return EmitFsSpecialCall(bufferSpecial, path);
+        RequireUtf8Encoding(call.Arguments[1], call, api);
         return EmitFsSpecialCall(special, path);
     }
 
     private IrOperand LowerFsReadCallback(CallExpressionNode call)
     {
         AstNode callbackNode;
+        string readSpecial = "$nodeFsReadCbBuffer"; // no encoding -> Buffer data (TR-043)
         if (call.Arguments.Count == 2)
         {
             callbackNode = call.Arguments[1];
@@ -4164,6 +4268,7 @@ internal sealed class AstLowerer
         else if (call.Arguments.Count == 3)
         {
             RequireUtf8Encoding(call.Arguments[1], call, "fs.readFile");
+            readSpecial = "$nodeFsReadCb";
             callbackNode = call.Arguments[2];
         }
         else
@@ -4176,7 +4281,7 @@ internal sealed class AstLowerer
 
         IrOperand path = LowerExpression(call.Arguments[0]);
         IrOperand callback = LowerExpression(callbackNode);
-        IrOperand data = EmitFsSpecialCall("$nodeFsReadCb", path);
+        IrOperand data = EmitFsSpecialCall(readSpecial, path);
         string callbackResult = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
