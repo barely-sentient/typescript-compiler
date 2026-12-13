@@ -120,6 +120,47 @@ public class StringIntrinsicTests
 
     [Fact]
     [SpecificationTest("TR-038-B")]
+    public void BinaryPlusConcatenatesCallResultsReturningStrings()
+    {
+        var image = Compile("""
+            function run() {
+                function gu() { return "ab"; }
+                function ga(): string { return "cd"; }
+                const a = (gu() + gu()).length;
+                const b = (ga() + ga()).length;
+                const c = (ga() + 5).length;
+                const d = (5 + gu()).length;
+                return a * 1000 + b * 100 + c * 10 + d;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // "abab"=4, "cdcd"=4, "cd5"=3, "5ab"=3
+        Assert.Equal(4433, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-B")]
+    public void TopLevelAnnotatedFloatVariableFormats()
+    {
+        string output = Path.Combine(Path.GetTempPath(), $"tsrt-toplevel-float-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        try
+        {
+            var image = Compile(
+                "let n: number = 1.5;\n" +
+                $"fs.writeFileSync(\"{output}\", `${{n}}`);\n");
+
+            NativeExecution.Execute<Int64Func, long>(image, "$main", f => f());
+            Assert.Equal("1.5", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-038-B")]
     public void TemplateLiteralsInterpolateNumbersAndBooleans()
     {
         var image = Compile("""

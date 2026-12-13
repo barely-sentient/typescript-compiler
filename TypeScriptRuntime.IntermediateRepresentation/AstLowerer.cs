@@ -2886,12 +2886,17 @@ internal sealed class AstLowerer
         if (declarator.Name is IdentifierNode)
         {
             string slot = SlotForPattern((IdentifierNode)declarator.Name);
+            // Typed declaration (residual cleanup): carries the annotation so
+            // heap-cell loads of globals keep their numeric class instead of
+            // falling back to Unknown (which misreads float bits as pointers).
+            if (declarator.Type is not null)
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.DeclareVariable, Name = slot, Type = SafeConvert(declarator.Type) });
             if (declarator.Initializer is not null)
             {
                 IrOperand value = LowerExpression(declarator.Initializer);
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = slot, Left = value });
             }
-            else
+            else if (declarator.Type is null)
             {
                 _builder.Emit(new IrInstruction { Opcode = IrOpcode.DeclareVariable, Name = slot });
             }

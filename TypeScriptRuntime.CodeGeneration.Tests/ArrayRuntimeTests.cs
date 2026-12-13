@@ -235,4 +235,22 @@ public class ArrayRuntimeTests
         // b=[1,2,3] len 3; c=[0,1,2,3,9] len 5
         Assert.Equal(335139, result);
     }
+
+    [Fact]
+    [SpecificationTest("TR-039-A")]
+    public void OutOfRangeReadsYieldUndefinedInsteadOfTrapping()
+    {
+        var image = Compile("""
+            function run() {
+                const a = [10, 20, 30];
+                let i = 10;
+                return (a[10] ? 1000 : 0) + (a[-1] ? 100 : 0) + (a[i] ? 10 : 0)
+                     + a[1] + ("abc"[99] ? 10000 : 0) + a[2];
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // all out-of-range reads are falsy (undefined); a[1]=20, a[2]=30
+        Assert.Equal(50, result);
+    }
 }

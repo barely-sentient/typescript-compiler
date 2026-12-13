@@ -128,6 +128,7 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
             if (instruction.Opcode is IrOpcode.LoadVariable or IrOpcode.StoreVariable && instruction.Name is not null)
                 usedSlots.Add(instruction.Name);
         live.RemoveWhere(instruction => instruction.Opcode == IrOpcode.DeclareVariable
+            && instruction.Type is null
             && (instruction.Name is null || !usedSlots.Contains(instruction.Name)));
         return live;
     }
@@ -171,7 +172,13 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
                 or IrOpcode.DeleteMember or IrOpcode.LoadMember or IrOpcode.LoadIndex
                 or IrOpcode.Throw or IrOpcode.Yield
                 or IrOpcode.PushExceptionHandler or IrOpcode.PopExceptionHandler => true,
-            IrOpcode.StoreVariable or IrOpcode.DeclareVariable =>
+            // Typed declarations carry typing info codegen harvests for
+            // heap-cell loads, so they survive even when the slot itself is
+            // no longer loaded/stored directly (residual cleanup).
+            IrOpcode.DeclareVariable =>
+                instruction.Type is not null
+                || (instruction.Name is not null && activeSlots.Contains(instruction.Name)),
+            IrOpcode.StoreVariable =>
                 instruction.Name is not null && activeSlots.Contains(instruction.Name),
             // Pure: kept only while some kept instruction uses the result register.
             _ => instruction.Result is not null && liveRegisters.Contains(instruction.Result),

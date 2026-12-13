@@ -343,6 +343,33 @@ public class NodeApiTests
     }
 
     [Fact]
+    [SpecificationTest("TR-026-A")]
+    public void ProcessArgvWriteSurvivesSlotCountParitySweep()
+    {
+        // Regression guard (residual cleanup): varying the $main frame slot
+        // count by 0..7 must never crash the argv + writeFileSync executable.
+        string output = TempPath("argv-sweep");
+        try
+        {
+            for (int extra = 0; extra <= 7; extra++)
+            {
+                TryDelete(output);
+                var prefix = new System.Text.StringBuilder();
+                for (int i = 0; i < extra; i++) prefix.Append($"const a{i} = {i};\n");
+                byte[] pe = new CompilerDriver().EmitExecutable(
+                    new IrLoweringPipeline().Lower(AstParser.Parse(
+                        prefix + "fs.writeFileSync(\"" + output + "\", process.argv[2]);\n")),
+                    "windows");
+
+                int exit = RunExecutableWithArgs(pe, ["hello-arg"]);
+                Assert.Equal(0, exit);
+                Assert.Equal("hello-arg", File.ReadAllText(output));
+            }
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-026-B")]
     public void ProcessEnvReadsParentEnvironment()
     {

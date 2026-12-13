@@ -196,11 +196,40 @@ public sealed class WindowsX64CodeGenerator
         // value layouts (captured strings/arrays) are known when each function
         // seeds its cell layouts for emission.
         var envFieldLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
+        var stringReturningFunctions = new HashSet<string>(StringComparer.Ordinal);
         var compilers = module.Functions.Select(function => new FunctionCompiler(
             function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts,
             thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers, moduleUsesTimers, envFields, envValueTypes, protoSlotByClass,
-            envFieldLayouts)).ToList();
+            envFieldLayouts, stringReturningFunctions)).ToList();
         foreach (var analysing in compilers) analysing.AnalyseLayouts();
+        // String-returning functions (residual cleanup): annotated string
+        // returns, or every return operand statically string-layout.
+        for (int fi = 0; fi < compilers.Count; fi++)
+        {
+            var compiler = compilers[fi];
+            var function = module.Functions[fi];
+            if (function.ReturnType is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.String })
+            {
+                stringReturningFunctions.Add(function.Name);
+                continue;
+            }
+            var returns = function.AllInstructions.Where(i => i.Opcode == IrOpcode.Return).ToList();
+            if (returns.Count == 0) continue;
+            bool allString = returns.All(ret =>
+            {
+                if (ret.Left is not { } operand) return false;
+                return operand.Kind switch
+                {
+                    IrOperandKind.Constant => operand.Constant?.Kind == IrConstantKind.String,
+                    IrOperandKind.Register => operand.Name is { } reg
+                        && compiler.RegLayoutsSnapshot.TryGetValue(reg, out var layout) && layout.IsString,
+                    IrOperandKind.Variable => operand.Name is { } slot
+                        && compiler.SlotLayoutsSnapshot.TryGetValue(slot, out var slotLayout) && slotLayout.IsString,
+                    _ => false,
+                };
+            });
+            if (allString) stringReturningFunctions.Add(function.Name);
+        }
         void HarvestLayout(string slot, AllocLayout layout)
         {
             if (!envFieldSet.Contains(slot)) return;
@@ -479,7 +508,8 @@ public sealed class WindowsX64CodeGenerator
         IReadOnlyList<string> envFields,
         IReadOnlyDictionary<string, NumType> envValueTypes,
         IReadOnlyDictionary<string, string> protoSlotByClass,
-        IReadOnlyDictionary<string, AllocLayout> envFieldLayouts)
+        IReadOnlyDictionary<string, AllocLayout> envFieldLayouts,
+        HashSet<string> stringReturningFunctions)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
 
@@ -518,6 +548,10 @@ public sealed class WindowsX64CodeGenerator
         private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
         private readonly Dictionary<string, NumType> _regTypes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, NumType> _slotTypes = new(StringComparer.Ordinal);
+
+        // (String-returning functions are supplied via the constructor:
+        // call results to them get a static string layout so binary + and
+        // conversions take the static string paths — residual cleanup.)
         private readonly Dictionary<string, int> _blockOffsets = new(StringComparer.Ordinal);
         private readonly List<(int PatchPos, string Label)> _blockFixups = [];
         private readonly List<(int PatchPos, string Target)> _callFixups = [];
@@ -763,6 +797,9 @@ public sealed class WindowsX64CodeGenerator
         {
             PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Number } => NumType.Float,
             PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.Boolean } => NumType.Bool,
+            // String-typed values carry no numeric class: conversions and
+            // binary + dispatch on runtime shape for them (residual cleanup).
+            PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.String } => NumType.Unknown,
             PrimitiveRuntimeType => NumType.Int,
             LiteralRuntimeType { Underlying.PrimitiveKind: PrimitiveKind.Number } => NumType.Float,
             LiteralRuntimeType { Underlying.PrimitiveKind: PrimitiveKind.Boolean } => NumType.Bool,
@@ -1166,6 +1203,14 @@ public sealed class WindowsX64CodeGenerator
                                             ? "$PromiseString"
                                             : "$Promise",
                                 };
+                            // String-returning callees (annotated or body-inferred)
+                            // yield statically string-typed results (residual cleanup).
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } retTarget }
+                                && stringReturningFunctions.Contains(retTarget))
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                };
                             break;
                     }
                 }
@@ -1311,19 +1356,15 @@ public sealed class WindowsX64CodeGenerator
             EmitInt32(disp);
         }
 
-        private void EmitTrapIfIndexOutOfRange(int pointerReg, int indexReg, int boundOffset = 8)
+        /// <summary>Jump to outOfRangeLabel when indexReg (unsigned) is at or
+        /// past the qword bound at [pointerReg+boundOffset]. Out-of-range
+        /// reads yield undefined (0) rather than trapping (residual cleanup).</summary>
+        private void EmitJumpIfIndexOutOfRange(int pointerReg, int indexReg, int boundOffset, string outOfRangeLabel)
         {
-            // cmp indexReg, qword ptr [pointerReg + boundOffset]  (capacity/length); jb ok; ud2
             Emit(Rex(w: true, b: pointerReg >= 8), 0x3B, ModRm(2, indexReg, pointerReg));
             if ((pointerReg & 7) == 4) Emit(0x24);
             EmitInt32(boundOffset);
-            Emit(0x0F, 0x82); // jb +2 (skip the trap while index < capacity)
-            int patchPos = _code.Count;
-            EmitInt32(0);
-            Emit(0x0F, 0x0B); // ud2 (reached only when index >= capacity)
-            int rel = _code.Count - (patchPos + 4);
-            byte[] relBytes = BitConverter.GetBytes(rel);
-            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
+            EmitJccLocal(0x3, outOfRangeLabel); // jae outOfRange
         }
 
         private void EmitMovsdXmmFromMem(int xmm, int slotOffset)
@@ -1488,7 +1529,8 @@ public sealed class WindowsX64CodeGenerator
             if (IsFloatOperand(operand))
             {
                 LoadFloatOperand(operand, 0, operation);
-                Emit(0xF2, Rex(w: true, b: reg >= 8), 0x0F, 0x2C, ModRm(3, 0, reg)); // cvttsd2si reg, xmm0
+                // cvttsd2si reg, xmm0: destination is the ModRM reg field.
+                Emit(0xF2, Rex(w: true, r: reg >= 8), 0x0F, 0x2C, ModRm(3, reg, 0));
             }
             else LoadIntOperand(operand, reg, operation);
         }
@@ -2424,15 +2466,21 @@ public sealed class WindowsX64CodeGenerator
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
                 if (TryStaticIndex(instruction.Right.Value, out int sIndex))
                 {
-                    if (sIndex >= stringLayout.Capacity)
-                        throw Unsupported($"LoadIndex {sIndex} outside string length {stringLayout.Capacity}", instruction);
-                    EmitMovzxRegFromMemDisp(Rax, Rax, 16 + sIndex * 2);
+                    // Out-of-range reads yield undefined (0), not a trap.
+                    if (sIndex >= stringLayout.Capacity) EmitXor32(Rax);
+                    else EmitMovzxRegFromMemDisp(Rax, Rax, 16 + sIndex * 2);
                 }
                 else
                 {
-                    LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
-                    EmitTrapIfIndexOutOfRange(Rax, Rcx, boundOffset: 0);
+                    string zeroLabel = NewLocalLabel("str-idx-zero");
+                    string doneLabel = NewLocalLabel("str-idx-done");
+                    LoadIntConverted(instruction.Right.Value, Rcx, OperationName(instruction));
+                    EmitJumpIfIndexOutOfRange(Rax, Rcx, 0, zeroLabel);
                     EmitMovzxRegFromIndex(Rax, Rax, Rcx, 16);
+                    EmitJmp(doneLabel);
+                    MarkLocalLabel(zeroLabel);
+                    EmitXor32(Rax);
+                    MarkLocalLabel(doneLabel);
                 }
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
@@ -2441,6 +2489,8 @@ public sealed class WindowsX64CodeGenerator
             if (layout is { IsArray: true })
             {
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                string zeroLabel = NewLocalLabel("arr-idx-zero");
+                string doneLabel = NewLocalLabel("arr-idx-done");
                 if (TryStaticIndex(instruction.Right.Value, out int staticIndex) && staticIndex < layout.Capacity)
                 {
                     EmitMovRegFromMemDisp(Rax, Rax, 16 + staticIndex * 8);
@@ -2450,15 +2500,19 @@ public sealed class WindowsX64CodeGenerator
                     // Beyond the compile-time capacity (grown at runtime, TR-039):
                     // fall back to the capacity-checked dynamic load.
                     EmitMovRegImm64(Rcx, deferredIndex);
-                    EmitTrapIfIndexOutOfRange(Rax, Rcx);
+                    EmitJumpIfIndexOutOfRange(Rax, Rcx, 8, zeroLabel);
                     EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
                 }
                 else
                 {
-                    LoadIntOperand(instruction.Right.Value, Rcx, OperationName(instruction));
-                    EmitTrapIfIndexOutOfRange(Rax, Rcx);
+                    LoadIntConverted(instruction.Right.Value, Rcx, OperationName(instruction));
+                    EmitJumpIfIndexOutOfRange(Rax, Rcx, 8, zeroLabel);
                     EmitMovRegFromIndex(Rax, Rax, Rcx, 16);
                 }
+                EmitJmp(doneLabel);
+                MarkLocalLabel(zeroLabel);
+                EmitXor32(Rax);
+                MarkLocalLabel(doneLabel);
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
@@ -2468,7 +2522,7 @@ public sealed class WindowsX64CodeGenerator
             string dynDone = NewLocalLabel("dyn-index-load-done");
             string dynMiss = NewLocalLabel("dyn-index-load-miss");
             EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
-            LoadIntOperand(instruction.Right.Value, Rax, OperationName(instruction));
+            LoadIntConverted(instruction.Right.Value, Rax, OperationName(instruction));
             EmitMovMemFromReg(DynKeySlot, Rax);
             if (layout is { IsArray: false })
             {
@@ -2587,7 +2641,7 @@ public sealed class WindowsX64CodeGenerator
                 if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
                     EmitMovRegImm64(Rax, staticIndex);
                 else
-                    LoadIntOperand(instruction.Right.Value, Rax, OperationName(instruction));
+                    LoadIntConverted(instruction.Right.Value, Rax, OperationName(instruction));
                 EmitMovMemFromReg(ArrTmpSlot, Rax);      // index
                 Emit(0x48, 0xFF, 0xC0);                  // inc rax (required = index+1)
                 EmitMovMemFromReg(ArrTmp2Slot, Rax);
@@ -2613,7 +2667,7 @@ public sealed class WindowsX64CodeGenerator
             // Computed property store on an object (TR-037).
             string dynDone = NewLocalLabel("dyn-index-store-done");
             EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
-            LoadIntOperand(instruction.Right.Value, Rax, OperationName(instruction));
+            LoadIntConverted(instruction.Right.Value, Rax, OperationName(instruction));
             EmitMovMemFromReg(DynKeySlot, Rax);
             EmitStoreDynValue(value, OperationName(instruction));
             if (layout is { IsArray: false })
