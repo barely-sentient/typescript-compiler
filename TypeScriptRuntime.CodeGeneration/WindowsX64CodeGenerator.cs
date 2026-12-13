@@ -415,6 +415,7 @@ public sealed class WindowsX64CodeGenerator
             if (functionsByName.ContainsKey(target)) continue;
             if (target is "$nodeConsoleLog" or "$nodeConsoleError" or "$nodeStdoutWrite" or "$nodeStderrWrite") { needsConsoleLog = true; continue; } // codegen-special-cased (TR-022/TR-046)
             if (target == "$protoOf" || target == "$protoSet") continue; // codegen-special-cased (TR-037/TR-040)
+            if (target == "$nodePlatform") continue; // codegen-special-cased (TR-049-E)
             if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
             if (target.StartsWith("$promise", StringComparison.Ordinal)) { Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // promise allocations (TR-033); unhandled-rejection diagnostics (TR-048)
             if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
@@ -5790,6 +5791,48 @@ public sealed class WindowsX64CodeGenerator
             Emit(0xF3, 0xA4);
         }
 
+        /// <summary>Linux argv/env strings are UTF-8 C strings (TR-049-E):
+        /// convert $pathSeg's bytes to wide chars in a fresh buffer via the
+        /// MultiByteToWideChar thunk, NUL-terminate, and leave the wide
+        /// pointer in $pathSeg for EmitConvertWideToRuntimeString.</summary>
+        private void EmitConvertUtf8SlotToWide()
+        {
+            int srcSlot = SlotOffset("$concatL");
+            int bufSlot = SlotOffset("$concatR");
+            EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
+            EmitMovMemFromReg(srcSlot, Rax);
+            EmitMovRegImm64(Rdx, 8192);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            EmitCallVirtualAllocRaw();
+            EmitMovMemFromReg(bufSlot, Rax);
+            // MultiByteToWideChar(65001, 0, src, -1, buf, 4096, NULL, NULL)
+            EmitMovRegImm64(Rcx, 65001);
+            EmitXor32(Rdx);
+            EmitMovRegFromMem(R8, srcSlot);
+            EmitMovRegImm64(R9, -1);
+            EmitMovRegFromMem(Rax, bufSlot);
+            EmitSubRsp(80);
+            EmitMovMemFromReg(32, Rax);
+            EmitMovRegImm64(Rax, 4096);
+            EmitMovMemFromReg(40, Rax);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(48, Rax);
+            EmitMovMemFromReg(56, Rax);
+            EmitBinderCall("MultiByteToWideChar");
+            EmitAddRsp(80);
+            // NUL-terminate the wide buffer at buf + charsWritten*2.
+            EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rax);
+            EmitMovRegFromMem(Rcx, bufSlot);
+            EmitMovRegFromMem(Rdx, SlotOffset("$pathSegLen"));
+            Emit(0x48, 0xC1, 0xE2, 0x01);          // shl rdx, 1
+            EmitRegReg(0x01, Rcx, Rdx);            // add rcx, rdx
+            Emit(0x66, 0xC7, 0x01, 0x00, 0x00);    // mov word [rcx], 0
+            EmitMovRegFromMem(Rax, bufSlot);
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
+        }
+
         private void EmitProcessArgv(IrInstruction instruction)
         {
             int baseSlot = SlotOffset("$pathBase");
@@ -5807,16 +5850,30 @@ public sealed class WindowsX64CodeGenerator
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(haveCacheLabel);
 
-            Emit(0x48, 0x83, 0xEC, 0x20);
-            EmitBinderCall("GetCommandLineW");
-            Emit(0x48, 0x83, 0xC4, 0x20);
-            EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
-            EmitMovRegFromMem(Rcx, SlotOffset("$concatL"));
-            EmitLeaRegRspDisp(Rdx, countSlot);
-            Emit(0x48, 0x83, 0xEC, 0x20);
-            EmitBinderCall("CommandLineToArgvW");
-            Emit(0x48, 0x83, 0xC4, 0x20);
-            EmitMovMemFromReg(wideSlot, Rax);
+            if (linuxMode)
+            {
+                // Linux (TR-049-E): argv/argc from the initial stack stashed
+                // by _start at blob+136. wideSlot := char** argv, count := argc;
+                // per-arg UTF-8 conversion happens at the convert sites below.
+                EmitLeaString(Rax, 0);
+                EmitMovRegFromMemDisp(Rcx, Rax, 136);
+                EmitMovMemFromReg(wideSlot, Rcx);
+                EmitMovRegFromMemDisp(Rcx, Rcx, 0);   // argc = [stack]
+                EmitMovMemFromReg(countSlot, Rcx);
+            }
+            else
+            {
+                Emit(0x48, 0x83, 0xEC, 0x20);
+                EmitBinderCall("GetCommandLineW");
+                Emit(0x48, 0x83, 0xC4, 0x20);
+                EmitMovMemFromReg(SlotOffset("$concatL"), Rax);
+                EmitMovRegFromMem(Rcx, SlotOffset("$concatL"));
+                EmitLeaRegRspDisp(Rdx, countSlot);
+                Emit(0x48, 0x83, 0xEC, 0x20);
+                EmitBinderCall("CommandLineToArgvW");
+                Emit(0x48, 0x83, 0xC4, 0x20);
+                EmitMovMemFromReg(wideSlot, Rax);
+            }
 
             // total = argc + 1 (Node-style: [exe, script=exe, ...userArgs])
             EmitMovRegFromMem(Rax, countSlot);
@@ -5844,6 +5901,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMem(Rax, wideSlot);
             EmitMovRegFromMemDisp(Rcx, Rax, 0);    // argvW[0]
             EmitMovMemFromReg(SlotOffset("$pathSeg"), Rcx);
+            if (linuxMode) EmitConvertUtf8SlotToWide();
             EmitConvertWideToRuntimeString();
             EmitMovRegFromMem(Rax, baseSlot);
             EmitMovRegFromMem(Rcx, SlotOffset("$argvStr"));
@@ -5862,6 +5920,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMem(Rcx, indexSlot);
             EmitMovRegFromIndex(Rdx, Rax, Rcx, 0); // argvW[idx]
             EmitMovMemFromReg(SlotOffset("$pathSeg"), Rdx);
+            if (linuxMode) EmitConvertUtf8SlotToWide();
             EmitConvertWideToRuntimeString();
             EmitMovRegFromMem(Rax, baseSlot);
             EmitMovRegFromMem(Rcx, indexSlot);
@@ -5890,6 +5949,7 @@ public sealed class WindowsX64CodeGenerator
 
         private void EmitEnvGet(IrInstruction instruction)
         {
+            if (linuxMode) { EmitEnvGetLinux(instruction); return; }
             if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
             IrOperand name = instruction.Arguments[0].Operand;
             int nameSlot = SlotOffset("$concatR");
@@ -5940,6 +6000,92 @@ public sealed class WindowsX64CodeGenerator
             EmitJmp(doneLabel);
             MarkLocalLabel(missingLabel);
             EmitXor32(Rax);                        // undefined for missing variables
+            MarkLocalLabel(doneLabel);
+            if (instruction.Result is not null)
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+        }
+
+        /// <summary>Linux process.env.NAME (TR-049-E): scan the initial
+        /// stack envp (stashed at blob+136) for `NAME=`, convert the value
+        /// from UTF-8, and yield undefined when absent (mirrors the
+        /// Windows EmitEnvGet result contract).</summary>
+        private void EmitEnvGetLinux(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            IrOperand name = instruction.Arguments[0].Operand;
+            int nameSlot = SlotOffset("$concatR");
+            int cursorSlot = SlotOffset("$pathBase");
+            int nameCursorSlot = SlotOffset("$pathSeg");
+            int entryCursorSlot = SlotOffset("$pathDst");
+            string loopLabel = NewLocalLabel("env-linux-loop");
+            string cmpLabel = NewLocalLabel("env-linux-cmp");
+            string nameDoneLabel = NewLocalLabel("env-linux-namedone");
+            string nextEntryLabel = NewLocalLabel("env-linux-next");
+            string foundLabel = NewLocalLabel("env-linux-found");
+            string missingLabel = NewLocalLabel("env-linux-missing");
+            string doneLabel = NewLocalLabel("env-linux-done");
+
+            LoadIntOperand(name, Rax, "$nodeEnvGet");
+            EmitMovMemFromReg(nameSlot, Rax);
+
+            // envp = stack + (argc + 2) * 8 (skip argc slot, argv[], NULL).
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 136);       // initial stack ptr
+            EmitMovMemFromReg(cursorSlot, Rcx);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 0);         // argc
+            Emit(0x48, 0x83, 0xC1, 0x02);               // argc += 2
+            Emit(0x48, 0xC1, 0xE1, 0x03);               // shl rcx, 3
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitRegReg(0x01, Rax, Rcx);                 // rax += rcx
+            EmitMovMemFromReg(cursorSlot, Rax);
+
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, cursorSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 0);         // entry ptr
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, missingLabel);            // je missing (envp exhausted)
+            EmitMovRegFromMem(Rcx, nameSlot);
+            Emit(0x48, 0x83, 0xC1, 0x10);               // name+16 (wide chars)
+            EmitMovMemFromReg(nameCursorSlot, Rcx);
+            EmitMovRegFromMem(Rcx, cursorSlot);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 0);
+            EmitMovMemFromReg(entryCursorSlot, Rcx);
+            MarkLocalLabel(cmpLabel);
+            EmitMovRegFromMem(Rax, nameCursorSlot);
+            EmitMovzxRegFromMemDisp(Rax, Rax, 0);       // rax = nameChar (word)
+            EmitMovRegFromMem(Rcx, entryCursorSlot);
+            Emit(Rex(w: false, r: false, x: false, b: false), 0x0F, 0xB6, ModRm(2, Rdx, Rcx)); // rdx = entryChar (byte)
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, nameDoneLabel);           // je nameDone (name exhausted)
+            EmitRegReg(0x39, Rax, Rdx);                 // cmp rax, rdx
+            EmitJccLocal(0x5, nextEntryLabel);          // jne next
+            EmitMovRegFromMem(Rcx, nameCursorSlot);
+            Emit(0x48, 0x83, 0xC1, 0x02);
+            EmitMovMemFromReg(nameCursorSlot, Rcx);
+            EmitMovRegFromMem(Rcx, entryCursorSlot);
+            Emit(0x48, 0x83, 0xC1, 0x01);
+            EmitMovMemFromReg(entryCursorSlot, Rcx);
+            EmitJmp(cmpLabel);
+            MarkLocalLabel(nameDoneLabel);
+            Emit(0x48, 0x83, 0xFA, 0x3D);               // cmp rdx, '='
+            EmitJccLocal(0x4, foundLabel);              // je found
+            EmitJmp(nextEntryLabel);
+            MarkLocalLabel(nextEntryLabel);
+            EmitMovRegFromMem(Rcx, cursorSlot);
+            Emit(0x48, 0x83, 0xC1, 0x08);               // cursor += 8
+            EmitMovMemFromReg(cursorSlot, Rcx);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(foundLabel);
+            // value = entryCursor + 1 (past '='), UTF-8 -> runtime string.
+            EmitMovRegFromMem(Rcx, entryCursorSlot);
+            Emit(0x48, 0x83, 0xC1, 0x01);
+            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rcx);
+            EmitConvertUtf8SlotToWide();
+            EmitConvertWideToRuntimeString();
+            EmitMovRegFromMem(Rax, SlotOffset("$argvStr"));
+            EmitJmp(doneLabel);
+            MarkLocalLabel(missingLabel);
+            EmitXor32(Rax);                             // undefined for missing variables
             MarkLocalLabel(doneLabel);
             if (instruction.Result is not null)
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
@@ -10120,6 +10266,14 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeObjectKeys" })
             {
                 EmitObjectKeys(instruction);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodePlatform" })
+            {
+                // process.platform / os.platform() (TR-049-E): target string.
+                if (instruction.Result is null) throw Unsupported(instruction);
+                EmitLeaString(Rax, internStringBlob(linuxMode ? "linux" : "win32"));
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeStreamPipeStdout" })

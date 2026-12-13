@@ -9,14 +9,15 @@ namespace TypeScriptRuntime.CodeGeneration;
 /// blob) in a single PT_LOAD segment (RWE) at 0x400000. Every reference
 /// inside the image is RIP/rel32-relative, so the load base is cosmetic.
 /// _start stashes the initial stack pointer (argc/argv/envp) into the
-/// handler blob's argv cache slot (+48), aligns the stack, calls $main,
-/// and exits via syscall 60 with $main's return value.
+/// handler blob's initial-stack slot (+136; +48 is the built argv array
+/// cache), aligns the stack, calls $main, and exits via syscall 60 with
+/// $main's return value.
 /// </summary>
 public static class LinuxElfEmitter
 {
     private const ulong LoadBase = 0x400000;
     private const int HeaderSize = 64 + 56; // Elf64_Ehdr + one Elf64_Phdr
-    private const int StartSize = 33;
+    private const int StartSize = 36;
 
     public static byte[] Emit(MachineCodeImage image, string entryFunctionName = "$main")
     {
@@ -41,8 +42,9 @@ public static class LinuxElfEmitter
         // lea rax, [rip + blobDisp]
         start[p++] = 0x48; start[p++] = 0x8D; start[p++] = 0x05;
         WriteInt32(start, p, (int)(blobVa - (entryVa + 7))); p += 4;
-        // mov [rax+48], rsp        (argv cache slot = blob+48)
-        start[p++] = 0x48; start[p++] = 0x89; start[p++] = 0x60; start[p++] = 0x30;
+        // mov [rax+136], rsp       (initial-stack slot = blob+136)
+        start[p++] = 0x48; start[p++] = 0x89; start[p++] = 0x80;
+        WriteInt32(start, p, 136); p += 4;
         // and rsp, -16
         start[p++] = 0x48; start[p++] = 0x83; start[p++] = 0xE4; start[p++] = 0xF0;
         // sub rsp, 32

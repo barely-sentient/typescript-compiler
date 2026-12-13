@@ -4696,7 +4696,7 @@ internal sealed class AstLowerer
                 return IrOperand.Register(result);
             }
             if (pidProp == "platform")
-                return EmitConstantOperand(IrConstant.String("\"win32\""));
+                return EmitFsSpecialCall("$nodePlatform");
             if (pidProp == "argv")
                 return EmitFsSpecialCall("$nodeProcessArgv");
             if (pidProp == "env")
@@ -5999,7 +5999,7 @@ internal sealed class AstLowerer
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported) => (module, imported) switch
     {
         ("fs", _) => LowerFsCall(call, imported),
-        ("os", "platform") => EmitConstantOperand(IrConstant.String("\"win32\"")),
+        ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
         ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),
         ("os", _) => throw new IrLoweringException(call,
             $"os.{imported} is not supported in this runtime slice (TR-022 supports platform/arch)."),

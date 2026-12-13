@@ -30,6 +30,7 @@ internal static class LinuxThunks
         "ReadFile" => ReadFile(),
         "WideCharToMultiByte" => WideCharToMultiByte(),
         "MultiByteToWideChar" => MultiByteToWideChar(),
+        "GetCurrentProcessId" => GetCurrentProcessId(),
         _ => throw new MachineCodeException(
             $"No Linux syscall thunk for extern '{externName}' (TR-049 supports a fixed Win32-shaped surface)."),
     };
@@ -66,6 +67,15 @@ internal static class LinuxThunks
         w.MovRegReg(RDI, RCX);
         w.MovRegImm32(RAX, 60);              // exit
         w.Syscall();
+        return w.Build();
+    }
+
+    private static byte[] GetCurrentProcessId()
+    {
+        var w = new ThunkWriter();
+        w.MovRegImm32(RAX, 39);              // getpid
+        w.Syscall();
+        w.Ret();
         return w.Build();
     }
 

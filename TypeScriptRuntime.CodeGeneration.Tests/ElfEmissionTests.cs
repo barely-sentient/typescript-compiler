@@ -50,19 +50,19 @@ public class ElfEmissionTests
     {
         byte[] elf = EmitLinux("console.log(\"hi\");");
 
-        // _start at file offset 120: lea rax,[rip+blob]; mov [rax+48],rsp;
+        // _start at file offset 120: lea rax,[rip+blob]; mov [rax+136],rsp;
         // and rsp,-16; sub rsp,32; call $main; mov edi,eax; mov eax,60; syscall
         Assert.Equal(new byte[] { 0x48, 0x8D, 0x05 }, elf.AsSpan(120, 3).ToArray());
-        Assert.Equal(new byte[] { 0x48, 0x89, 0x60, 0x30 }, elf.AsSpan(127, 4).ToArray());
-        Assert.Equal(new byte[] { 0x48, 0x83, 0xE4, 0xF0 }, elf.AsSpan(131, 4).ToArray());
-        Assert.Equal(new byte[] { 0x48, 0x83, 0xEC, 0x20 }, elf.AsSpan(135, 4).ToArray());
-        Assert.Equal((byte)0xE8, elf[139]);
-        int callDisp = BinaryPrimitives.ReadInt32LittleEndian(elf.AsSpan(140));
-        // Call target = next-instruction VA (0x400000+144) + disp == $main VA.
-        long callTarget = 0x400000L + 144 + callDisp;
-        Assert.Equal(0x400000L + 120 + 33, callTarget); // $main is image offset 0
+        Assert.Equal(new byte[] { 0x48, 0x89, 0x80, 0x88, 0x00, 0x00, 0x00 }, elf.AsSpan(127, 7).ToArray());
+        Assert.Equal(new byte[] { 0x48, 0x83, 0xE4, 0xF0 }, elf.AsSpan(134, 4).ToArray());
+        Assert.Equal(new byte[] { 0x48, 0x83, 0xEC, 0x20 }, elf.AsSpan(138, 4).ToArray());
+        Assert.Equal((byte)0xE8, elf[142]);
+        int callDisp = BinaryPrimitives.ReadInt32LittleEndian(elf.AsSpan(143));
+        // Call target = next-instruction VA (0x400000+147) + disp == $main VA.
+        long callTarget = 0x400000L + 147 + callDisp;
+        Assert.Equal(0x400000L + 120 + 36, callTarget); // $main is image offset 0
         Assert.Equal(new byte[] { 0x89, 0xC7, 0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05 },
-            elf.AsSpan(144, 9).ToArray());
+            elf.AsSpan(147, 9).ToArray());
     }
 
     [Fact]
@@ -118,6 +118,56 @@ public class ElfEmissionTests
         Assert.True(multi.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0xC2, 0x00, 0x00, 0x00 }) >= 0, "multi: cmp rax,0xC2");
         Assert.True(multi.IndexOf(new byte[] { 0x48, 0x81, 0xF8, 0xE0, 0x00, 0x00, 0x00 }) >= 0, "multi: cmp rax,0xE0");
         Assert.True(multi.IndexOf(new byte[] { 0xB8, 0xFD, 0xFF, 0x00, 0x00 }) >= 0, "multi: mov eax,0xFFFD");
+    }
+
+    private static bool ContainsAscii(byte[] haystack, string needle) =>
+        haystack.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(needle)) >= 0;
+
+    private static bool ContainsUtf16(byte[] haystack, string needle) =>
+        haystack.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(needle)) >= 0;
+
+    [Fact]
+    [SpecificationTest("TR-049-E")]
+    public void PlatformStringMatchesTarget()
+    {
+        var module = Lower("console.log(process.platform);");
+        var linux = new LinuxX64Backend().Compile(module);
+        var windows = new WindowsX64Backend().Compile(module);
+
+        Assert.True(ContainsUtf16(linux.Bytes, "linux"));
+        Assert.False(ContainsUtf16(linux.Bytes, "win32"));
+        Assert.True(ContainsUtf16(windows.Bytes, "win32"));
+        Assert.False(ContainsUtf16(windows.Bytes, "linux"));
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-E")]
+    public void PidThunkUsesGetpidSyscall()
+    {
+        var image = new LinuxX64Backend().Compile(Lower("console.log(process.pid);"));
+
+        Assert.Contains("$thunk$GetCurrentProcessId", image.FunctionOffsets.Keys);
+        // mov eax, 39 (getpid); syscall; ret
+        Assert.True(ThunkBytes(image, "$thunk$GetCurrentProcessId")
+            .IndexOf(new byte[] { 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05 }) >= 0);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-049-E")]
+    public void ArgvAndEnvReadInitialStack()
+    {
+        // mov rcx, [rax+136] — the _start-stashed initial stack pointer.
+        byte[] stackLoad = { 0x48, 0x8B, 0x88, 0x88, 0x00, 0x00, 0x00 };
+
+        var argvImage = new LinuxX64Backend().Compile(Lower("console.log(process.argv.length);"));
+        Assert.True(argvImage.Bytes.AsSpan().IndexOf(stackLoad) >= 0);
+        Assert.Contains("$thunk$MultiByteToWideChar", argvImage.FunctionOffsets.Keys);
+
+        var envImage = new LinuxX64Backend().Compile(Lower("console.log(process.env.FOO);"));
+        Assert.True(envImage.Bytes.AsSpan().IndexOf(stackLoad) >= 0);
+
+        var windowsArgv = new WindowsX64Backend().Compile(Lower("console.log(process.argv.length);"));
+        Assert.True(windowsArgv.Bytes.AsSpan().IndexOf(stackLoad) < 0);
     }
 
     [Fact]
