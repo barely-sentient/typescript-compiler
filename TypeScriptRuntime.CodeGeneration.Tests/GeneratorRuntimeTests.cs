@@ -302,6 +302,34 @@ public class GeneratorRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-041-A")]
+    public void GeneratorThrowThroughFinallyRethrowsAfterFinallyYields()
+    {
+        string output = TempPath("gen-finally-rethrow");
+        try
+        {
+            var image = Compile(
+                "function* g() { try { yield 1; throw 41; } finally { yield 77; } yield 3; }\n" +
+                "function run() {\n" +
+                "    let s = \"\";\n" +
+                "    const it = g();\n" +
+                "    try {\n" +
+                "        const a = it.next(); s += `${a.value}`;\n" +
+                "        const b = it.next(); s += `,${b.value}`;\n" +
+                "        const c = it.next(); s += `,${c.value}`;\n" +
+                "    } catch (e) { s += `,CAUGHT${e}`; }\n" +
+                $"    fs.writeFileSync(\"{output}\", s);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("1,77,CAUGHT41", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-041-A")]
     public void GeneratorParametersSeedSegmentEnvironments()
     {
         var image = Compile("""
