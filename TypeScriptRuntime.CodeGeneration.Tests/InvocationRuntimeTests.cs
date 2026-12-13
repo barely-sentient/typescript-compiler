@@ -55,6 +55,41 @@ public class InvocationRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-018-A")]
+    public void PlainFunctionUsingThisBindsReceiverBeforeArguments()
+    {
+        var image = Compile("""
+            function f(a, b: number) { return this.x * 10000 + a * 1000 + b; }
+            function run() {
+                const o = { x: 5 };
+                o.m = f;
+                const lit = { x: 5, m: f };
+                return o.m(2, 3) * 100000 + lit.m(2, 3);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(52003L * 100000 + 52003, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-018-C")]
+    public void PlainFunctionCalledDirectlyBindsArgumentsAfterUndefinedThis()
+    {
+        var image = Compile("""
+            function f(a) { return this.x * 1000 + a; }
+            function run() {
+                const g = f;
+                return f(3) * 100 + g(4);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // this is undefined: this.x misses to 0, explicit args still bind.
+        Assert.Equal(304, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-018-C")]
     public void IndirectCallsDispatchMixedIntFloatSignaturesByIdentity()
     {

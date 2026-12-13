@@ -527,7 +527,10 @@ internal sealed class AstLowerer
                 EmitEnvironmentInit(function, isMain: false);
                 // Function-as-constructor declarations receive `this` as a leading
                 // parameter, matching LowerCall(New)'s implicit this argument (TR-037).
-                if (_functionCtors.Contains(function))
+                // Plain functions whose bodies use `this` do too (P1.4), so
+                // explicit parameters bind after the receiver instead of
+                // colliding with it in rcx.
+                if (_functionCtors.Contains(function) || BodyUsesThis(function.Body))
                     _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(function.Parameters);
                 LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function, function.Body);
@@ -537,7 +540,7 @@ internal sealed class AstLowerer
                 _builder.InitCurrent();
                 _builder.EntrySkipCount = 0;
                 EmitEnvironmentInit(function, isMain: false);
-                if (_functionCtors.Contains(function))
+                if (_functionCtors.Contains(function) || BodyUsesThis(function.Body))
                     _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(function.Parameters);
                 LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function, function.Body);
@@ -642,7 +645,7 @@ internal sealed class AstLowerer
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function(info.CtorName),
-            Arguments = all, CalleeIsClosure = false,
+            Arguments = all, CalleeIsClosure = false, IsNew = true,
         });
         return IrOperand.Register(result);
     }
@@ -901,6 +904,20 @@ internal sealed class AstLowerer
             or ClassDeclarationNode or ClassExpressionNode)
             return false;
         return node.Children.Any(ContainsAwait);
+    }
+
+    /// <summary>True when the subtree references `this` belonging to this
+    /// function (nested non-arrow functions/classes are their own contexts;
+    /// arrows inherit the enclosing this so they are transparent).</summary>
+    private static bool BodyUsesThis(AstNode? node)
+    {
+        if (node is null) return false;
+        if (node is ThisNode) return true;
+        if (node is FunctionDeclarationNode or FunctionExpressionNode
+            or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
+            or ClassDeclarationNode or ClassExpressionNode)
+            return false;
+        return node.Children.Any(BodyUsesThis);
     }
 
     /// <summary>Plan segmentation of an async body: rewrite top-level statements

@@ -9295,7 +9295,9 @@ public sealed class WindowsX64CodeGenerator
                 IReadOnlyList<NumType>? spreadParamClasses = signatureByFunction.TryGetValue(directTarget, out var directSpreadSig)
                     ? directSpreadSig.Classes
                     : null;
-                EmitSpreadPlacement(instruction, overallOffset: 0, intClassStart: 0, spreadParamClasses);
+                bool directSpreadThis = directSpreadSig.ExpectsThisParam && !instruction.IsNew;
+                EmitSpreadPlacement(instruction, overallOffset: directSpreadThis ? 1 : 0, intClassStart: directSpreadThis ? 1 : 0, spreadParamClasses);
+                if (directSpreadThis) EmitXor32(Rcx); // this = undefined
                 if (directTarget is null) EmitMovRegFromMem(Rax, ArrTmpSlot); // before sub (slot offsets are pre-sub)
                 EmitSubRsp(544); // fixed spread frame: stack args were placed at this depth
                 if (directTarget is not null && functionsByName.ContainsKey(directTarget))
@@ -9395,9 +9397,20 @@ public sealed class WindowsX64CodeGenerator
                 return;
             }
 
-            var plans = directTarget is not null && signatureByFunction.TryGetValue(directTarget, out var directSig2)
-                ? PlanArgumentsWithClasses(instruction, overallOffset: 0, intClassStart: 0, directSig2.Classes)
+            // Direct calls to $this-first functions (methods reached by name,
+            // plain functions with implicit $this operands from P1.4) pass an
+            // undefined receiver at overall offset 1 unless this is a `new`
+            // (whose Arguments[0] already carries the allocated this).
+            bool directExpectsThis = directTarget is not null && !instruction.IsNew
+                && signatureByFunction.TryGetValue(directTarget, out var directSig2)
+                && directSig2.ExpectsThisParam;
+            var plans = directTarget is not null && signatureByFunction.TryGetValue(directTarget, out var directSig3)
+                ? PlanArgumentsWithClasses(instruction,
+                    overallOffset: directExpectsThis ? 1 : 0,
+                    intClassStart: directExpectsThis ? 1 : 0,
+                    directExpectsThis ? directSig3.Classes.Skip(1).ToArray() : directSig3.Classes)
                 : PlanArguments(instruction, overallOffset: 0, intClassStart: 0);
+            if (directExpectsThis) EmitXor32(Rcx); // this = undefined
             if (directTarget is null)
                 LoadRegisterArgumentsDual(instruction, plans, overallOffset: 0);
             else
