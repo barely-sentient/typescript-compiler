@@ -57,6 +57,19 @@ public class NodeApiTests
         Assert.Contains("true", stdout);
     }
 
+    [Fact]
+    [SpecificationTest("TR-038-C")]
+    public void ConsoleLogJoinsMultipleArgumentsAndFormatsFloats()
+    {
+        byte[] pe = new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse("""console.log("a", 1, true, 2.5); console.log(3.14159);""")),
+            "windows");
+
+        string stdout = RunExecutableCapturingStdout(pe);
+        Assert.Contains("a 1 true 2.5", stdout);
+        Assert.Contains("3.14159", stdout);
+    }
+
     private static string TempPath(string label) =>
         Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}.txt").Replace('\\', '/');
 

@@ -2401,18 +2401,20 @@ internal sealed class AstLowerer
 
     private IrOperand LowerConsoleLogCall(CallExpressionNode call)
     {
-        if (call.Arguments.Count > 1 || call.Arguments.Any(a => a is SpreadElementNode))
+        if (call.Arguments.Any(a => a is SpreadElementNode))
             throw new IrLoweringException(call,
-                "console.log with a single non-spread argument is supported in this slice (TR-022)");
-        IrOperand arg = call.Arguments.Count == 1
-            ? LowerExpression(call.Arguments[0])
-            : EmitConstantOperand(IrConstant.String("\"\""));
+                "console.log with spread arguments is not supported in this slice (TR-022)");
+        var arguments = new List<IrArgument>();
+        foreach (AstNode node in call.Arguments)
+            arguments.Add(new IrArgument(LowerExpression(node)));
+        if (arguments.Count == 0)
+            arguments.Add(new IrArgument(EmitConstantOperand(IrConstant.String("\"\""))));
         string result = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.Call, Result = result,
             Left = IrOperand.Function("$nodeConsoleLog"),
-            Arguments = [new IrArgument(arg)],
+            Arguments = arguments,
         });
         return IrOperand.Register(result);
     }

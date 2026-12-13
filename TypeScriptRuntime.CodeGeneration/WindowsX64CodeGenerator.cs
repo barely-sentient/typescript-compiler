@@ -248,6 +248,9 @@ public sealed class WindowsX64CodeGenerator
             bindings[name] = _binder.Resolve(name);
             imports[name] = _binder.GetExternInfo(name);
         }
+        // Value→string conversion reaches strtod/MultiByteToWideChar from IR
+        // shapes (binary +, toString) flagged during the scan below.
+        bool needsConversion = false;
         bool needsConsoleLog = false;
         bool needsFs = false;
         foreach (IrFunction function in module.Functions)
@@ -255,6 +258,10 @@ public sealed class WindowsX64CodeGenerator
         {
             if (instruction.Opcode is IrOpcode.AllocateObject or IrOpcode.AllocateArray)
                 Bind("VirtualAlloc"); // EmitAllocate calls it inline (PE import sites, TR-021)
+            if (instruction.Opcode == IrOpcode.Binary && instruction.Operator == TokenKind.Plus)
+                needsConversion = true; // string concat conversion (TR-038)
+            if (instruction.MethodName == "toString")
+                needsConversion = true;
             if (instruction.Opcode != IrOpcode.Call || instruction.MethodName is not null || instruction.IsNew) continue;
             if (instruction.Left is not { Kind: IrOperandKind.FunctionReference, Name: { } target }) continue;
             if (functionsByName.ContainsKey(target)) continue;
@@ -266,7 +273,7 @@ public sealed class WindowsX64CodeGenerator
             if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
             if (target == "$nodeToStringString")
             {
-                Bind("MultiByteToWideChar"); Bind("VirtualAlloc");
+                Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); Bind("strtod");
                 continue;
             }
             if (target.StartsWith("$nodeProcess", StringComparison.Ordinal) || target.StartsWith("$nodeEnv", StringComparison.Ordinal))
@@ -283,6 +290,13 @@ public sealed class WindowsX64CodeGenerator
             Bind("WideCharToMultiByte");
             Bind("MultiByteToWideChar");
             Bind("WriteFile");
+            Bind("VirtualAlloc");
+            Bind("strtod");
+        }
+        if (needsConversion)
+        {
+            Bind("strtod");
+            Bind("MultiByteToWideChar");
             Bind("VirtualAlloc");
         }
         if (needsFs)
@@ -4020,16 +4034,11 @@ public sealed class WindowsX64CodeGenerator
         /// </summary>
         private void EmitConsoleLog(IrInstruction instruction)
         {
-            if (instruction.Arguments.Count != 1)
-                throw Unsupported("$nodeConsoleLog (single argument)", instruction);
-            IrOperand arg = instruction.Arguments[0].Operand;
-            if (!IsStringOperand(arg))
-            {
-                // Non-string values convert via ToString first (TR-038).
-                EmitConvertToString(arg, SlotOffset("$concatR"), instruction);
-                arg = IrOperand.Variable("$concatR");
-            }
-            int handleSlot = SlotOffset("$concatL");
+            if (instruction.Arguments.Count == 0)
+                throw Unsupported("$nodeConsoleLog (no arguments)", instruction);
+            // Handle in $fsHandle: per-argument conversion uses $concatL as a
+            // scratch temp (double formatter), which must not destroy it.
+            int handleSlot = SlotOffset("$fsHandle");
             int bufSlot = SlotOffset("$utf8Buf");
             int writtenSlot = SlotOffset("$utf8Len");
 
@@ -4039,6 +4048,31 @@ public sealed class WindowsX64CodeGenerator
             EmitBinderCall("GetStdHandle");
             Emit(0x48, 0x83, 0xC4, 0x20);
             EmitMovMemFromReg(handleSlot, Rax);
+
+            for (int argIndex = 0; argIndex < instruction.Arguments.Count; argIndex++)
+            {
+            IrOperand arg = instruction.Arguments[argIndex].Operand;
+            if (!IsStringOperand(arg))
+            {
+                // Non-string values convert via ToString first (TR-038).
+                EmitConvertToString(arg, SlotOffset("$concatR"), instruction);
+                arg = IrOperand.Variable("$concatR");
+            }
+            if (argIndex > 0)
+            {
+                // Separator: WriteFile(handle, " "+16, 1, &written, NULL)
+                EmitLeaString(Rax, internStringBlob(" "));
+                EmitRegReg(0x89, Rdx, Rax);
+                Emit(0x48, 0x83, 0xC2, 0x10);
+                EmitMovRegImm64(R8, 1);
+                EmitMovRegFromMem(Rcx, handleSlot);
+                EmitLeaRegRspDisp(R9, writtenSlot);
+                EmitSubRsp(48);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(32, Rax);
+                EmitBinderCall("WriteFile");
+                EmitAddRsp(48);
+            }
 
             // capacity = len*4 + 4 in rdx; buffer = VirtualAlloc(0, capacity, ...)
             LoadIntOperand(arg, Rax, "$nodeConsoleLog");
@@ -4084,6 +4118,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(32, Rax);         // stack arg5 = overlapped NULL
             EmitBinderCall("WriteFile");
             EmitAddRsp(48);
+            }
 
             // Newline: WriteFile(handle, "\n"+16, 1, &written, NULL)
             EmitLeaString(Rax, internStringBlob(DecodeJsString("\\n")));
