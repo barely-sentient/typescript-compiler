@@ -1,0 +1,167 @@
+using System.Diagnostics;
+using System.Text;
+using Specman.Testing;
+
+namespace TypeScriptRuntime.CodeGeneration.Tests;
+
+/// <summary>Multi-file modules and the compiler CLI (TR-047): relative named,
+/// default and namespace imports plus circular references link and execute
+/// through the driver, and the CLI compiles an entry file to a runnable
+/// executable.</summary>
+public class ModuleLinkingTests
+{
+    private static string TempDir(string label)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir.Replace('\\', '/');
+    }
+
+    private static void TryDeleteDir(string root)
+    {
+        try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        catch (IOException) { /* temp cleanup best-effort */ }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void RelativeNamedImportExecutesExporterImplementation()
+    {
+        string dir = TempDir("mod-named");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts", "export function greet() { return \"hello-from-lib\"; }\n");
+            File.WriteAllText(dir + "/main.ts", "import { greet } from './lib';\nconsole.log(greet());\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("hello-from-lib", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void DefaultAndNamespaceImportsResolve()
+    {
+        string dir = TempDir("mod-default");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts",
+                "export default function greet() { return \"dflt\"; }\n" +
+                "export function extra() { return \"X\"; }\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import greet from './lib';\n" +
+                "import * as lib from './lib';\n" +
+                "console.log(greet());\n" +
+                "console.log(lib.extra());\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("dflt", stdout);
+            Assert.Contains("X", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
+    public void CircularImportsLinkAndExecute()
+    {
+        string dir = TempDir("mod-circular");
+        try
+        {
+            File.WriteAllText(dir + "/b.ts",
+                "import { fa } from './a';\n" +
+                "export function fb() { return 2; }\n");
+            File.WriteAllText(dir + "/a.ts",
+                "import { fb } from './b';\n" +
+                "export function fa() { return 1; }\n" +
+                "console.log(fb() + fa());\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/a.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("3", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-B")]
+    public void CliCompilesEntryFileToRunnableExecutable()
+    {
+        string dir = TempDir("cli");
+        try
+        {
+            string entry = dir + "/main.ts";
+            string output = dir + "/app.exe";
+            File.WriteAllText(entry, "console.log(\"cli-ok\");\n");
+
+            string repoRoot = FindRepoRoot();
+            string cliProject = Path.Combine(repoRoot, "TypeScriptRuntime.Cli", "TypeScriptRuntime.Cli.csproj");
+            var startInfo = new ProcessStartInfo("dotnet")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add("run");
+            startInfo.ArgumentList.Add("--project");
+            startInfo.ArgumentList.Add(cliProject);
+            startInfo.ArgumentList.Add("--");
+            startInfo.ArgumentList.Add(entry);
+            startInfo.ArgumentList.Add("-o");
+            startInfo.ArgumentList.Add(output);
+            using (var process = Process.Start(startInfo))
+            {
+                Assert.NotNull(process);
+                string stdout = process.StandardOutput.ReadToEnd();
+                string stderr = process.StandardError.ReadToEnd();
+                Assert.True(process.WaitForExit(180000), $"CLI did not finish: {stderr}");
+                Assert.True(process.ExitCode == 0, $"CLI failed ({process.ExitCode}): {stdout} {stderr}");
+            }
+            Assert.True(File.Exists(output), "CLI did not produce the output executable");
+
+            string exeStdout = RunExecutableCapturingStdout(File.ReadAllBytes(output));
+            Assert.Contains("cli-ok", exeStdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "TypeScriptRuntime.slnx")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        return dir!.FullName;
+    }
+
+    private static string RunExecutableCapturingStdout(byte[] bytes)
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        string path = Path.Combine(Path.GetTempPath(), $"tsrt-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(process);
+            using var stream = new MemoryStream();
+            process.StandardOutput.BaseStream.CopyTo(stream);
+            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            Assert.Equal(0, process.ExitCode);
+            return Encoding.UTF8.GetString(stream.ToArray());
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+}

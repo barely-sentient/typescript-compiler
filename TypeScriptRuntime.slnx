@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="TypeScriptRuntime.Cli/TypeScriptRuntime.Cli.csproj" />
   <Project Path="TypeScriptRuntime.CodeGeneration.Tests/TypeScriptRuntime.CodeGeneration.Tests.csproj" />
   <Project Path="TypeScriptRuntime.CodeGeneration/TypeScriptRuntime.CodeGeneration.csproj" />
   <Project Path="TypeScriptRuntime.IntermediateRepresentation.Tests/TypeScriptRuntime.IntermediateRepresentation.Tests.csproj" />

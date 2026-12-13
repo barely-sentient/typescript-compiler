@@ -15,6 +15,14 @@ public sealed class IrLoweringContext(ProgramNode program)
     /// <summary>Names of synthetic default constructors (classes without one).</summary>
     public List<string> SyntheticConstructors { get; } = [];
 
+    /// <summary>Relative-module import bindings: local name → final renamed IR
+    /// function name in the linked module (supplied by the module linker, TR-047).</summary>
+    public Dictionary<string, string> ExternalBindings { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Namespace import bindings: local name → (exported name, final
+    /// IR function name) list for building namespace objects (TR-047).</summary>
+    public Dictionary<string, IReadOnlyList<(string ExportedName, string IrName)>> ExternalNamespaces { get; } = new(StringComparer.Ordinal);
+
     public IrModule? Module { get; set; }
 }
 
@@ -66,17 +74,19 @@ public sealed class IrLoweringPipeline
     /// <summary>Pass names in execution order for the most recent <see cref="Lower"/> call.</summary>
     public List<string> ExecutionLog { get; } = [];
 
-    public IrModule Lower(ProgramNode program)
+    public IrModule Lower(ProgramNode program, IrLoweringContext? context = null)
     {
         ArgumentNullException.ThrowIfNull(program);
         ExecutionLog.Clear();
-        var context = new IrLoweringContext(program);
+        var ctx = context ?? new IrLoweringContext(program);
+        if (!ReferenceEquals(ctx.Program, program))
+            throw new ArgumentException("Supplied lowering context wraps a different program.", nameof(context));
         foreach (ILoweringPass pass in Passes)
         {
             ExecutionLog.Add(pass.Name);
-            pass.Execute(context);
+            pass.Execute(ctx);
         }
-        return context.Module
+        return ctx.Module
             ?? throw new InvalidOperationException("Lowering pipeline produced no IR module (AstToIrPass missing?).");
     }
 

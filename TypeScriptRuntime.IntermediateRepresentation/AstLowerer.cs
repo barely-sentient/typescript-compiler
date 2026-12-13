@@ -3467,6 +3467,27 @@ internal sealed class AstLowerer
         if (declaration.Kind == DeclarationKind.Class
             && _context.FunctionNames.TryGetValue(declaration.Node, out string? ctorName))
             return IrOperand.Function(ctorName);
+        if (declaration.Kind == DeclarationKind.ImportBinding)
+        {
+            // Relative-module bindings resolved by the linker (TR-047).
+            if (_context.ExternalNamespaces.TryGetValue(declaration.Name, out var nsExports))
+            {
+                string objReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = objReg, FieldNames = [] });
+                var nsObj = IrOperand.Register(objReg);
+                foreach (var (exportedName, irName) in nsExports)
+                {
+                    IrOperand fn = _needsClosures ? EmitClosureValue(IrOperand.Function(irName)) : IrOperand.Function(irName);
+                    _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = nsObj, Right = fn, Name = exportedName });
+                }
+                return nsObj;
+            }
+            if (_context.ExternalBindings.TryGetValue(declaration.Name, out string? externalName))
+            {
+                var codeOperand = IrOperand.Function(externalName);
+                return _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+            }
+        }
         if (declaration.Kind == DeclarationKind.ImportBinding && _builtinImports.ContainsKey(declaration.Name))
             throw new IrLoweringException(declaration.Node,
                 $"Builtin import binding '{declaration.Name}' has no standalone runtime value in this slice; call it directly (member or named form) (TR-025).");

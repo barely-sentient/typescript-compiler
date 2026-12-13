@@ -45,4 +45,13 @@ public sealed class CompilerDriver
             : throw new InvalidOperationException(
                 $"Compilation target '{targetName}' (backend '{backend.GetType().Name}') does not support executable emission.");
     }
+
+    /// <summary>Link an entry TypeScript file plus its relative imports into
+    /// one IR module (TR-047).</summary>
+    public IrModule CompileModule(string entryPath) => ModuleLinker.Link(entryPath);
+
+    /// <summary>Compile an entry TypeScript file (with relative imports) to a
+    /// standalone executable (TR-047).</summary>
+    public byte[] EmitExecutableFromEntry(string entryPath, string targetName = "windows") =>
+        EmitExecutable(CompileModule(entryPath), targetName);
 }
