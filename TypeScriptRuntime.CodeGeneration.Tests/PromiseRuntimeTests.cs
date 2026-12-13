@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Specman.Testing;
 using TypeScriptRuntime.IntermediateRepresentation;
 using TypeScriptRuntime.Parsing;
@@ -325,6 +326,115 @@ public class PromiseRuntimeTests
             Assert.Equal("winner", File.ReadAllText(output));
         }
         finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-048-A")]
+    public void PromiseAllSettledReportsOutcomesInInputOrder()
+    {
+        string output = TempPath("promise-settled");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    Promise.allSettled([Promise.resolve(1), Promise.reject(\"bad\"), 3]).then(r => {{\n" +
+                $"        fs.writeFileSync(\"{output}\", `${{r[0].status}}:${{r[0].value}},${{r[1].status}}:${{r[1].reason}},${{r[2].status}}:${{r[2].value}}`);\n" +
+                "    });\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("fulfilled:1,rejected:bad,fulfilled:3", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-048-B")]
+    public void PromiseAnyFulfilsWithFirstFulfillmentDespiteRejections()
+    {
+        string output = TempPath("promise-any");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    Promise.any([Promise.reject(\"no\"), Promise.resolve(42), Promise.resolve(9)]).then(v => {{\n" +
+                $"        fs.writeFileSync(\"{output}\", `${{v}}`);\n" +
+                "    });\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("42", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-048-B")]
+    public void PromiseAnyRejectsWithAggregateErrorWhenAllReject()
+    {
+        string output = TempPath("promise-any-agg");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    Promise.any([Promise.reject(\"a\"), Promise.reject(\"b\")]).then(\n" +
+                $"        () => {{ fs.writeFileSync(\"{output}\", \"FUL\"); }},\n" +
+                $"        e => {{ fs.writeFileSync(\"{output}\", `${{e.name}},${{e.errors.length}},${{e.errors[0]}},${{e.errors[1]}}`); }});\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("AggregateError,2,a,b", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-048-C")]
+    public void UnhandledRejectionProducesDiagnosticInExecutable()
+    {
+        byte[] pe = new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse("Promise.reject(\"boom\");")),
+            "windows");
+
+        var (stdout, stderr, exitCode) = RunExecutableCapturingBoth(pe);
+        Assert.Contains("UnhandledPromiseRejection", stderr);
+        Assert.Contains("boom", stderr);
+        Assert.Equal("", stdout);
+        Assert.NotEqual(0, exitCode);
+    }
+
+    private static (string Stdout, string Stderr, int ExitCode) RunExecutableCapturingBoth(byte[] bytes)
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        string path = Path.Combine(Path.GetTempPath(), $"tsrt-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(process);
+            using var outStream = new MemoryStream();
+            process.StandardOutput.BaseStream.CopyTo(outStream);
+            using var errStream = new MemoryStream();
+            process.StandardError.BaseStream.CopyTo(errStream);
+            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            return (Encoding.UTF8.GetString(outStream.ToArray()), Encoding.UTF8.GetString(errStream.ToArray()), process.ExitCode);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
     }
 
     private static void RunExecutable(byte[] bytes)
