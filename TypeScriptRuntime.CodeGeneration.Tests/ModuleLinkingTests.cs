@@ -118,7 +118,6 @@ public class ModuleLinkingTests
             File.WriteAllText(entry, "console.log(\"cli-ok\");\n");
 
             string repoRoot = FindRepoRoot();
-            string cliProject = Path.Combine(repoRoot, "TypeScriptRuntime.Cli", "TypeScriptRuntime.Cli.csproj");
             var startInfo = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false,
@@ -126,10 +125,23 @@ public class ModuleLinkingTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            startInfo.ArgumentList.Add("run");
-            startInfo.ArgumentList.Add("--project");
-            startInfo.ArgumentList.Add(cliProject);
-            startInfo.ArgumentList.Add("--");
+            // Prefer exec'ing the prebuilt CLI dll: a nested `dotnet run`
+            // spawns MSBuild server grandchildren that can hold the
+            // redirected pipes open after exit (CI stall). Fall back to
+            // `dotnet run` only when the CLI has not been built yet.
+            string cliDll = Path.Combine(repoRoot, "TypeScriptRuntime.Cli", "bin", "Debug", "net10.0", "TypeScriptRuntime.Cli.dll");
+            if (File.Exists(cliDll))
+            {
+                startInfo.ArgumentList.Add("exec");
+                startInfo.ArgumentList.Add(cliDll);
+            }
+            else
+            {
+                startInfo.ArgumentList.Add("run");
+                startInfo.ArgumentList.Add("--project");
+                startInfo.ArgumentList.Add(Path.Combine(repoRoot, "TypeScriptRuntime.Cli", "TypeScriptRuntime.Cli.csproj"));
+                startInfo.ArgumentList.Add("--");
+            }
             startInfo.ArgumentList.Add(entry);
             startInfo.ArgumentList.Add("-o");
             startInfo.ArgumentList.Add(output);
@@ -146,8 +158,12 @@ public class ModuleLinkingTests
                 {
                     try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
                 }
-                string stdout = stdoutTask.GetAwaiter().GetResult();
-                string stderr = stderrTask.GetAwaiter().GetResult();
+                // Best-effort drain: MSBuild grandchildren spawned by
+                // `dotnet run` can hold the pipes open past exit.
+                stdoutTask.Wait(5000);
+                stderrTask.Wait(5000);
+                string stdout = stdoutTask.IsCompleted ? stdoutTask.Result : "";
+                string stderr = stderrTask.IsCompleted ? stderrTask.Result : "";
                 Assert.True(exited, $"CLI did not finish: {stderr}");
                 Assert.True(process.ExitCode == 0, $"CLI failed ({process.ExitCode}): {stdout} {stderr}");
             }
@@ -321,7 +337,8 @@ public class ModuleLinkingTests
                 try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
             }
             Assert.True(exited, "executable did not exit within 10 seconds");
-            outTask.GetAwaiter().GetResult();
+            // Best-effort drain: grandchildren can hold pipes open past exit.
+            outTask.Wait(5000);
             Assert.Equal(0, process.ExitCode);
             return Encoding.UTF8.GetString(stream.ToArray());
         }

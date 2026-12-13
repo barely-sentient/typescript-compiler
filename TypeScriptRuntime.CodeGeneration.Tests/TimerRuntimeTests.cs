@@ -172,8 +172,9 @@ public class TimerRuntimeTests
                 try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
             }
             Assert.True(exited, "executable did not exit within 10 seconds");
-            outTask.GetAwaiter().GetResult();
-            errTask.GetAwaiter().GetResult();
+            // Best-effort drain: grandchildren can hold pipes open past exit.
+            outTask.Wait(5000);
+            errTask.Wait(5000);
             return (Encoding.UTF8.GetString(outStream.ToArray()), Encoding.UTF8.GetString(errStream.ToArray()), process.ExitCode);
         }
         finally

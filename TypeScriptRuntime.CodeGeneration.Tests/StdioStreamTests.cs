@@ -342,8 +342,9 @@ public class StdioStreamTests
                 try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
             }
             Assert.True(exited, "executable did not exit within 10 seconds");
-            outTask.GetAwaiter().GetResult();
-            errTask.GetAwaiter().GetResult();
+            // Best-effort drain: grandchildren can hold pipes open past exit.
+            outTask.Wait(5000);
+            errTask.Wait(5000);
             Assert.Equal(0, process.ExitCode);
             return (Encoding.UTF8.GetString(outStream.ToArray()), Encoding.UTF8.GetString(errStream.ToArray()));
         }
