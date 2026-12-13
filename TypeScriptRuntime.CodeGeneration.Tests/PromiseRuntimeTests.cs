@@ -447,6 +447,26 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void NestedTryCatchRethrowAcrossAwaits()
+    {
+        string output = TempPath("await-nested-try");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    (async () => {{ let s = \"\"; try {{ try {{ await Promise.resolve(1); s += \"A\"; throw 5; }} catch (e) {{ await Promise.resolve(2); s += \"I\" + e; throw e + 1; }} }} catch (e2) {{ s += \"O\" + e2; }} finally {{ s += \"F\"; }} fs.writeFileSync(\"{output}\", s); }})();\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("AI5O6F", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-034-A")]
     public void AsyncMethodSeesThisAcrossAwaits()
     {

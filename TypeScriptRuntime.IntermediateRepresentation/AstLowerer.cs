@@ -2376,13 +2376,9 @@ internal sealed class AstLowerer
                         // segments carry a catch target; segment lowering
                         // wraps them in a handler shim that transfers the
                         // thrown value to the catch entry segment; the finally
-                        // block segments on both exits. Nested try,
-                        // try/finally without catch, and returns in the try
-                        // body abort.
-                        if (tryContexts.Count > 0) throw new SegmentAbortException();
+                        // block segments on both exits. Try/finally without
+                        // catch and returns in the try body abort.
                         if (tryStmt.Catch is null) throw new SegmentAbortException();
-                        if (ContainsTryNode(tryStmt.Block) || ContainsTryNode(tryStmt.Catch.Body)
-                            || (tryStmt.FinallyBlock is not null && ContainsTryNode(tryStmt.FinallyBlock))) throw new SegmentAbortException();
                         if (ContainsReturnNode(tryStmt.Block)) throw new SegmentAbortException();
                         if (tryStmt.FinallyBlock is not null
                             && (ContainsReturnNode(tryStmt.Catch.Body) || ContainsBreakContinue(tryStmt.Block) || ContainsBreakContinue(tryStmt.Catch.Body)))
@@ -2403,9 +2399,11 @@ internal sealed class AstLowerer
                             cur.Add(new VariableDeclarationNode(tryStmt.Token, TokenKind.KeywordConst,
                                 [new VariableDeclaratorNode(tryStmt.Token, catchParam.Name, null, tempId)]));
                         }
+                        string? prevPendingCatchTemp = pendingCatchTemp;
                         pendingCatchTemp = catchTempName;
                         ProcessStmt(tryStmt.Catch.Body);
                         PlanSegment catchExit = CloseCurrent(PlanEndKind.Jump);
+                        pendingCatchTemp = prevPendingCatchTemp;
                         if (tryStmt.FinallyBlock is not null)
                         {
                             int finallySegIndex = segments.Count;
