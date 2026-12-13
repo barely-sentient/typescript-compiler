@@ -77,7 +77,7 @@ jobs:
       - name: Push to NuGet.org
         shell: pwsh
         run: |
-          $apiKey = "${{ steps.login.outputs.nuget-api-key }}"
+          $apiKey = "${{ steps.login.outputs.NUGET_API_KEY }}"
           if ([string]::IsNullOrWhiteSpace($apiKey)) {
             throw "Trusted Publishing login produced no API key. Check the NUGET_USER secret and the nuget.org trusted-publishing policy for this repo/workflow."
           }
