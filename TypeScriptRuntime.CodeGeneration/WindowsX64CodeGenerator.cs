@@ -68,8 +68,8 @@ public sealed class WindowsX64CodeGenerator
 {
     /// <summary>Size of the trailing state blob: handler head, thrown value, microtask
     /// queue head/tail, call depth, draining flag, cached argv array, global
-    /// environment pointer (TR-026/TR-036).</summary>
-    public const int HandlerBlobSize = 64;
+    /// environment pointer (TR-026/TR-036), arena base/offset/capacity/temp.</summary>
+    public const int HandlerBlobSize = 96;
 
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
@@ -433,7 +433,7 @@ public sealed class WindowsX64CodeGenerator
 
         private readonly Dictionary<string, AllocLayout> _regLayouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AllocLayout> _slotLayouts = new(StringComparer.Ordinal);
-        private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, Rbp = 5, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10;
+        private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, Rbp = 5, Rsi = 6, Rdi = 7, R8 = 8, R9 = 9, R10 = 10, R11 = 11;
 
         private readonly List<byte> _code = [];
         private readonly Dictionary<string, int> _slotOffsets = new(StringComparer.Ordinal);
@@ -1762,20 +1762,76 @@ public sealed class WindowsX64CodeGenerator
             }
         }
 
-        /// <summary>Call VirtualAlloc with rcx/rdx/r8/r9 preset; traps (ud2) on failure. Result in rax.</summary>
+        /// <summary>Allocate with rcx/rdx/r8/r9 preset as for VirtualAlloc; result in rax.
+        /// Ordinary fresh allocations (rcx=0, MEM_COMMIT|RESERVE, RW, size ≤ 1MB) bump-
+        /// allocate from a 4MB arena chunk tracked in the handler blob (+64 base/+72
+        /// offset/+80 capacity/+88 temp) — chunks are fresh OS pages, hence zero-filled.
+        /// Reserve/commit calls and oversized requests fall through to the real
+        /// VirtualAlloc. Traps (ud2) on failure.</summary>
         private void EmitCallVirtualAllocRaw()
         {
-            Emit(0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (shadow)
+            string realLabel = NewLocalLabel("alloc-real");
+            string growLabel = NewLocalLabel("alloc-grow");
+            string okLabel = NewLocalLabel("alloc-ok");
+            // Fast-path gate: rcx==0, r8d==0x3000, r9d==0x40, rdx<=1MB.
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x5, realLabel);              // jne real
+            Emit(0x41, 0x81, 0xF8); EmitInt32(0x3000);  // cmp r8d, 0x3000
+            EmitJccLocal(0x5, realLabel);              // jne real
+            Emit(0x41, 0x81, 0xF9); EmitInt32(0x40);    // cmp r9d, 0x40
+            EmitJccLocal(0x5, realLabel);              // jne real
+            EmitMovRegImm64(Rax, 1024 * 1024);
+            EmitRegReg(0x39, Rdx, Rax);                // cmp rdx, rax
+            EmitJccLocal(0x7, realLabel);              // ja real (size > 1MB)
+            // r11 = aligned size
+            EmitRegReg(0x89, 11, Rdx);                 // mov r11, rdx
+            Emit(0x49, 0x83, 0xC3, 0x0F);              // add r11, 15
+            Emit(0x49, 0x81, 0xE3); EmitInt32(-16);    // and r11, -16
+            EmitLeaString(Rcx, 0);                     // blob base
+            EmitMovRegFromMemDisp(Rax, Rcx, 64);       // arena base
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, growLabel);              // je grow (uninitialised)
+            EmitMovRegFromMemDisp(Rax, Rcx, 72);       // offset
+            EmitRegReg(0x01, Rax, 11);                 // needed = offset + aligned (add rax, r11)
+            EmitMovMemDispFromReg(88, Rcx, R11);       // temp = aligned
+            EmitMovRegFromMemDisp(Rdx, Rcx, 80);       // capacity
+            EmitRegReg(0x39, Rdx, Rax);                // cmp capacity, needed
+            EmitJccLocal(0x2, growLabel);              // jb grow
+            EmitMovMemDispFromReg(72, Rcx, Rax);       // offset = needed
+            Emit(0x4C, 0x29, 0xD8);                    // sub rax, r11 (old offset)
+            EmitMovRegFromMemDisp(Rdx, Rcx, 64);       // arena base
+            EmitRegReg(0x01, Rax, Rdx);                // rax = base + oldOffset
+            EmitJmp(okLabel);
+            // Grow: fresh 4MB chunk via the real VirtualAlloc.
+            MarkLocalLabel(growLabel);
+            EmitMovMemDispFromReg(88, Rcx, R11);       // temp = aligned (survives the call in blob)
+            EmitXor32(Rcx);
+            EmitMovRegImm64(Rdx, 4 * 1024 * 1024);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            Emit(0x48, 0x83, 0xEC, 0x20);              // sub rsp, 32 (shadow)
             EmitBinderCall("VirtualAlloc");
-            Emit(0x48, 0x83, 0xC4, 0x20); // add rsp, 32
-            EmitRegReg(0x85, Rax, Rax);   // test rax, rax
-            Emit(0x0F, 0x85);             // jne ok
-            int patchPos = _code.Count;
-            EmitInt32(0);
-            Emit(0x0F, 0x0B);             // ud2 (allocation failure traps)
-            int rel = _code.Count - (patchPos + 4);
-            byte[] relBytes = BitConverter.GetBytes(rel);
-            for (int i = 0; i < 4; i++) _code[patchPos + i] = relBytes[i];
+            Emit(0x48, 0x83, 0xC4, 0x20);              // add rsp, 32
+            EmitLeaString(Rcx, 0);
+            EmitMovMemDispFromReg(64, Rcx, Rax);       // base = chunk
+            EmitMovRegImm64(Rdx, 4 * 1024 * 1024);
+            EmitMovMemDispFromReg(80, Rcx, Rdx);       // capacity = 4MB
+            EmitMovRegFromMemDisp(Rdx, Rcx, 88);       // aligned
+            EmitMovMemDispFromReg(72, Rcx, Rdx);       // offset = aligned
+            // rax already holds the chunk base = result
+            EmitJmp(okLabel);
+            // Real VirtualAlloc path (reserve/commit/oversized/nonstandard).
+            MarkLocalLabel(realLabel);
+            EmitXor32(Rcx);
+            Emit(0x41, 0xB8); EmitInt32(0x3000);
+            Emit(0x41, 0xB9); EmitInt32(0x40);
+            Emit(0x48, 0x83, 0xEC, 0x20);              // sub rsp, 32 (shadow)
+            EmitBinderCall("VirtualAlloc");
+            Emit(0x48, 0x83, 0xC4, 0x20);              // add rsp, 32
+            EmitRegReg(0x85, Rax, Rax);                // test rax, rax
+            EmitJccLocal(0x5, okLabel);                // jne ok (past the trap)
+            Emit(0x0F, 0x0B);                          // ud2 (allocation failure traps)
+            MarkLocalLabel(okLabel);
         }
 
         // ---------- dynamic objects & prototypes (TR-037) ----------
