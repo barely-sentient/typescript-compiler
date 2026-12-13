@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 53,
-  "updatedAt": "2026-12-12T23:59:07.3939882+00:00",
+  "revision": 54,
+  "updatedAt": "2026-12-13T00:15:09.927207+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -960,6 +960,10 @@
             {
               "id": "TR-039-E",
               "description": "Array and string parameters work without annotations (index reads, length, index stores and methods) when executed"
+            },
+            {
+              "id": "TR-039-F",
+              "description": "Object spread copies own properties with later properties overriding when executed"
             }
           ],
           "verificationMode": "automated",

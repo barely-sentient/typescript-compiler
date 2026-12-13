@@ -321,6 +321,7 @@ public sealed class WindowsX64CodeGenerator
         public string? ClassName { get; init; }
         public bool IsString { get; init; }
         public Dictionary<string, NumType> FieldTypes { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, AllocLayout> FieldLayouts { get; } = new(StringComparer.Ordinal);
     }
 
     /// <summary>Decode JS string escapes in raw inner literal text (TR-019).</summary>
@@ -803,6 +804,8 @@ public sealed class WindowsX64CodeGenerator
                                 NumType memberValueType = OperandType(instruction.Right);
                                 if (memberValueType != NumType.Unknown)
                                     memberLayout.FieldTypes[instruction.Name] = memberValueType;
+                                if (OperandLayout(instruction.Right) is { } memberValueLayout)
+                                    memberLayout.FieldLayouts[instruction.Name] = memberValueLayout;
                             }
                             break;
                         case IrOpcode.LoadIndex when instruction.Result is not null && instruction.Left is not null:
@@ -817,6 +820,9 @@ public sealed class WindowsX64CodeGenerator
                             if (OperandLayout(instruction.Left) is { } loadLayout
                                 && loadLayout.FieldTypes.TryGetValue(instruction.Name, out var fieldType))
                                 _regTypes[instruction.Result] = fieldType;
+                            if (OperandLayout(instruction.Left) is { } fieldLoadLayout
+                                && fieldLoadLayout.FieldLayouts.TryGetValue(instruction.Name, out var fieldLayout))
+                                _regLayouts[instruction.Result] = fieldLayout;
                             if (OperandLayout(instruction.Left) is { IsString: true } && instruction.Name == "length")
                                 _regTypes[instruction.Result] = NumType.Int;
                             if (OperandLayout(instruction.Left) is { IsArray: true } && instruction.Name == "length")
@@ -1621,7 +1627,10 @@ public sealed class WindowsX64CodeGenerator
             EmitCallVirtualAllocRaw();
 
             Emit(0x48, 0xC7, 0x00); EmitInt32(headerCount);                            // mov qword [rax], count
-            Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32(layout.Capacity);                  // mov qword [rax+8], capacity
+            // Zero-field objects report capacity 1 so they never look like empty
+            // strings to the dynamic-lookup guard (header[8] == 2*header[0]).
+            int headerCapacity = layout.IsArray ? layout.Capacity : Math.Max(1, layout.Capacity);
+            Emit(0x48, 0xC7, 0x40, 0x08); EmitInt32(headerCapacity);                   // mov qword [rax+8], capacity
             // Class instances: proto slot = prototype object from the class cell,
             // lazily allocating and publishing it when still null (TR-037).
             if (!layout.IsArray && instruction.Name is { } protoSlotName
@@ -6664,6 +6673,84 @@ public sealed class WindowsX64CodeGenerator
             MarkLocalLabel(doneLabel);
         }
 
+        /// <summary>Spread into an object literal target (residual cleanup): copies
+        /// the source's fixed fields then its own dynamic entries; entries whose
+        /// key matches a target field land in the fixed slot, the rest go to the
+        /// target's dynamic map. Later literal properties (emitted after this
+        /// instruction) override spread values, matching JS order.</summary>
+        private void EmitAssignObjectSpread(IrInstruction instruction, IrOperand target, IrOperand source, AllocLayout targetLayout)
+        {
+            string op = OperationName(instruction);
+            AllocLayout? sourceLayout = OperandLayout(source);
+            LoadIntOperand(target, Rax, op);
+            EmitMovMemFromReg(ArrNewSlot, Rax);          // target
+            LoadIntOperand(source, Rax, op);
+            EmitMovMemFromReg(ArrObjSlot, Rax);          // source
+            if (sourceLayout is { IsArray: false })
+            {
+                foreach (string field in sourceLayout.Fields)
+                {
+                    int srcDisp = 16 + FieldIndex(sourceLayout, field) * 8;
+                    if (targetLayout.Fields.Contains(field))
+                    {
+                        EmitMovRegFromMem(Rax, ArrObjSlot);
+                        EmitMovRegFromMemDisp(Rcx, Rax, srcDisp);
+                        EmitMovRegFromMem(Rax, ArrNewSlot);
+                        EmitMovMemDispFromReg(16 + FieldIndex(targetLayout, field) * 8, Rax, Rcx);
+                    }
+                    else
+                    {
+                        EmitLeaString(Rax, internStringBlob(field));
+                        EmitMovMemFromReg(DynKeySlot, Rax);
+                        EmitMovRegFromMem(Rax, ArrObjSlot);
+                        EmitMovRegFromMemDisp(Rax, Rax, srcDisp);
+                        EmitMovMemFromReg(DynValueSlot, Rax);
+                        EmitMovRegFromMem(Rax, ArrNewSlot);
+                        EmitMovMemFromReg(DynObjSlot, Rax);
+                        EmitDynStore(mayBeString: false);
+                    }
+                }
+            }
+            string loopLabel = NewLocalLabel("obj-spread-loop");
+            string nextNodeLabel = NewLocalLabel("obj-spread-next");
+            string doneLabel = NewLocalLabel("obj-spread-done");
+            EmitMovRegFromMem(Rax, ArrObjSlot);
+            EmitJumpIfNotHeapShaped(doneLabel);
+            EmitRuntimeDynDisp(false);                   // rcx = dyn head qword index (rax preserved)
+            EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
+            EmitMovMemFromReg(SlotOffset("$strArg"), Rdx); // node cursor
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, doneLabel);                // je done (map exhausted)
+            EmitMovRegFromMemDisp(Rax, Rax, 16);
+            EmitMovMemFromReg(DynKeySlot, Rax);          // key
+            EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
+            EmitMovRegFromMemDisp(Rax, Rax, 24);
+            EmitMovMemFromReg(DynValueSlot, Rax);        // value
+            foreach (string field in targetLayout.Fields)
+            {
+                string foundLabel = NewLocalLabel("obj-spread-field-found");
+                string nextFieldLabel = NewLocalLabel("obj-spread-field-next");
+                EmitKeyEqualsLiteral(field, foundLabel, nextFieldLabel);
+                MarkLocalLabel(foundLabel);
+                EmitMovRegFromMem(Rax, ArrNewSlot);
+                EmitMovRegFromMem(Rcx, DynValueSlot);
+                EmitMovMemDispFromReg(16 + FieldIndex(targetLayout, field) * 8, Rax, Rcx);
+                EmitJmp(nextNodeLabel);
+                MarkLocalLabel(nextFieldLabel);
+            }
+            EmitMovRegFromMem(Rax, ArrNewSlot);
+            EmitMovMemFromReg(DynObjSlot, Rax);
+            EmitDynStore(mayBeString: false);
+            MarkLocalLabel(nextNodeLabel);
+            EmitMovRegFromMem(Rax, SlotOffset("$strArg"));
+            EmitMovRegFromMemDisp(Rax, Rax, 32);         // next node
+            EmitMovMemFromReg(SlotOffset("$strArg"), Rax);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
         /// <summary>Spread into an array literal target (TR-039): copies source
         /// elements (array) or 1-char strings (string) at the counter slot named
         /// by "slot:{name}", growing the target and advancing counter + length.</summary>
@@ -6672,8 +6759,13 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Left is null || instruction.Right is null) throw Unsupported(instruction);
             IrOperand target = instruction.Left.Value;
             IrOperand source = instruction.Right.Value;
+            if (OperandLayout(target) is { IsArray: false } targetObjectLayout)
+            {
+                EmitAssignObjectSpread(instruction, target, source, targetObjectLayout);
+                return;
+            }
             if (OperandLayout(target) is not { IsArray: true })
-                throw Unsupported("AssignSpread on a non-array target", instruction);
+                throw Unsupported("AssignSpread on a target without a known layout", instruction);
             if (instruction.Name is not { } spreadName || !spreadName.StartsWith("slot:", StringComparison.Ordinal))
                 throw Unsupported("AssignSpread without a counter slot", instruction);
             int counterSlot = SlotOffset(spreadName[5..]);

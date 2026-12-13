@@ -11,6 +11,27 @@ public class DynamicObjectRuntimeTests
             new IrLoweringPipeline().Lower(AstParser.Parse(source)));
 
     [Fact]
+    [SpecificationTest("TR-039-F")]
+    public void ObjectSpreadCopiesOwnPropertiesWithOverrideOrder()
+    {
+        var image = Compile("""
+            function run() {
+                const s = { x: 5, y: 6 };
+                const o = { y: 60, ...s, z: 7 };
+                const t = { ...s, y: 60 };
+                const deep = { a: { b: 4 } };
+                const deepSpread = { ...{ a: { ...{ b: 9 } } } };
+                return o.x * 100000 + o.y * 10000 + o.z * 1000
+                     + t.y * 100 + deep.a.b * 10 + deepSpread.a.b;
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // o: x=5 (spread), y=6 (spread overrides 60), z=7; t.y=60; deep.a.b=4; deepSpread.a.b=9
+        Assert.Equal(573049, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-037-A")]
     public void ComputedPropertyAssignmentAndReadWork()
     {
