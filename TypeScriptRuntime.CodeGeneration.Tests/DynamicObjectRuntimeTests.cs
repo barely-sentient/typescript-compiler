@@ -34,6 +34,26 @@ public class DynamicObjectRuntimeTests
 
     [Fact]
     [SpecificationTest("TR-037-B")]
+    public void DynamicPropertyEnumerationFollowsInsertionOrder()
+    {
+        var image = Compile("""
+            function run() {
+                const o: any = {};
+                o.x = 1; o.y = 2; o.z = 3; o.x = 9;
+                const ks = Object.keys(o);
+                let s = "";
+                for (const k in o) { s += k; }
+                return ks.length * 100000 + (ks[0] === "x" ? 10000 : 0) + (ks[1] === "y" ? 1000 : 0)
+                     + (ks[2] === "z" ? 100 : 0) + (o.x === 9 ? 10 : 0) + (s === "xyz" ? 1 : 0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(311111, result);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-037-B")]
     public void ForInIteratesKeysNotValues()
     {
         var image = Compile("""

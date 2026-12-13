@@ -2319,6 +2319,8 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemDispFromReg(16, Rax, Rcx);       // node.key
             EmitMovRegFromMem(Rcx, DynValueSlot);
             EmitMovMemDispFromReg(24, Rax, Rcx);       // node.value
+            // Prepend (head insert); enumeration order is restored at the
+            // Object.keys/for-in site by reverse-filling (P3.10).
             EmitMovRegFromMem(Rax, DynObjSlot);
             EmitRuntimeDynDisp(false);
             EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);     // old head
@@ -6888,7 +6890,7 @@ public sealed class WindowsX64CodeGenerator
 
         /// <summary>Object.keys(obj): own enumerable keys as a string array —
         /// statically-known fixed fields first, then dynamic-map entries in
-        /// insertion (head-first) order. Non-objects yield an empty array
+        /// insertion order. Non-objects yield an empty array
         /// (residual cleanup; also backs for-in desugaring).</summary>
         private void EmitObjectKeys(IrInstruction instruction)
         {
@@ -6973,10 +6975,14 @@ public sealed class WindowsX64CodeGenerator
                 EmitIncSlot("$strNum");
             }
             // Dynamic entries (skipped when the guard missed: DynObjSlot may
-            // hold a non-heap value then).
+            // hold a non-heap value then). Dyn maps are head-inserted, so
+            // fill backwards from the last index for insertion order (P3.10).
             EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
             EmitRegReg(0x85, Rax, Rax);
             EmitJccEqualLocal(fillDoneLabel);
+            EmitMovRegFromMem(Rax, countSlot);
+            Emit(0x48, 0xFF, 0xC8);                    // dec rax
+            EmitMovMemFromReg(fillSlot, Rax);
             EmitMovRegFromMem(Rax, DynObjSlot);
             EmitRuntimeDynDisp(false);
             EmitMovRegFromIndex(Rdx, Rax, Rcx, 0);
@@ -6994,7 +7000,7 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMem(Rcx, fillSlot);
             EmitMovRegFromMem(Rdx, SlotOffset("$fsErr"));
             EmitMovMemIndexFromReg(Rax, Rcx, Rdx, 16);
-            EmitIncSlot("$strNum");
+            EmitDecSlot("$strNum");
             MarkLocalLabel(fillAdvanceLabel);
             EmitMovRegFromMem(Rax, DynNodeSlot);
             EmitMovRegFromMemDisp(Rcx, Rax, 32);
