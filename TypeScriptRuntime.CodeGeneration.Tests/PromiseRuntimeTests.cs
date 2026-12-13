@@ -20,6 +20,29 @@ public class PromiseRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-034-F")]
+    public void AwaitedContinuationRunsAfterSynchronousCode()
+    {
+        string output = TempPath("await-order");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                "    let log = \"\";\n" +
+                "    async function f() { log += \"A\"; await Promise.resolve(1); log += \"C\"; }\n" +
+                $"    f().then(() => {{ fs.writeFileSync(\"{output}\", log); }});\n" +
+                "    log += \"S\";\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("ASC", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-033-A")]
     public void ThenCallbackRunsAfterSynchronousCode()
     {

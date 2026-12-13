@@ -266,6 +266,25 @@ internal sealed class AstLowerer
             if (declaration.Kind == DeclarationKind.Class)
                 _heapDecls.Add(declaration);
 
+        // Segmented async functions (await deferral): every local becomes a
+        // heap cell so segments share state through the closure environment,
+        // and the result promise lives in a synthetic env field.
+        foreach (AstNode fnNode in _functionDepth.Keys)
+        {
+            if (!IsAsyncFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
+            if (TryPlanAsyncSegments(blk) is not { Segments.Count: >= 2 }) continue;
+            _segmentedAsyncFns.Add(fnNode);
+            string field = $"$asyncResult@{fnNode.Token.Start}";
+            _heapSlots.Add(field);
+            AddOwnSynthetic(fnNode, field);
+            foreach (SymbolDeclaration decl in _declByNode.Values)
+            {
+                if (decl.Kind is DeclarationKind.Function or DeclarationKind.Class or DeclarationKind.ImportBinding) continue;
+                if (enclosingByDeclNode.TryGetValue(decl.Node, out var owner) && owner == fnNode)
+                    _heapDecls.Add(decl);
+            }
+        }
+
         foreach (SymbolDeclaration declaration in _heapDecls)
         {
             _heapSlots.Add(SlotForDecl(declaration));
@@ -382,7 +401,7 @@ internal sealed class AstLowerer
                 if (_functionCtors.Contains(function))
                     _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(function.Parameters);
-                LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
+                LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function, function.Body);
                 break;
             case FunctionExpressionNode function:
                 _builder = new FunctionBuilder(name, SafeConvert(function.ReturnType));
@@ -392,7 +411,7 @@ internal sealed class AstLowerer
                 if (_functionCtors.Contains(function))
                     _builder.Parameters.Add(new IrParameter("$this", "$this", null));
                 SetupParameters(function.Parameters);
-                LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function);
+                LowerFunctionBody(function.IsAsync, () => LowerBody(function.Body), function, function.Body);
                 break;
             case ArrowFunctionExpressionNode arrow:
                 _builder = new FunctionBuilder(name, SafeConvert(arrow.ReturnType));
@@ -404,7 +423,7 @@ internal sealed class AstLowerer
                 {
                     if (arrow.Body is BlockNode blockBody) LowerBody(blockBody);
                     else EmitReturn(LowerExpression(arrow.Body));
-                }, arrow);
+                }, arrow, arrow.Body as BlockNode);
                 break;
             case MethodDefinitionNode method:
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
@@ -413,7 +432,7 @@ internal sealed class AstLowerer
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
-                LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method);
+                LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method, method.Body);
                 break;
             case MethodPropertyNode method:
                 _builder = new FunctionBuilder(name, SafeConvert(method.ReturnType));
@@ -422,7 +441,7 @@ internal sealed class AstLowerer
                 _entrySkipCount = 0;
                 EmitEnvironmentInit(method, isMain: false);
                 SetupParameters(method.Parameters);
-                LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method);
+                LowerFunctionBody(method.IsAsync, () => LowerBody(method.Body), method, method.Body);
                 break;
             case ConstructorDefinitionNode ctor:
                 _builder = new FunctionBuilder(name, returnType: null);
@@ -582,14 +601,476 @@ internal sealed class AstLowerer
         }
     }
 
+    // ---------- async segmentation (await deferral, TR-034 completion) ----------
+    // Async bodies whose top-level statements are transformable are split into
+    // segment functions at await points: each segment runs synchronously until
+    // its suspension statement, registers the next segment as the awaited
+    // promise's continuation, and returns. Continuations therefore always run
+    // as microtasks (Node ordering), even for already-settled promises.
+    private sealed class SegmentAbortException : Exception { }
+
+    private readonly HashSet<AstNode> _segmentedAsyncFns = new(ReferenceEqualityComparer.Instance);
+    private int _segmentCounter;
+
+    private static bool IsAsyncFunctionLike(AstNode node) => node switch
+    {
+        FunctionDeclarationNode f => f.IsAsync,
+        FunctionExpressionNode f => f.IsAsync,
+        ArrowFunctionExpressionNode a => a.IsAsync,
+        MethodDefinitionNode m => m.IsAsync,
+        MethodPropertyNode m => m.IsAsync,
+        _ => false,
+    };
+
+    private static BlockNode? BodyBlockOf(AstNode node) => node switch
+    {
+        FunctionDeclarationNode f => f.Body,
+        FunctionExpressionNode f => f.Body,
+        ArrowFunctionExpressionNode a => a.Body as BlockNode,
+        MethodDefinitionNode m => m.Body,
+        MethodPropertyNode m => m.Body,
+        _ => null,
+    };
+
+    /// <summary>True when the subtree contains an await belonging to this
+    /// function (nested function/class bodies are their own contexts).</summary>
+    private static bool ContainsAwait(AstNode node)
+    {
+        if (node is AwaitExpressionNode) return true;
+        if (node is FunctionDeclarationNode or FunctionExpressionNode or ArrowFunctionExpressionNode
+            or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
+            or ClassDeclarationNode or ClassExpressionNode)
+            return false;
+        return node.Children.Any(ContainsAwait);
+    }
+
+    /// <summary>Plan segmentation of an async body: rewrite top-level statements
+    /// so every await becomes a suspension statement (`const $awaitTempN = await
+    /// simple;`) followed by the rewritten statement using the temp. Returns the
+    /// segments (each ending at a suspension, except the last) plus the value
+    /// temp each segment receives (null for the first), or null when the body
+    /// shape is not transformable (caller keeps the legacy inline-await path).</summary>
+    private (List<List<AstNode>> Segments, List<string?> ValueTemps)? TryPlanAsyncSegments(BlockNode body)
+    {
+        try
+        {
+            var flat = new List<(AstNode Stmt, bool IsSuspension, string? TempName)>();
+            int tempCounter = 0;
+
+            (List<(AstNode, bool, string?)> Prefix, AstNode Simple) TransformExpr(AstNode e)
+            {
+                if (!ContainsAwait(e)) return ([], e);
+                switch (e)
+                {
+                    case AwaitExpressionNode aw:
+                    {
+                        var (pre, simpleArg) = TransformExpr(aw.Argument);
+                        string tempName = "awaitTemp" + tempCounter++;
+                        var tempId = new IdentifierNode(aw.Token, tempName);
+                        var susp = new VariableDeclarationNode(aw.Token, TokenKind.KeywordLet,
+                        [
+                            new VariableDeclaratorNode(aw.Token, tempId, null,
+                                new AwaitExpressionNode(aw.Token, simpleArg)),
+                        ]);
+                        var result = new List<(AstNode, bool, string?)>(pre) { (susp, true, tempName) };
+                        return (result, tempId);
+                    }
+                    case BinaryExpressionNode b:
+                    {
+                        bool logical = b.Operator is TokenKind.LogicAnd or TokenKind.LogicOr or TokenKind.NullCoalescing;
+                        if (logical)
+                        {
+                            if (ContainsAwait(b.Right)) throw new SegmentAbortException();
+                            var (preL, simpleL) = TransformExpr(b.Left);
+                            return (preL, new BinaryExpressionNode(b.Token, b.Operator, simpleL, b.Right));
+                        }
+                        var (preL2, simpleL2) = TransformExpr(b.Left);
+                        var (preR, simpleR) = TransformExpr(b.Right);
+                        preL2.AddRange(preR);
+                        return (preL2, new BinaryExpressionNode(b.Token, b.Operator, simpleL2, simpleR));
+                    }
+                    case UnaryExpressionNode u:
+                    {
+                        var (pre, simple) = TransformExpr(u.Argument);
+                        return (pre, new UnaryExpressionNode(u.Token, u.Operator, simple));
+                    }
+                    case AssignmentExpressionNode a:
+                    {
+                        if (ContainsAwait(a.Left)) throw new SegmentAbortException();
+                        var (pre, simpleR) = TransformExpr(a.Right);
+                        return (pre, new AssignmentExpressionNode(a.Token, a.Operator, a.Left, simpleR));
+                    }
+                    case CallExpressionNode c:
+                    {
+                        var (pre, simpleCallee) = TransformExpr(c.Callee);
+                        var args = new List<AstNode>();
+                        foreach (AstNode arg in c.Arguments)
+                        {
+                            if (arg is SpreadElementNode sp)
+                            {
+                                var (preS, simpleS) = TransformExpr(sp.Argument);
+                                pre.AddRange(preS);
+                                args.Add(new SpreadElementNode(sp.Token, simpleS));
+                            }
+                            else
+                            {
+                                var (preA, simpleA) = TransformExpr(arg);
+                                pre.AddRange(preA);
+                                args.Add(simpleA);
+                            }
+                        }
+                        return (pre, new CallExpressionNode(c.Token, simpleCallee, args, c.TypeArguments, c.IsOptional));
+                    }
+                    case MemberExpressionNode m:
+                    {
+                        var (pre, simpleObj) = TransformExpr(m.Object);
+                        AstNode? simpleProp = m.Property;
+                        if (m.IsComputed && m.Property is not null)
+                        {
+                            var (preP, simpleP) = TransformExpr(m.Property);
+                            pre.AddRange(preP);
+                            simpleProp = simpleP;
+                        }
+                        return (pre, new MemberExpressionNode(m.Token, simpleObj, m.PropertyName, simpleProp, m.IsComputed, m.IsOptional));
+                    }
+                    case TemplateLiteralNode t:
+                    {
+                        var pre = new List<(AstNode, bool, string?)>();
+                        var exprs = new List<AstNode>();
+                        foreach (AstNode expr in t.Expressions)
+                        {
+                            var (preE, simpleE) = TransformExpr(expr);
+                            pre.AddRange(preE);
+                            exprs.Add(simpleE);
+                        }
+                        return (pre, new TemplateLiteralNode(t.Token, t.Quasis, exprs));
+                    }
+                    case TaggedTemplateExpressionNode tt:
+                    {
+                        var (preT, simpleTag) = TransformExpr(tt.Tag);
+                        var (preTpl, simpleTpl) = TransformExpr(tt.Template);
+                        preT.AddRange(preTpl);
+                        return (preT, new TaggedTemplateExpressionNode(tt.Token, simpleTag, (TemplateLiteralNode)simpleTpl, tt.TypeArguments, tt.IsOptional));
+                    }
+                    case ObjectLiteralNode o:
+                    {
+                        var pre = new List<(AstNode, bool, string?)>();
+                        var props = new List<AstNode>();
+                        foreach (AstNode prop in o.Properties)
+                        {
+                            switch (prop)
+                            {
+                                case PropertyAssignmentNode pa:
+                                {
+                                    if (pa.IsComputed)
+                                    {
+                                        var (preK, simpleK) = TransformExpr(pa.Key);
+                                        pre.AddRange(preK);
+                                        var (preV, simpleV) = TransformExpr(pa.Value);
+                                        pre.AddRange(preV);
+                                        props.Add(new PropertyAssignmentNode(pa.Token, simpleK, simpleV, pa.IsComputed));
+                                    }
+                                    else
+                                    {
+                                        var (preV, simpleV) = TransformExpr(pa.Value);
+                                        pre.AddRange(preV);
+                                        props.Add(new PropertyAssignmentNode(pa.Token, pa.Key, simpleV, pa.IsComputed));
+                                    }
+                                    break;
+                                }
+                                case SpreadElementNode sp:
+                                {
+                                    var (preS, simpleS) = TransformExpr(sp.Argument);
+                                    pre.AddRange(preS);
+                                    props.Add(new SpreadElementNode(sp.Token, simpleS));
+                                    break;
+                                }
+                                default:
+                                    if (ContainsAwait(prop)) throw new SegmentAbortException();
+                                    props.Add(prop);
+                                    break;
+                            }
+                        }
+                        return (pre, new ObjectLiteralNode(o.Token, props));
+                    }
+                    case ArrayLiteralNode arr:
+                    {
+                        var pre = new List<(AstNode, bool, string?)>();
+                        var elems = new List<AstNode?>();
+                        foreach (AstNode? elem in arr.Elements)
+                        {
+                            if (elem is null) { elems.Add(null); continue; }
+                            var (preE, simpleE) = TransformExpr(elem);
+                            pre.AddRange(preE);
+                            elems.Add(simpleE);
+                        }
+                        return (pre, new ArrayLiteralNode(arr.Token, elems));
+                    }
+                    case NewExpressionNode n:
+                    {
+                        var (pre, simpleCallee) = TransformExpr(n.Callee);
+                        var args = new List<AstNode>();
+                        foreach (AstNode arg in n.Arguments)
+                        {
+                            if (arg is SpreadElementNode sp)
+                            {
+                                var (preS, simpleS) = TransformExpr(sp.Argument);
+                                pre.AddRange(preS);
+                                args.Add(new SpreadElementNode(sp.Token, simpleS));
+                            }
+                            else
+                            {
+                                var (preA, simpleA) = TransformExpr(arg);
+                                pre.AddRange(preA);
+                                args.Add(simpleA);
+                            }
+                        }
+                        return (pre, new NewExpressionNode(n.Token, simpleCallee, args, n.TypeArguments));
+                    }
+                    case SequenceExpressionNode seq:
+                    {
+                        var pre = new List<(AstNode, bool, string?)>();
+                        var exprs = new List<AstNode>();
+                        foreach (AstNode expr in seq.Expressions)
+                        {
+                            var (preE, simpleE) = TransformExpr(expr);
+                            pre.AddRange(preE);
+                            exprs.Add(simpleE);
+                        }
+                        return (pre, new SequenceExpressionNode(seq.Token, exprs));
+                    }
+                    case AsExpressionNode ase:
+                    {
+                        var (pre, simple) = TransformExpr(ase.Expression);
+                        return (pre, new AsExpressionNode(ase.Token, ase.Operator, simple, ase.Type));
+                    }
+                    case NonNullExpressionNode nn:
+                    {
+                        var (pre, simple) = TransformExpr(nn.Expression);
+                        return (pre, new NonNullExpressionNode(nn.Token, simple));
+                    }
+                    case SpreadElementNode sp:
+                    {
+                        var (pre, simple) = TransformExpr(sp.Argument);
+                        return (pre, new SpreadElementNode(sp.Token, simple));
+                    }
+                    default:
+                        throw new SegmentAbortException();
+                }
+            }
+
+            void TransformStatement(AstNode stmt)
+            {
+                switch (stmt)
+                {
+                    case ExpressionStatementNode es:
+                    {
+                        var (pre, simple) = TransformExpr(es.Expression);
+                        flat.AddRange(pre);
+                        flat.Add((new ExpressionStatementNode(es.Token, simple), false, null));
+                        break;
+                    }
+                    case VariableDeclarationNode vd:
+                    {
+                        foreach (VariableDeclaratorNode declarator in vd.Declarations)
+                        {
+                            if (declarator.Initializer is null)
+                            {
+                                flat.Add((new VariableDeclarationNode(vd.Token, vd.DeclarationKind, [declarator]), false, null));
+                                continue;
+                            }
+                            var (pre, simpleInit) = TransformExpr(declarator.Initializer);
+                            flat.AddRange(pre);
+                            flat.Add((new VariableDeclarationNode(vd.Token, vd.DeclarationKind,
+                                [new VariableDeclaratorNode(declarator.Token, declarator.Name, declarator.Type, simpleInit)]), false, null));
+                        }
+                        break;
+                    }
+                    case ReturnStatementNode r:
+                    {
+                        if (r.Argument is null)
+                        {
+                            flat.Add((stmt, false, null));
+                        }
+                        else
+                        {
+                            var (pre, simple) = TransformExpr(r.Argument);
+                            flat.AddRange(pre);
+                            flat.Add((new ReturnStatementNode(r.Token, simple), false, null));
+                        }
+                        break;
+                    }
+                    case ThrowStatementNode th:
+                    {
+                        var (pre, simple) = TransformExpr(th.Argument);
+                        flat.AddRange(pre);
+                        flat.Add((new ThrowStatementNode(th.Token, simple), false, null));
+                        break;
+                    }
+                    default:
+                        if (ContainsAwait(stmt)) throw new SegmentAbortException();
+                        flat.Add((stmt, false, null));
+                        break;
+                }
+            }
+
+            foreach (AstNode statement in body.Statements) TransformStatement(statement);
+            if (!flat.Any(f => f.IsSuspension)) return null;
+            var segments = new List<List<AstNode>>();
+            var valueTemps = new List<string?> { null };
+            var current = new List<AstNode>();
+            foreach (var (stmt, isSuspension, tempName) in flat)
+            {
+                current.Add(stmt);
+                if (isSuspension)
+                {
+                    segments.Add(current);
+                    current = [];
+                    valueTemps.Add(tempName);
+                }
+            }
+            segments.Add(current);
+            return (segments, valueTemps);
+        }
+        catch (SegmentAbortException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSuspensionStatement(AstNode stmt, out string tempName, out AstNode awaitArgument)
+    {
+        tempName = "";
+        awaitArgument = stmt;
+        if (stmt is VariableDeclarationNode { Declarations: { Count: 1 } decls }
+            && decls[0].Name is IdentifierNode id
+            && id.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
+            && decls[0].Initializer is AwaitExpressionNode aw)
+        {
+            tempName = id.Name;
+            awaitArgument = aw.Argument;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Segmented async lowering (await deferral): the entry allocates
+    /// the result promise into a heap field and calls segment 0 synchronously;
+    /// each segment ends at its suspension statement by registering the next
+    /// segment as the awaited promise's continuation (via $promiseThen over a
+    /// Promise.resolve adoption wrapper, so settled values still defer to a
+    /// microtask like Node). Returns inside segments settle the result promise
+    /// through the usual EmitReturn path; throws are caught per segment and
+    /// reject it from the segment's own dispatch block.</summary>
+    private void LowerSegmentedAsyncBody(AstNode node, BlockNode body)
+    {
+        var plan = TryPlanAsyncSegments(body)
+            ?? throw new InvalidOperationException("Segmented async plan missing for eligible function.");
+        var (segments, valueTemps) = plan;
+        string fieldSlot = $"$asyncResult@{node.Token.Start}";
+        int baseId = _segmentCounter++;
+        var segNames = segments.Select((_, i) => $"$awaitSeg{baseId}_{i}").ToList();
+        var rejNames = segments.Select((_, i) => $"$awaitRej{baseId}_{i}").ToList();
+        FunctionBuilder entryBuilder = _builder;
+
+        for (int i = 0; i < segments.Count; i++)
+        {
+            _builder = new FunctionBuilder(segNames[i], returnType: null);
+            _builder.InitCurrent();
+            _entrySkipCount = 0;
+            if (valueTemps[i] is { } tempName)
+            {
+                _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
+            }
+            string exceptionSlot = NewSyntheticSlot("asyncException");
+            string handlerSlot = NewSyntheticSlot("asyncHandler");
+            string? prevPromiseSlot = _asyncPromiseSlot;
+            string? prevHandlerSlot = _asyncHandlerSlot;
+            string? prevExceptionLabel = _builder.CurrentExceptionLabel;
+            _asyncPromiseSlot = fieldSlot;
+            _asyncHandlerSlot = handlerSlot;
+            var catchBlock = _builder.NewBlock("async-seg-catch");
+            EmitPushHandlerCore(exceptionSlot, handlerSlot, catchBlock.Label);
+            _builder.CurrentExceptionLabel = catchBlock.Label;
+            bool terminated = false;
+            foreach (AstNode stmt in segments[i])
+            {
+                if (IsSuspensionStatement(stmt, out _, out AstNode awaitArg))
+                {
+                    IrOperand awaited = LowerExpression(awaitArg);
+                    IrOperand awaitedPromise = EmitFsSpecialCall("$promiseResolveStatic", awaited);
+                    IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[i + 1]));
+                    IrOperand rej = EmitClosureValue(IrOperand.Function(rejNames[i]));
+                    IrOperand child = EmitFsSpecialCall("$promiseNew");
+                    string childRegister = child.Name!;
+                    _builder.Emit(new IrInstruction
+                    {
+                        Opcode = IrOpcode.Call, Result = childRegister, Left = IrOperand.Function("$promiseThen"),
+                        Arguments =
+                        [
+                            new IrArgument(awaitedPromise), new IrArgument(cont), new IrArgument(rej),
+                            new IrArgument(child),
+                            new IrArgument(IrOperand.Literal(IrConstant.Numeric("0"))),
+                        ],
+                    });
+                    EmitPopHandler(handlerSlot);
+                    _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                    terminated = true;
+                    break;
+                }
+                LowerStatement(stmt);
+            }
+            _builder.CurrentExceptionLabel = prevExceptionLabel;
+            if (!terminated && !_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
+            _builder.Start(catchBlock);
+            EmitPopHandler(handlerSlot);
+            EmitFsSpecialCall("$promiseSettleReject",
+                EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(exceptionSlot));
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+            _asyncPromiseSlot = prevPromiseSlot;
+            _asyncHandlerSlot = prevHandlerSlot;
+            FinishFunction();
+
+            if (i < segments.Count - 1)
+            {
+                // Rejection continuation: settle the result promise as rejected.
+                string reasonSlot = $"$awaitRejVal{baseId}_{i}";
+                _builder = new FunctionBuilder(rejNames[i], returnType: null);
+                _builder.InitCurrent();
+                _entrySkipCount = 0;
+                _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
+                EmitFsSpecialCall("$promiseSettleReject",
+                    EmitLoadSlotOperand(fieldSlot), EmitLoadSlotOperand(reasonSlot));
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                FinishFunction();
+            }
+        }
+
+        _builder = entryBuilder;
+        IrOperand promise = EmitFsSpecialCall("$promiseNew");
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = fieldSlot, Left = promise });
+        IrOperand seg0 = EmitClosureValue(IrOperand.Function(segNames[0]));
+        string callResult = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = callResult, Left = seg0, CalleeIsClosure = _needsClosures,
+        });
+        EmitReturn(EmitLoadSlotOperand(fieldSlot));
+    }
+
     /// <summary>Async function wrapping (TR-034): allocate the result promise up
     /// front, resolve it on every return (see EmitReturn), and reject it from a
     /// dispatch block when the body throws.</summary>
-    private void LowerFunctionBody(bool isAsync, Action lowerBody, AstNode node)
+    private void LowerFunctionBody(bool isAsync, Action lowerBody, AstNode node, BlockNode? asyncBody = null)
     {
         if (!isAsync)
         {
             lowerBody();
+            return;
+        }
+        if (asyncBody is not null && _segmentedAsyncFns.Contains(node))
+        {
+            LowerSegmentedAsyncBody(node, asyncBody);
             return;
         }
         if (node is FunctionDeclarationNode { IsGenerator: true } or FunctionExpressionNode { IsGenerator: true })
@@ -1878,7 +2359,10 @@ internal sealed class AstLowerer
         }
     }
 
-    private IrOperand LowerIdentifier(IdentifierNode identifier) => LowerIdentifierFromDecl(ResolveDecl(identifier));
+    private IrOperand LowerIdentifier(IdentifierNode identifier) =>
+        identifier.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
+            ? EmitLoadSlotOperand("$" + identifier.Name)
+            : LowerIdentifierFromDecl(ResolveDecl(identifier));
 
     /// <summary>Materialize a function value as a closure object {code, env}
     /// capturing the current environment (TR-036).</summary>

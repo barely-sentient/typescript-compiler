@@ -186,11 +186,48 @@ public sealed class WindowsX64CodeGenerator
         var compiled = new List<(byte[] Bytes, List<(int PatchPos, string Target)> Calls, List<(int DispPos, int BlobIndex)> StringFixups)>();
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
-        foreach (IrFunction function in module.Functions)
+        // Two-phase layout harvest: analyse every function first so env-cell
+        // value layouts (captured strings/arrays) are known when each function
+        // seeds its cell layouts for emission.
+        var envFieldLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
+        var compilers = module.Functions.Select(function => new FunctionCompiler(
+            function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts,
+            thisLayoutsByFunction, InternString, moduleUsesPromises, envFields, envValueTypes, protoSlotByClass,
+            envFieldLayouts)).ToList();
+        foreach (var analysing in compilers) analysing.AnalyseLayouts();
+        void HarvestLayout(string slot, AllocLayout layout)
         {
-            var compiler = new FunctionCompiler(function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts, thisLayoutsByFunction, InternString, moduleUsesPromises, envFields, envValueTypes, protoSlotByClass);
+            if (!envFieldSet.Contains(slot)) return;
+            if (!envFieldLayouts.TryGetValue(slot, out var existing)
+                || (!existing.IsString && !existing.IsArray && existing.ClassName is null
+                    && (layout.IsString || layout.IsArray || layout.ClassName is not null)))
+                envFieldLayouts[slot] = layout;
+        }
+        foreach (var analysing in compilers)
+        {
+            foreach (var (slot, layout) in analysing.SlotLayoutsSnapshot)
+                HarvestLayout(slot, layout);
+            // Heap-cell stores: StoreMember "value" on a cell register carries
+            // the declared variable's layout (post-transform IR shape).
+            for (int fi = 0; fi < compilers.Count; fi++)
+            {
+                var compiler = compilers[fi];
+                foreach (IrInstruction instruction in module.Functions[fi].AllInstructions)
+                {
+                    if (instruction.Opcode == IrOpcode.StoreMember && instruction.Name == "value"
+                        && instruction.Left is { Kind: IrOperandKind.Register, Name: { } cellReg }
+                        && compiler.CellRegisters.TryGetValue(cellReg, out string? field)
+                        && instruction.Right is { Name: { } valueReg }
+                        && compiler.RegLayoutsSnapshot.TryGetValue(valueReg, out var valueLayout))
+                        HarvestLayout(field, valueLayout);
+                }
+            }
+        }
+        for (int fi = 0; fi < compilers.Count; fi++)
+        {
+            var compiler = compilers[fi];
             byte[] bytes = compiler.Compile(out var calls);
-            offsets[function.Name] = total;
+            offsets[module.Functions[fi].Name] = total;
             compiled.Add((bytes, calls, compiler.StringFixups));
             foreach (ExternCallSite site in compiler.ExternCallSites)
                 externCallSites.Add(new ExternCallSite(site.ExternName, site.DispOffset + total));
@@ -425,9 +462,35 @@ public sealed class WindowsX64CodeGenerator
         bool emitMicrotaskDrain,
         IReadOnlyList<string> envFields,
         IReadOnlyDictionary<string, NumType> envValueTypes,
-        IReadOnlyDictionary<string, string> protoSlotByClass)
+        IReadOnlyDictionary<string, string> protoSlotByClass,
+        IReadOnlyDictionary<string, AllocLayout> envFieldLayouts)
     {
         public List<ExternCallSite> ExternCallSites { get; } = [];
+
+        public IReadOnlyDictionary<string, AllocLayout> SlotLayoutsSnapshot => _slotLayouts;
+
+        public IReadOnlyDictionary<string, AllocLayout> RegLayoutsSnapshot => _regLayouts;
+
+        /// <summary>Register → env field for LoadMember cell loads (post heap
+        /// transform), used to harvest cell value layouts from stores.</summary>
+        public Dictionary<string, string> CellRegisters { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Pre-emission analysis pass: slot allocation and type/layout
+        /// inference only, so the module-level harvest can seed env-cell layouts.</summary>
+        public void AnalyseLayouts()
+        {
+            AllocateSlots();
+            ScanLoadVariableSources();
+            SeedThisLayout();
+            InferTypes();
+            CellRegisters.Clear();
+            foreach (IrInstruction instruction in function.AllInstructions)
+            {
+                if (instruction.Opcode == IrOpcode.LoadMember && instruction.Result is not null
+                    && instruction.Name is { } fieldName && fieldName.Contains('@'))
+                    CellRegisters[instruction.Result] = fieldName;
+            }
+        }
 
         public List<(int DispPos, int BlobIndex)> StringFixups { get; } = [];
 
@@ -852,6 +915,8 @@ public sealed class WindowsX64CodeGenerator
                                 };
                                 if (envValueTypes.TryGetValue(instruction.Name, out var cellValueType))
                                     cellLayout.FieldTypes["value"] = cellValueType;
+                                if (envFieldLayouts.TryGetValue(instruction.Name, out var cellValueLayout))
+                                    cellLayout.FieldLayouts["value"] = cellValueLayout;
                                 _regLayouts[instruction.Result] = cellLayout;
                             }
                             break;
@@ -2519,8 +2584,10 @@ public sealed class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(R8, Rdx, 0);
             EmitRegReg(0x01, Rcx, R8);
             EmitMovRegFromMem(Rax, resultOffset);
-            EmitMovMemDispFromReg(0, Rax, Rcx);
-            EmitMovMemDispFromReg(8, Rax, Rcx);
+            EmitMovMemDispFromReg(0, Rax, Rcx);          // [0] = char count
+            EmitRegReg(0x89, Rdx, Rcx);                  // mov rdx, rcx
+            EmitRegReg(0x01, Rdx, Rdx);                  // rdx = chars*2 (byte length)
+            EmitMovMemDispFromReg(8, Rax, Rdx);
 
             // Copy left bytes: rsi = left+16, rdi = dst+16, rcx = lenL*2 (DF=0 by ABI).
             EmitMovRegFromMem(Rsi, concatL);
@@ -3213,6 +3280,42 @@ public sealed class WindowsX64CodeGenerator
             {
                 EmitLeaString(Rax, internStringBlob("undefined"));
                 EmitMovMemFromReg(destSlot, Rax);
+                return;
+            }
+            // Runtime-layout recovery: values that lost their static string
+            // layout (await continuations, catch bindings, captured vars)
+            // pass through when actually string-shaped. Unknown-typed operands
+            // only: typed numerics must never be dereferenced as pointers.
+            if (OperandType(operand) == NumType.Unknown)
+            {
+                string notStrLabel = NewLocalLabel("tostr-notstring");
+                string shapeDoneLabel = NewLocalLabel("tostr-shaped");
+                LoadIntOperand(operand, Rax, OperationName(instruction));
+                EmitJumpIfNotStringShaped(notStrLabel);
+                EmitMovMemFromReg(destSlot, Rax);
+                EmitJmp(shapeDoneLabel);
+                MarkLocalLabel(notStrLabel);
+                if (OperandType(operand) == NumType.Bool)
+                {
+                    string falseLabel = NewLocalLabel("tostr-false");
+                    string boolDoneLabel = NewLocalLabel("tostr-bool-done");
+                    EmitRegReg(0x85, Rax, Rax);
+                    EmitJccLocal(0x4, falseLabel);          // je false
+                    EmitLeaString(Rax, internStringBlob("true"));
+                    EmitMovMemFromReg(destSlot, Rax);
+                    EmitJmp(boolDoneLabel);
+                    MarkLocalLabel(falseLabel);
+                    EmitLeaString(Rax, internStringBlob("false"));
+                    EmitMovMemFromReg(destSlot, Rax);
+                    MarkLocalLabel(boolDoneLabel);
+                    EmitJmp(shapeDoneLabel);
+                }
+                if (IsFloatOperand(operand))
+                    EmitFormatDoubleToBuffer(operand);
+                else
+                    EmitFormatInt64ToBuffer(operand);
+                EmitAsciiBufferToRuntimeString(destSlot);
+                MarkLocalLabel(shapeDoneLabel);
                 return;
             }
             if (OperandType(operand) == NumType.Bool)

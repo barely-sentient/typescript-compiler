@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 55,
-  "updatedAt": "2026-12-13T00:18:17.4581624+00:00",
+  "revision": 56,
+  "updatedAt": "2026-12-13T01:12:05.5020919+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -839,6 +839,10 @@
             {
               "id": "TR-034-E",
               "description": "fs.promises readFile returns a promise whose then callback receives the file contents when executed"
+            },
+            {
+              "id": "TR-034-F",
+              "description": "Awaited continuations run after synchronous code (microtask deferral of settled promises) when executed"
             }
           ],
           "verificationMode": "automated",
