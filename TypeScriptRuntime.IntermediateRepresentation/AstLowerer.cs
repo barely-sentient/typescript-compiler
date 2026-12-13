@@ -153,6 +153,7 @@ internal sealed class AstLowerer
             MethodPropertyNode m => m.IsAsync || m.IsGenerator,
             MemberExpressionNode { PropertyName: "then" or "catch" or "finally" } => true,
             MemberExpressionNode { PropertyName: "nextTick" } => true,
+            MemberExpressionNode { PropertyName: "createReadStream" } => true,
             IdentifierNode id => BuiltinModuleOf(id) == "Promise"
                 || id.Name is "setTimeout" or "setInterval" or "clearTimeout" or "clearInterval",
             _ => false,
@@ -3850,6 +3851,8 @@ internal sealed class AstLowerer
                 return EmitConstantOperand(IrConstant.String("\"x64\""));
             if (BuiltinModuleOf(oid) == "console" && prop == "log")
                 return LowerConsoleLogCall(call);
+            if (BuiltinModuleOf(oid) == "console" && prop == "error")
+                return LowerConsoleLogCall(call, stderr: true);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -3859,6 +3862,13 @@ internal sealed class AstLowerer
                 return EmitFsSpecialCall("$nodeProcessExit", code);
             }
         }
+
+        // process.stdout.write / process.stderr.write (TR-046).
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, PropertyName: "write",
+                Object: MemberExpressionNode { IsComputed: false, Object: IdentifierNode procId2 } stdioMember }
+            && stdioMember.PropertyName is "stdout" or "stderr"
+            && BuiltinModuleOf(procId2) == "process")
+            return LowerStdioWrite(call, stderr: stdioMember.PropertyName == "stderr");
 
         // Ambient fs surface (TR-023): sync forms, fs.promises forms, callback readFile.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } fsCallee && fsCallee.PropertyName is { } fsProp)
@@ -4120,11 +4130,11 @@ internal sealed class AstLowerer
         return EmitFsSpecialCall("$nodeBufferAlloc", LowerExpression(call.Arguments[0]));
     }
 
-    private IrOperand LowerConsoleLogCall(CallExpressionNode call)
+    private IrOperand LowerConsoleLogCall(CallExpressionNode call, bool stderr = false)
     {
         if (call.Arguments.Any(a => a is SpreadElementNode))
             throw new IrLoweringException(call,
-                "console.log with spread arguments is not supported in this slice (TR-022)");
+                $"console.{(stderr ? "error" : "log")} with spread arguments is not supported in this slice (TR-022)");
         var arguments = new List<IrArgument>();
         foreach (AstNode node in call.Arguments)
             arguments.Add(new IrArgument(LowerExpression(node)));
@@ -4134,10 +4144,27 @@ internal sealed class AstLowerer
         _builder.Emit(new IrInstruction
         {
             Opcode = IrOpcode.Call, Result = result,
-            Left = IrOperand.Function("$nodeConsoleLog"),
+            Left = IrOperand.Function(stderr ? "$nodeConsoleError" : "$nodeConsoleLog"),
             Arguments = arguments,
         });
         return IrOperand.Register(result);
+    }
+
+    /// <summary>process.stdout.write / process.stderr.write (TR-046): raw
+    /// string to the standard handle, no added newline, returns true.</summary>
+    private IrOperand LowerStdioWrite(CallExpressionNode call, bool stderr)
+    {
+        string api = stderr ? "process.stderr.write" : "process.stdout.write";
+        RequireArgumentCount(call, 1, 2, api);
+        if (call.Arguments.Count == 2 && call.Arguments[1] is not LiteralNode { LiteralKind: LiteralKind.Null })
+        {
+            string? inner = StringLiteralInner(call.Arguments[1]);
+            if (inner is null || NormalizeBufferEncoding(inner) != "utf8")
+                throw new IrLoweringException(call,
+                    $"{api} requires a string literal 'utf8' encoding argument in this slice (TR-046).");
+        }
+        IrOperand data = LowerExpression(call.Arguments[0]);
+        return EmitFsSpecialCall(stderr ? "$nodeStderrWrite" : "$nodeStdoutWrite", data);
     }
 
     private IrOperand LowerPathCall(CallExpressionNode call, string prop) => prop switch
@@ -4176,6 +4203,7 @@ internal sealed class AstLowerer
             $"os.{imported} is not supported in this runtime slice (TR-022 supports platform/arch)."),
         ("path", _) => LowerPathCall(call, imported),
         ("console", "log") => LowerConsoleLogCall(call),
+        ("console", "error") => LowerConsoleLogCall(call, stderr: true),
         ("console", _) => throw new IrLoweringException(call,
             $"console.{imported} is not supported in this runtime slice (TR-022 supports log)."),
         _ => throw new IrLoweringException(call,
@@ -4234,6 +4262,7 @@ internal sealed class AstLowerer
         "mkdirSync" => LowerFsMkdir(call, "fs.mkdirSync", "$nodeFsMkdir"),
         "rmSync" => LowerFsRm(call, "fs.rmSync", "$nodeFsRm"),
         "appendFile" => LowerFsAppendCallback(call),
+        "createReadStream" => LowerFsCreateReadStream(call),
         "stat" => LowerFsStatCallback(call),
         "readdir" => LowerFsReaddirCallback(call),
         "mkdir" => LowerFsMkdirCallback(call),
@@ -4393,6 +4422,12 @@ internal sealed class AstLowerer
             Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
         });
         return UndefinedOperand();
+    }
+
+    private IrOperand LowerFsCreateReadStream(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 2, "fs.createReadStream");
+        return EmitFsSpecialCall("$nodeFsCreateReadStream", LowerExpression(call.Arguments[0]));
     }
 
     private IrOperand LowerFsStatCallback(CallExpressionNode call)

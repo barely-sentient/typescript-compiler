@@ -1,0 +1,136 @@
+using System.Diagnostics;
+using System.Text;
+using Specman.Testing;
+using TypeScriptRuntime.IntermediateRepresentation;
+using TypeScriptRuntime.Parsing;
+
+namespace TypeScriptRuntime.CodeGeneration.Tests;
+
+/// <summary>Process stdio (TR-046): process.stdout/stderr.write emit exact
+/// strings with no added newline, and console.error goes to stderr while
+/// console.log goes to stdout, in the standalone executable.</summary>
+public class StdioStreamTests
+{
+    private static byte[] EmitPe(string source) =>
+        new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse(source)),
+            "windows");
+
+    [Fact]
+    [SpecificationTest("TR-046-A")]
+    public void ProcessStdoutWriteEmitsExactStringWithoutNewline()
+    {
+        byte[] pe = EmitPe("""process.stdout.write("exact-no-newline");""");
+
+        var (stdout, stderr) = RunExecutableCapturingBoth(pe);
+        Assert.Equal("exact-no-newline", stdout);
+        Assert.Equal("", stderr);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-046-A")]
+    public void ProcessStderrWriteEmitsExactStringWithoutNewline()
+    {
+        byte[] pe = EmitPe("""process.stderr.write("err-exact");""");
+
+        var (stdout, stderr) = RunExecutableCapturingBoth(pe);
+        Assert.Equal("", stdout);
+        Assert.Equal("err-exact", stderr);
+    }
+
+    [Fact]
+    [SpecificationTest("TR-046-B")]
+    public void ConsoleErrorWritesToStderrWhileLogWritesToStdout()
+    {
+        byte[] pe = EmitPe("""console.log("to-stdout"); console.error("to-stderr");""");
+
+        var (stdout, stderr) = RunExecutableCapturingBoth(pe);
+        Assert.Equal("to-stdout\n", stdout);
+        Assert.Equal("to-stderr\n", stderr);
+    }
+
+    // createReadStream is part of the TR-046 description without its own
+    // criterion; these tests guard the basic stream behavior regardless.
+    [Fact]
+    public void CreateReadStreamDeliversDataAndEnd()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-stream-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = data + ".out";
+        try
+        {
+            File.WriteAllText(data, "stream-content-123");
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    fs.createReadStream(\"{data}\")\n" +
+                    $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", chunk); }})\n" +
+                    $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
+                    "    return 1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("stream-content-123|END", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void CreateReadStreamDeliversErrorToErrorHandler()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), $"tsrt-stream-missing-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = missing + ".out";
+        try
+        {
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    const s = fs.createReadStream(\"{missing}\");\n" +
+                    $"    s.on('data', (chunk: string) => {{ fs.writeFileSync(\"{output}\", \"DATA\"); }});\n" +
+                    $"    s.on('error', (e) => {{ fs.writeFileSync(\"{output}\", `${{e.code}},${{e.name}}`); }});\n" +
+                    "    return 1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("ENOENT,Error", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    private static (string Stdout, string Stderr) RunExecutableCapturingBoth(byte[] bytes)
+    {
+        Assert.True(OperatingSystem.IsWindows());
+        string path = Path.Combine(Path.GetTempPath(), $"tsrt-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(process);
+            using var outStream = new MemoryStream();
+            process.StandardOutput.BaseStream.CopyTo(outStream);
+            using var errStream = new MemoryStream();
+            process.StandardError.BaseStream.CopyTo(errStream);
+            Assert.True(process.WaitForExit(10000), "executable did not exit within 10 seconds");
+            Assert.Equal(0, process.ExitCode);
+            return (Encoding.UTF8.GetString(outStream.ToArray()), Encoding.UTF8.GetString(errStream.ToArray()));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+}
