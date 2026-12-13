@@ -737,6 +737,22 @@ public class PromiseRuntimeTests
         Assert.NotEqual(0, exitCode);
     }
 
+    [Fact]
+    [SpecificationTest("TR-048-C")]
+    public void MultipleUnhandledRejectionsAreEachReportedInExecutable()
+    {
+        byte[] pe = new CompilerDriver().EmitExecutable(
+            new IrLoweringPipeline().Lower(AstParser.Parse(
+                "Promise.reject(new Error(\"first-boom\"));\n" +
+                "Promise.reject(new Error(\"second-boom\"));")),
+            "windows");
+
+        var (stdout, stderr, exitCode) = RunExecutableCapturingBoth(pe);
+        Assert.Contains("first-boom", stderr);
+        Assert.Contains("second-boom", stderr);
+        Assert.NotEqual(0, exitCode);
+    }
+
     private static (string Stdout, string Stderr, int ExitCode) RunExecutableCapturingBoth(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());

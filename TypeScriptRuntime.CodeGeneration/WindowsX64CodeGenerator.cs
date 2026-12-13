@@ -8819,12 +8819,9 @@ public sealed class WindowsX64CodeGenerator
             string finishLabel = NewLocalLabel("unhandled-finish");
             int strSlot = SlotOffset("$strArg");
             int valueSlot = ArrTmpSlot;
-            EmitLeaString(Rax, 0);
-            EmitMovRegFromMemDisp(Rcx, Rax, 136); // already reported?
-            EmitRegReg(0x85, Rcx, Rcx);
-            EmitJccNotEqual(doneLabel);
-            EmitMovRegImm64(Rcx, 1);
-            EmitMovMemDispFromReg(136, Rax, Rcx);
+            // No once-per-process flag (P3.12): each reported promise is
+            // marked handled below, so later drains in the same process
+            // (in-process hosts calling repeatedly) rescan correctly.
             EmitXor32(Rax);
             EmitMovMemFromReg(PromStateSlot, Rax); // found = 0
             EmitLeaString(Rax, 0);
@@ -8846,6 +8843,9 @@ public sealed class WindowsX64CodeGenerator
             EmitMovMemFromReg(valueSlot, Rcx);
             EmitMovRegImm64(Rax, 1);
             EmitMovMemFromReg(PromStateSlot, Rax); // found = 1
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovRegImm64(Rcx, 1);
+            EmitMovMemDispFromReg(48, Rax, Rcx); // handled = reported (scan once per promise)
             EmitLeaString(Rax, internStringBlob("UnhandledPromiseRejection: "));
             EmitMovMemFromReg(strSlot, Rax);
             EmitWriteStderrUtf16(strSlot);
