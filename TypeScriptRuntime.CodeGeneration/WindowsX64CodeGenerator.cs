@@ -68,8 +68,9 @@ public sealed class WindowsX64CodeGenerator
 {
     /// <summary>Size of the trailing state blob: handler head, thrown value, microtask
     /// queue head/tail, call depth, draining flag, cached argv array, global
-    /// environment pointer (TR-026/TR-036), arena base/offset/capacity/temp.</summary>
-    public const int HandlerBlobSize = 96;
+    /// environment pointer (TR-026/TR-036), arena base/offset/capacity/temp,
+    /// nextTick queue head/tail, timer list head and next timer id (TR-045).</summary>
+    public const int HandlerBlobSize = 128;
 
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
@@ -151,6 +152,10 @@ public sealed class WindowsX64CodeGenerator
             .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: { } n }
                 && n.StartsWith("$promise", StringComparison.Ordinal)
                 || i.Opcode == IrOpcode.Unary && i.Name == "await");
+        // Timers/nextTick (TR-045) drive the event-loop drain at the epilogue.
+        bool moduleUsesTimers = module.Functions
+            .SelectMany(f => f.AllInstructions)
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" });
         // Canonical heap-environment field list (TR-036): every captured/global
         // slot name appearing in member accesses or env allocations, sorted.
         var envFieldSet = new SortedSet<string>(StringComparer.Ordinal);
@@ -192,7 +197,7 @@ public sealed class WindowsX64CodeGenerator
         var envFieldLayouts = new Dictionary<string, AllocLayout>(StringComparer.Ordinal);
         var compilers = module.Functions.Select(function => new FunctionCompiler(
             function, returnTypes, externBindings, _importExternCalls, _binder, classLayouts,
-            thisLayoutsByFunction, InternString, moduleUsesPromises, envFields, envValueTypes, protoSlotByClass,
+            thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers, moduleUsesTimers, envFields, envValueTypes, protoSlotByClass,
             envFieldLayouts)).ToList();
         foreach (var analysing in compilers) analysing.AnalyseLayouts();
         void HarvestLayout(string slot, AllocLayout layout)
@@ -309,6 +314,7 @@ public sealed class WindowsX64CodeGenerator
             if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
             if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
             if (target.StartsWith("$nodeBuffer", StringComparison.Ordinal)) { Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); continue; } // Buffer conversions (TR-043)
+            if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
             {
                 Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); Bind("strtod");
@@ -468,6 +474,7 @@ public sealed class WindowsX64CodeGenerator
         Dictionary<string, AllocLayout> thisLayoutsByFunction,
         Func<string, int> internStringBlob,
         bool emitMicrotaskDrain,
+        bool emitEventLoop,
         IReadOnlyList<string> envFields,
         IReadOnlyDictionary<string, NumType> envValueTypes,
         IReadOnlyDictionary<string, string> protoSlotByClass,
@@ -1572,7 +1579,8 @@ public sealed class WindowsX64CodeGenerator
             Emit(0x48, 0x83, 0x78, 0x28, 0x00);      // cmp qword [rax+40], 0 (draining)
             EmitJccNotEqual(skipLabel);
             Emit(0x48, 0xC7, 0x40, 0x28); EmitInt32(1); // draining = 1
-            EmitDrainMicrotasks();
+            if (emitEventLoop) EmitDrainEventLoop();
+            else EmitDrainMicrotasks();
             EmitLeaString(Rax, 0);
             Emit(0x48, 0xC7, 0x40, 0x28); EmitInt32(0); // draining = 0
             MarkLocalLabel(skipLabel);
@@ -7560,6 +7568,401 @@ public sealed class WindowsX64CodeGenerator
             MarkLocalLabel(doneLabel);
         }
 
+        // ---------- timers and event loop (TR-045) ----------
+        // Blob: +96 nextTick head, +104 tail, +112 timer list head (sorted
+        // by expiry), +120 next timer id. Timer/task object: +0 id, +8
+        // expiry tick, +16 callback closure, +24 period ms (0 = one-shot;
+        // nextTick tasks leave id/expiry/period meaningless), +32 next,
+        // +40 argc (<=4), +48.. args. The epilogue event loop drains
+        // nextTick, then microtasks, then fires due timers (sleeping until
+        // the earliest expiry), looping until all queues are empty.
+
+        private void EmitTimerCall(IrInstruction instruction, string target)
+        {
+            switch (target)
+            {
+                case "$nodeSetTimeout": EmitTimerSchedule(instruction, isInterval: false); break;
+                case "$nodeSetInterval": EmitTimerSchedule(instruction, isInterval: true); break;
+                case "$nodeClearTimeout": EmitClearTimer(instruction); break;
+                case "$nodeProcessNextTick": EmitNextTick(instruction); break;
+                default: throw Unsupported(target, instruction);
+            }
+        }
+
+        private void EmitTimerInsertSorted(int taskSlot)
+        {
+            string loopLabel = NewLocalLabel("timer-ins-loop");
+            string insertLabel = NewLocalLabel("timer-ins-before");
+            string insertHeadLabel = NewLocalLabel("timer-ins-head");
+            string appendLabel = NewLocalLabel("timer-ins-append");
+            string doneLabel = NewLocalLabel("timer-ins-done");
+            EmitXor32(Rax);
+            EmitMovMemFromReg(PromNextSlot, Rax);   // prev = 0
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 112);
+            EmitMovMemFromReg(PromCurSlot, Rcx);    // cur = head
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(appendLabel);
+            EmitMovRegFromMem(Rax, taskSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 8);     // new expiry
+            EmitMovRegFromMem(Rcx, PromCurSlot);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 8);     // cur expiry
+            EmitRegReg(0x39, Rax, Rcx);
+            EmitJccLocal(0x2, insertLabel);         // jb insert (new < cur)
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovMemFromReg(PromNextSlot, Rax);   // prev = cur
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 32);
+            EmitMovMemFromReg(PromCurSlot, Rax);    // cur = cur.next
+            EmitJmp(loopLabel);
+            MarkLocalLabel(insertLabel);
+            EmitMovRegFromMem(Rax, taskSlot);
+            EmitMovRegFromMem(Rcx, PromCurSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);    // task.next = cur
+            EmitMovRegFromMem(Rax, PromNextSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(insertHeadLabel);
+            EmitMovRegFromMem(Rcx, taskSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);    // prev.next = task
+            EmitJmp(doneLabel);
+            MarkLocalLabel(appendLabel);
+            EmitMovRegFromMem(Rax, taskSlot);
+            EmitXor32(Rcx);
+            EmitMovMemDispFromReg(32, Rax, Rcx);    // task.next = 0
+            EmitMovRegFromMem(Rax, PromNextSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(insertHeadLabel);
+            EmitMovRegFromMem(Rcx, taskSlot);
+            EmitMovMemDispFromReg(32, Rax, Rcx);    // prev.next = task
+            EmitJmp(doneLabel);
+            MarkLocalLabel(insertHeadLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, taskSlot);
+            EmitMovMemDispFromReg(112, Rax, Rcx);   // head = task
+            MarkLocalLabel(doneLabel);
+        }
+
+        private void EmitTimerSchedule(IrInstruction instruction, bool isInterval)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count < 1) throw Unsupported(instruction);
+            int resultSlot = SlotOffset(instruction.Result);
+            int delaySlot = SlotOffset("$fsSize");
+            int expirySlot = ArrTmpSlot;
+            int idSlot = StrNumSlot;
+            string okLabel = NewLocalLabel("timer-delay-ok");
+            // delay (default 0, clamped >= 0)
+            if (instruction.Arguments.Count >= 2)
+                LoadIntConverted(instruction.Arguments[1].Operand, Rax, OperationName(instruction));
+            else
+                EmitXor32(Rax);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0xD, okLabel); // jge ok
+            EmitXor32(Rax);
+            MarkLocalLabel(okLabel);
+            EmitMovMemFromReg(delaySlot, Rax);
+            // expiry = GetTickCount64() + delay
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetTickCount64");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovRegFromMem(Rcx, delaySlot);
+            EmitRegReg(0x01, Rax, Rcx); // rax = now + delay
+            EmitMovMemFromReg(expirySlot, Rax);
+            // task object into $mtTask
+            EmitAllocRaw(0, 0, 88);
+            EmitMovMemFromReg(MtTaskSlot, Rax);
+            // id = ++blob.nextId (+120)
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 120);
+            Emit(0x48, 0xFF, 0xC1); // inc rcx
+            EmitMovMemDispFromReg(120, Rax, Rcx);
+            EmitMovMemFromReg(idSlot, Rcx);
+            EmitMovRegFromMem(Rax, MtTaskSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx); // id
+            EmitMovRegFromMem(Rcx, expirySlot);
+            EmitMovMemDispFromReg(8, Rax, Rcx); // expiry
+            LoadIntOperand(instruction.Arguments[0].Operand, Rcx, OperationName(instruction));
+            EmitMovMemDispFromReg(16, Rax, Rcx); // callback
+            if (isInterval)
+            {
+                EmitMovRegFromMem(Rcx, delaySlot);
+                EmitMovMemDispFromReg(24, Rax, Rcx); // period = delay
+            }
+            int stored = Math.Min(Math.Max(instruction.Arguments.Count - 2, 0), 4);
+            EmitMovRegImm64(Rcx, stored);
+            EmitMovMemDispFromReg(40, Rax, Rcx); // argc
+            for (int i = 0; i < stored; i++)
+            {
+                LoadIntOperand(instruction.Arguments[2 + i].Operand, Rcx, OperationName(instruction));
+                EmitMovMemDispFromReg(48 + i * 8, Rax, Rcx);
+            }
+            EmitTimerInsertSorted(MtTaskSlot);
+            EmitMovRegFromMem(Rax, idSlot);
+            EmitMovMemFromReg(resultSlot, Rax);
+        }
+
+        private void EmitClearTimer(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            string loopLabel = NewLocalLabel("timer-clear-loop");
+            string foundLabel = NewLocalLabel("timer-clear-found");
+            string foundHeadLabel = NewLocalLabel("timer-clear-head");
+            string doneLabel = NewLocalLabel("timer-clear-done");
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, OperationName(instruction));
+            EmitMovMemFromReg(SlotOffset("$fsSize"), Rax); // wanted id
+            EmitXor32(Rax);
+            EmitMovMemFromReg(PromNextSlot, Rax); // prev = 0
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 112);
+            EmitMovMemFromReg(PromCurSlot, Rcx);
+            MarkLocalLabel(loopLabel);
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(doneLabel);
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);   // cur.id
+            EmitMovRegFromMem(Rdx, SlotOffset("$fsSize"));
+            EmitRegReg(0x39, Rcx, Rdx);
+            EmitJccEqualLocal(foundLabel);        // je found
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovMemFromReg(PromNextSlot, Rax); // prev = cur
+            EmitMovRegFromMem(Rax, PromCurSlot);
+            EmitMovRegFromMemDisp(Rax, Rax, 32);
+            EmitMovMemFromReg(PromCurSlot, Rax);  // cur = cur.next
+            EmitJmp(loopLabel);
+            MarkLocalLabel(foundLabel);
+            EmitMovRegFromMem(Rcx, PromCurSlot);
+            EmitMovRegFromMemDisp(Rcx, Rcx, 32);  // rcx = cur.next
+            EmitMovRegFromMem(Rax, PromNextSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccEqualLocal(foundHeadLabel);
+            EmitMovMemDispFromReg(32, Rax, Rcx);  // prev.next = cur.next
+            EmitJmp(doneLabel);
+            MarkLocalLabel(foundHeadLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(112, Rax, Rcx); // head = cur.next
+            MarkLocalLabel(doneLabel);
+            if (instruction.Result is not null)
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        private void EmitNextTick(IrInstruction instruction)
+        {
+            if (instruction.Arguments.Count < 1) throw Unsupported(instruction);
+            int stored = Math.Min(instruction.Arguments.Count - 1, 4);
+            EmitAllocRaw(0, 0, 80);
+            EmitMovMemFromReg(MtTaskSlot, Rax);
+            LoadIntOperand(instruction.Arguments[0].Operand, Rcx, OperationName(instruction));
+            EmitMovMemDispFromReg(16, Rax, Rcx); // callback
+            EmitMovRegImm64(Rcx, stored);
+            EmitMovMemDispFromReg(40, Rax, Rcx); // argc
+            for (int i = 0; i < stored; i++)
+            {
+                LoadIntOperand(instruction.Arguments[1 + i].Operand, Rcx, OperationName(instruction));
+                EmitMovMemDispFromReg(48 + i * 8, Rax, Rcx);
+            }
+            string linkTailLabel = NewLocalLabel("nt-link-tail");
+            string setTailLabel = NewLocalLabel("nt-set-tail");
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 104); // tail
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(linkTailLabel);
+            EmitMovRegFromMem(Rdx, MtTaskSlot);
+            EmitMovMemDispFromReg(96, Rax, Rdx);  // head = task
+            EmitJmp(setTailLabel);
+            MarkLocalLabel(linkTailLabel);
+            EmitMovRegFromMem(Rdx, MtTaskSlot);
+            EmitMovMemDispFromReg(24, Rcx, Rdx);  // tail.next = task
+            MarkLocalLabel(setTailLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rdx, MtTaskSlot);
+            EmitMovMemDispFromReg(104, Rax, Rdx); // tail = task
+            if (instruction.Result is not null)
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            }
+        }
+
+        /// <summary>Invoke the callback of the task in $mtTask (closure at
+        /// +16, up to 4 stored args at +48..) under a handler record whose
+        /// catch swallows (uncaught timer exceptions end the loop turn).</summary>
+        private void EmitInvokeTimerCallback()
+        {
+            int recSlot = SlotOffset("$mtRec");
+            string catchLabel = NewLocalLabel("timer-catch");
+            string afterLabel = NewLocalLabel("timer-after");
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 0);
+            EmitMovMemFromReg(recSlot, Rcx);
+            EmitLeaBlock(Rax, catchLabel);
+            EmitMovMemFromReg(SlotOffset("$mtRec#addr"), Rax);
+            EmitMovMemFromReg(SlotOffset("$mtRec#rbp"), Rbp);
+            EmitMovMemFromReg(SlotOffset("$mtRec#rsp"), Rsp);
+            EmitLeaRegRspDisp(Rax, SlotOffset("$mtExc"));
+            EmitLeaRegRspDisp(Rdx, recSlot);
+            EmitMovMemDispFromReg(32, Rdx, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 32);
+            EmitLeaRegRspDisp(Rdx, recSlot);
+            EmitMovMemDispFromReg(40, Rdx, Rcx);
+            EmitLeaString(Rax, 0);
+            EmitLeaRegRspDisp(Rdx, recSlot);
+            EmitMovMemDispFromReg(0, Rax, Rdx); // head = record
+            // load args first (rax = task), then closure code/env
+            EmitMovRegFromMem(Rax, MtTaskSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 48);
+            EmitMovRegFromMemDisp(Rdx, Rax, 56);
+            EmitMovRegFromMemDisp(R8, Rax, 64);
+            EmitMovRegFromMemDisp(R9, Rax, 72);
+            EmitMovRegFromMemDisp(Rsi, Rax, 16);
+            // Bound promise settlers (header 3,3) passed as callbacks settle
+            // their promise with undefined instead of being called (TR-045).
+            {
+                string notSettlerLabel = NewLocalLabel("timer-notsettler");
+                string settlerResolveLabel = NewLocalLabel("timer-settler-resolve");
+                string settlerDoneLabel = NewLocalLabel("timer-settler-done");
+                // (r11/r10 scratch: rcx/rdx/r8/r9 already hold callback args)
+                EmitMovRegFromMemDisp(R11, Rsi, 0);
+                EmitMovRegImm64(R10, 3);
+                EmitRegReg(0x39, R11, R10);
+                EmitJccLocal(0x5, notSettlerLabel); // jne notSettler
+                EmitMovRegFromMemDisp(R11, Rsi, 8);
+                EmitRegReg(0x39, R11, R10);
+                EmitJccLocal(0x5, notSettlerLabel); // jne notSettler
+                EmitMovRegFromMemDisp(Rcx, Rsi, 16);
+                EmitMovMemFromReg(PromPtrSlot, Rcx);
+                EmitMovRegFromMemDisp(Rcx, Rsi, 24);
+                EmitMovMemFromReg(PromStateSlot, Rcx);
+                EmitXor32(Rax);
+                EmitMovMemFromReg(PromValueSlot, Rax); // undefined value
+                EmitMovRegFromMem(Rax, PromStateSlot);
+                EmitMovRegImm64(Rdx, 1);
+                EmitRegReg(0x39, Rax, Rdx);
+                EmitJccEqualLocal(settlerResolveLabel);
+                EmitSettlePromise(2);
+                EmitJmp(settlerDoneLabel);
+                MarkLocalLabel(settlerResolveLabel);
+                EmitResolvePromise();
+                MarkLocalLabel(settlerDoneLabel);
+                EmitLeaString(Rax, 0);
+                EmitMovRegFromMem(Rcx, recSlot);
+                EmitMovMemDispFromReg(0, Rax, Rcx); // head = record.prev
+                EmitJmp(afterLabel);
+                MarkLocalLabel(notSettlerLabel);
+            }
+            EmitMovRegFromMemDisp(R10, Rsi, 24);
+            EmitMovRegFromMemDisp(Rax, Rsi, 16);
+            EmitSubRsp(32);
+            Emit(0xFF, 0xD0); // call rax
+            EmitAddRsp(32);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, recSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx); // head = record.prev
+            EmitJmp(afterLabel);
+            MarkLocalLabel(catchLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, recSlot);
+            EmitMovMemDispFromReg(0, Rax, Rcx);
+            MarkLocalLabel(afterLabel);
+        }
+
+        /// <summary>Event-loop drain (TR-045): nextTick queue, then
+        /// microtasks, then the earliest due timer (sleeping until its
+        /// expiry), looping until every queue is empty.</summary>
+        private void EmitDrainEventLoop()
+        {
+            string loopLabel = NewLocalLabel("ev-loop");
+            string ntLabel = NewLocalLabel("ev-nt");
+            string ntLoopLabel = NewLocalLabel("ev-ntloop");
+            string ntTailOkLabel = NewLocalLabel("ev-nt-tailok");
+            string ntAfterTailLabel = NewLocalLabel("ev-nt-aftertail");
+            string mtLabel = NewLocalLabel("ev-mt");
+            string fireLabel = NewLocalLabel("ev-fire");
+            string fireInvokeLabel = NewLocalLabel("ev-fireinvoke");
+            string sleepLabel = NewLocalLabel("ev-sleep");
+            string doneLabel = NewLocalLabel("ev-done");
+            int nowSlot = SlotOffset("$fsSize");
+            MarkLocalLabel(loopLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 96);   // nextTick head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(ntLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 16);   // microtask head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(mtLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 112);  // timer head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccEqualLocal(doneLabel);
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetTickCount64");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitMovMemFromReg(nowSlot, Rax);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 112);
+            EmitMovRegFromMemDisp(Rax, Rcx, 8);    // head.expiry
+            EmitMovRegFromMem(Rdx, nowSlot);
+            EmitRegReg(0x39, Rax, Rdx);            // cmp expiry, now
+            EmitJccLocal(0x7, sleepLabel);         // ja sleep (not due yet)
+            MarkLocalLabel(fireLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 112);
+            EmitMovMemFromReg(MtTaskSlot, Rcx);    // pop head timer
+            EmitMovRegFromMemDisp(Rdx, Rcx, 32);
+            EmitMovMemDispFromReg(112, Rax, Rdx);
+            // interval? reschedule at now + period before invoking
+            EmitMovRegFromMem(Rax, MtTaskSlot);
+            EmitMovRegFromMemDisp(Rcx, Rax, 24);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccEqualLocal(fireInvokeLabel);    // je invoke (one-shot)
+            EmitMovRegFromMem(Rdx, nowSlot);
+            EmitRegReg(0x01, Rcx, Rdx);            // rcx = period + now
+            EmitMovMemDispFromReg(8, Rax, Rcx);    // task.expiry = rcx (rax = task)
+            EmitTimerInsertSorted(MtTaskSlot);
+            MarkLocalLabel(fireInvokeLabel);
+            EmitInvokeTimerCallback();
+            EmitJmp(loopLabel);
+            MarkLocalLabel(sleepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 112);
+            EmitMovRegFromMemDisp(Rax, Rcx, 8);    // head.expiry
+            EmitMovRegFromMem(Rdx, nowSlot);
+            EmitRegReg(0x29, Rax, Rdx);            // sub rax, rdx (wait)
+            EmitRegReg(0x89, Rcx, Rax);            // mov rcx, rax (Sleep(ms))
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("Sleep");
+            Emit(0x48, 0x83, 0xC4, 0x20);
+            EmitJmp(loopLabel);
+            MarkLocalLabel(ntLabel);
+            MarkLocalLabel(ntLoopLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 96);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccEqualLocal(loopLabel);
+            EmitMovMemFromReg(MtTaskSlot, Rcx);
+            EmitMovRegFromMemDisp(Rdx, Rcx, 24);   // next
+            EmitLeaString(Rax, 0);
+            EmitMovMemDispFromReg(96, Rax, Rdx);   // head = next
+            EmitRegReg(0x85, Rdx, Rdx);
+            EmitJccNotEqual(ntTailOkLabel);
+            EmitMovMemDispFromReg(104, Rax, Rdx);  // tail = 0
+            EmitJmp(ntAfterTailLabel);
+            MarkLocalLabel(ntTailOkLabel);
+            MarkLocalLabel(ntAfterTailLabel);
+            EmitInvokeTimerCallback();
+            EmitJmp(ntLoopLabel);
+            MarkLocalLabel(mtLabel);
+            EmitDrainMicrotasks();
+            EmitJmp(loopLabel);
+            MarkLocalLabel(doneLabel);
+        }
+
         private void EmitCall(IrInstruction instruction)
         {
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeConsoleLog" })
@@ -7580,7 +7983,8 @@ public sealed class WindowsX64CodeGenerator
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } processTarget }
-                && (processTarget.StartsWith("$nodeProcess", StringComparison.Ordinal)
+                && ((processTarget.StartsWith("$nodeProcess", StringComparison.Ordinal)
+                        && processTarget != "$nodeProcessNextTick")
                     || processTarget.StartsWith("$nodeEnv", StringComparison.Ordinal)))
             {
                 EmitProcessCall(instruction, processTarget);
@@ -7618,6 +8022,12 @@ public sealed class WindowsX64CodeGenerator
                     EmitXor32(Rax);
                     EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 }
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } timerTarget }
+                && timerTarget is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick")
+            {
+                EmitTimerCall(instruction, timerTarget);
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } bufferTarget }

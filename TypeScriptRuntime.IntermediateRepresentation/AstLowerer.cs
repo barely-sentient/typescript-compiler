@@ -152,7 +152,9 @@ internal sealed class AstLowerer
             MethodDefinitionNode m => m.IsAsync || m.IsGenerator,
             MethodPropertyNode m => m.IsAsync || m.IsGenerator,
             MemberExpressionNode { PropertyName: "then" or "catch" or "finally" } => true,
-            IdentifierNode id => BuiltinModuleOf(id) == "Promise",
+            MemberExpressionNode { PropertyName: "nextTick" } => true,
+            IdentifierNode id => BuiltinModuleOf(id) == "Promise"
+                || id.Name is "setTimeout" or "setInterval" or "clearTimeout" or "clearInterval",
             _ => false,
         };
         return found || node.Children.Any(AstUsesPromises);
@@ -3882,6 +3884,25 @@ internal sealed class AstLowerer
             && bufferMember.PropertyName is { } bufferProp && BuiltinModuleOf(bufferId) == "Buffer")
             return LowerBufferCall(call, bufferProp);
 
+        // Timers and process.nextTick (TR-045): ambient setTimeout/setInterval/
+        // clearTimeout/clearInterval and process.nextTick schedule callbacks
+        // on the event-loop queues drained at the epilogue.
+        if (!isNew && call.Callee is IdentifierNode timerId && IsAmbient(timerId, timerId.Name)
+            && timerId.Name is "setTimeout" or "setInterval")
+            return LowerTimerSchedule(call, target: timerId.Name == "setInterval" ? "$nodeSetInterval" : "$nodeSetTimeout");
+        if (!isNew && call.Callee is IdentifierNode clearId && IsAmbient(clearId, clearId.Name)
+            && clearId.Name is "clearTimeout" or "clearInterval")
+        {
+            RequireArgumentCount(call, 0, 1, clearId.Name);
+            IrOperand id = call.Arguments.Count == 1
+                ? LowerExpression(call.Arguments[0])
+                : EmitConstantOperand(IrConstant.Numeric("0"));
+            return EmitFsSpecialCall("$nodeClearTimeout", id);
+        }
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, PropertyName: "nextTick", Object: IdentifierNode procId } nextTickMember
+            && BuiltinModuleOf(procId) == "process")
+            return LowerProcessNextTick(call);
+
         // Named builtin imports called directly (TR-025).
         if (!isNew && call.Callee is IdentifierNode namedId
             && TryNamedBuiltinImport(namedId, out string namedModule, out string namedImported))
@@ -4269,6 +4290,42 @@ internal sealed class AstLowerer
         return false;
     }
 
+    // ---------- timers and process.nextTick (TR-045) ----------
+
+    private IrOperand LowerTimerSchedule(CallExpressionNode call, string target)
+    {
+        if (call.Arguments.Count < 1)
+            throw new IrLoweringException(call, $"{(target == "$nodeSetInterval" ? "setInterval" : "setTimeout")} expects at least a callback argument (TR-045).");
+        if (call.Arguments.Any(a => a is SpreadElementNode))
+            throw new IrLoweringException(call, "Timer spread arguments are not supported (TR-045).");
+        var arguments = new List<IrArgument>();
+        foreach (AstNode argument in call.Arguments)
+            arguments.Add(new IrArgument(LowerExpression(argument)));
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function(target), Arguments = arguments,
+        });
+        return IrOperand.Register(result);
+    }
+
+    private IrOperand LowerProcessNextTick(CallExpressionNode call)
+    {
+        if (call.Arguments.Count < 1)
+            throw new IrLoweringException(call, "process.nextTick expects at least a callback argument (TR-045).");
+        if (call.Arguments.Any(a => a is SpreadElementNode))
+            throw new IrLoweringException(call, "process.nextTick spread arguments are not supported (TR-045).");
+        var arguments = new List<IrArgument>();
+        foreach (AstNode argument in call.Arguments)
+            arguments.Add(new IrArgument(LowerExpression(argument)));
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function("$nodeProcessNextTick"), Arguments = arguments,
+        });
+        return IrOperand.Register(result);
+    }
+
     private IrOperand LowerFsStat(CallExpressionNode call, string api, string special)
     {
         RequireArgumentCount(call, 1, 2, api);
@@ -4598,12 +4655,16 @@ internal sealed class AstLowerer
         string bound = _builder.NewRegister();
         _builder.Emit(new IrInstruction
         {
-            Opcode = IrOpcode.AllocateObject, Result = bound, FieldNames = ["promise", "fulfilled"],
+            // Third field (tag) makes the header (3,3), distinguishing bound
+            // settlers from closures (2,2) when invoked as timer callbacks.
+            Opcode = IrOpcode.AllocateObject, Result = bound, FieldNames = ["promise", "fulfilled", "tag"],
         });
         var target = IrOperand.Register(bound);
         _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = target, Right = promise, Name = "promise" });
         IrOperand flag = EmitConstantOperand(IrConstant.Numeric(fulfilled ? "1" : "0"));
         _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = target, Right = flag, Name = "fulfilled" });
+        IrOperand tag = EmitConstantOperand(IrConstant.Numeric("7"));
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = target, Right = tag, Name = "tag" });
         return target;
     }
 
