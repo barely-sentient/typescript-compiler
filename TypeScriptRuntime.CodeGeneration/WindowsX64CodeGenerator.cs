@@ -2246,6 +2246,9 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(ArrElemSlot, Rcx);       // park value
                 EmitRegReg(0x89, Rax, Rcx);                // mov rax, rcx
                 EmitJumpIfNotHeapShaped(notGetterLabel);
+                EmitRegReg(0x89, Rcx, Rax);                // mov rcx, rax (alignment: -1-sized values)
+                Emit(0x48, 0x83, 0xE1, 0x07);                  // and rcx, 7
+                EmitJccLocal(0x5, notGetterLabel);           // jne notGetter
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
                 EmitMovRegImm64(Rdx, 5);
                 EmitRegReg(0x39, Rcx, Rdx);
@@ -2349,6 +2352,9 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(ArrElemSlot, Rcx);
                 EmitRegReg(0x89, Rax, Rcx);
                 EmitJumpIfNotHeapShaped(noSetterLabel);
+                EmitRegReg(0x89, Rcx, Rax);                // mov rcx, rax (alignment: -1-sized values)
+                Emit(0x48, 0x83, 0xE1, 0x07);                  // and rcx, 7
+                EmitJccLocal(0x5, noSetterLabel);            // jne noSetter
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
                 EmitMovRegImm64(Rdx, 6);
                 EmitRegReg(0x39, Rcx, Rdx);
@@ -2466,6 +2472,9 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(ArrElemSlot, Rcx);
                 EmitRegReg(0x89, Rax, Rcx);
                 EmitJumpIfNotHeapShaped(notGetterLabel2);
+                EmitRegReg(0x89, Rcx, Rax);                // mov rcx, rax (alignment: -1-sized values)
+                Emit(0x48, 0x83, 0xE1, 0x07);                  // and rcx, 7
+                EmitJccLocal(0x5, notGetterLabel2);          // jne notGetter
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
                 EmitMovRegImm64(Rdx, 5);
                 EmitRegReg(0x39, Rcx, Rdx);

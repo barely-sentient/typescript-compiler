@@ -145,11 +145,12 @@ internal sealed class AstLowerer
         bool found = node switch
         {
             AwaitExpressionNode => true,
-            FunctionDeclarationNode f => f.IsAsync,
-            FunctionExpressionNode f => f.IsAsync,
+            YieldExpressionNode => true,
+            FunctionDeclarationNode f => f.IsAsync || f.IsGenerator,
+            FunctionExpressionNode f => f.IsAsync || f.IsGenerator,
             ArrowFunctionExpressionNode a => a.IsAsync,
-            MethodDefinitionNode m => m.IsAsync,
-            MethodPropertyNode m => m.IsAsync,
+            MethodDefinitionNode m => m.IsAsync || m.IsGenerator,
+            MethodPropertyNode m => m.IsAsync || m.IsGenerator,
             MemberExpressionNode { PropertyName: "then" or "catch" or "finally" } => true,
             IdentifierNode id => BuiltinModuleOf(id) == "Promise",
             _ => false,
@@ -320,9 +321,29 @@ internal sealed class AstLowerer
         foreach (AstNode fnNode in _functionDepth.Keys)
         {
             if (!IsAsyncFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
+            if (IsGeneratorFunctionLike(fnNode)) continue; // handled by generator segmentation below
             if (TryPlanAsyncSegments(blk) is not { Segments.Count: >= 2 }) continue;
             _segmentedAsyncFns.Add(fnNode);
             string field = $"$asyncResult@{fnNode.Token.Start}";
+            _heapSlots.Add(field);
+            AddOwnSynthetic(fnNode, field);
+            foreach (SymbolDeclaration decl in _declByNode.Values)
+            {
+                if (decl.Kind is DeclarationKind.Function or DeclarationKind.Class or DeclarationKind.ImportBinding) continue;
+                if (enclosingByDeclNode.TryGetValue(decl.Node, out var owner) && owner == fnNode)
+                    _heapDecls.Add(decl);
+            }
+        }
+
+        // Generator functions (TR-041): every local becomes a heap cell so
+        // segments share state through the closure environment, and the
+        // generator object lives in a synthetic env field.
+        foreach (AstNode fnNode in _functionDepth.Keys)
+        {
+            if (!IsGeneratorFunctionLike(fnNode) || BodyBlockOf(fnNode) is not { } blk) continue;
+            if (TryPlanGeneratorSegments(blk, IsAsyncFunctionLike(fnNode)) is null) continue;
+            _generatorFns.Add(fnNode);
+            string field = $"$gen@{fnNode.Token.Start}";
             _heapSlots.Add(field);
             AddOwnSynthetic(fnNode, field);
             foreach (SymbolDeclaration decl in _declByNode.Values)
@@ -782,6 +803,22 @@ internal sealed class AstLowerer
     private readonly HashSet<AstNode> _segmentedAsyncFns = new(ReferenceEqualityComparer.Instance);
     private int _segmentCounter;
 
+    // ---------- generator segmentation (TR-041) ----------
+    // Generator bodies split into segment closures at yield (and, for async
+    // generators, await) suspension points in top-level statements, sharing
+    // one heap environment. The generator initializer allocates the generator
+    // object {state, env, this, segments, next, pending} without running the
+    // body; the dispatcher (`next`) invokes the current segment. Sync
+    // segments return control objects {kind, value, state}; async segments
+    // settle the pending next() promise directly.
+    private enum GenSuspensionKind { None, Await, Yield }
+    private enum GenSegmentMode { None, Sync, Async }
+    private readonly HashSet<AstNode> _generatorFns = new(ReferenceEqualityComparer.Instance);
+    private int _genSegmentCounter;
+    private GenSegmentMode _genMode;
+    private string? _genFieldSlot;
+    private string? _genHandlerSlot;
+
     private static bool IsAsyncFunctionLike(AstNode node) => node switch
     {
         FunctionDeclarationNode f => f.IsAsync,
@@ -789,6 +826,15 @@ internal sealed class AstLowerer
         ArrowFunctionExpressionNode a => a.IsAsync,
         MethodDefinitionNode m => m.IsAsync,
         MethodPropertyNode m => m.IsAsync,
+        _ => false,
+    };
+
+    private static bool IsGeneratorFunctionLike(AstNode node) => node switch
+    {
+        FunctionDeclarationNode f => f.IsGenerator,
+        FunctionExpressionNode f => f.IsGenerator,
+        MethodDefinitionNode m => m.IsGenerator,
+        MethodPropertyNode m => m.IsGenerator,
         _ => false,
     };
 
@@ -1108,6 +1154,414 @@ internal sealed class AstLowerer
         }
     }
 
+    /// <summary>True when the subtree contains a yield (or, for async
+    /// generators, an await) belonging to this function (TR-041).</summary>
+    private static bool ContainsGenSuspension(AstNode node, bool includeAwait)
+    {
+        if (node is YieldExpressionNode) return true;
+        if (includeAwait && node is AwaitExpressionNode) return true;
+        if (node is FunctionDeclarationNode or FunctionExpressionNode or ArrowFunctionExpressionNode
+            or MethodDefinitionNode or MethodPropertyNode or ConstructorDefinitionNode
+            or ClassDeclarationNode or ClassExpressionNode)
+            return false;
+        return node.Children.Any(c => ContainsGenSuspension(c, includeAwait));
+    }
+
+    /// <summary>Plan generator segmentation (TR-041): like the async planner,
+    /// but suspension points are yields (and awaits for async generators).
+    /// Returns segments plus the value temp each segment receives and the
+    /// suspension kind ending each segment, or null when the body shape is
+    /// not transformable (suspensions in loops/conditions/try, yield*).</summary>
+    private (List<List<AstNode>> Segments, List<string?> ValueTemps, List<GenSuspensionKind> EndKinds)?
+        TryPlanGeneratorSegments(BlockNode body, bool isAsync)
+    {
+        try
+        {
+            if (!isAsync && ContainsAwait(body)) return null;
+            var flat = new List<(AstNode Stmt, bool IsSuspension, string? TempName, GenSuspensionKind Kind)>();
+            int tempCounter = 0;
+
+            (List<(AstNode, bool, string?, GenSuspensionKind)> Prefix, AstNode Simple) TransformExpr(AstNode e)
+            {
+                if (!ContainsGenSuspension(e, isAsync)) return ([], e);
+                switch (e)
+                {
+                    case AwaitExpressionNode aw:
+                    {
+                        var (pre, simpleArg) = TransformExpr(aw.Argument);
+                        string tempName = "awaitTemp" + tempCounter++;
+                        var tempId = new IdentifierNode(aw.Token, tempName);
+                        var susp = new VariableDeclarationNode(aw.Token, TokenKind.KeywordLet,
+                        [
+                            new VariableDeclaratorNode(aw.Token, tempId, null,
+                                new AwaitExpressionNode(aw.Token, simpleArg)),
+                        ]);
+                        var result = new List<(AstNode, bool, string?, GenSuspensionKind)>(pre) { (susp, true, tempName, GenSuspensionKind.Await) };
+                        return (result, tempId);
+                    }
+                    case YieldExpressionNode y:
+                    {
+                        if (y.IsGenerator) throw new SegmentAbortException(); // yield* delegation unsupported
+                        var (pre, simpleArg) = y.Argument is not null
+                            ? TransformExpr(y.Argument)
+                            : (new List<(AstNode, bool, string?, GenSuspensionKind)>(),
+                               (AstNode)new LiteralNode(y.Token, LiteralKind.Null, "undefined"));
+                        string tempName = "yieldTemp" + tempCounter++;
+                        var tempId = new IdentifierNode(y.Token, tempName);
+                        var susp = new VariableDeclarationNode(y.Token, TokenKind.KeywordLet,
+                        [
+                            new VariableDeclaratorNode(y.Token, tempId, null,
+                                new YieldExpressionNode(y.Token, simpleArg, false)),
+                        ]);
+                        var result = new List<(AstNode, bool, string?, GenSuspensionKind)>(pre) { (susp, true, tempName, GenSuspensionKind.Yield) };
+                        return (result, tempId);
+                    }
+                    case BinaryExpressionNode b:
+                    {
+                        bool logical = b.Operator is TokenKind.LogicAnd or TokenKind.LogicOr or TokenKind.NullCoalescing;
+                        if (logical)
+                        {
+                            if (ContainsGenSuspension(b.Right, isAsync)) throw new SegmentAbortException();
+                            var (preL, simpleL) = TransformExpr(b.Left);
+                            return (preL, new BinaryExpressionNode(b.Token, b.Operator, simpleL, b.Right));
+                        }
+                        var (preL2, simpleL2) = TransformExpr(b.Left);
+                        var (preR, simpleR) = TransformExpr(b.Right);
+                        preL2.AddRange(preR);
+                        return (preL2, new BinaryExpressionNode(b.Token, b.Operator, simpleL2, simpleR));
+                    }
+                    case UnaryExpressionNode u:
+                    {
+                        var (pre, simple) = TransformExpr(u.Argument);
+                        return (pre, new UnaryExpressionNode(u.Token, u.Operator, simple));
+                    }
+                    case AssignmentExpressionNode a:
+                    {
+                        if (ContainsGenSuspension(a.Left, isAsync)) throw new SegmentAbortException();
+                        var (pre, simpleR) = TransformExpr(a.Right);
+                        return (pre, new AssignmentExpressionNode(a.Token, a.Operator, a.Left, simpleR));
+                    }
+                    case CallExpressionNode c:
+                    {
+                        var (pre, simpleCallee) = TransformExpr(c.Callee);
+                        var args = new List<AstNode>();
+                        foreach (AstNode arg in c.Arguments)
+                        {
+                            if (arg is SpreadElementNode sp)
+                            {
+                                var (preS, simpleS) = TransformExpr(sp.Argument);
+                                pre.AddRange(preS);
+                                args.Add(new SpreadElementNode(sp.Token, simpleS));
+                            }
+                            else
+                            {
+                                var (preA, simpleA) = TransformExpr(arg);
+                                pre.AddRange(preA);
+                                args.Add(simpleA);
+                            }
+                        }
+                        return (pre, new CallExpressionNode(c.Token, simpleCallee, args, c.TypeArguments, c.IsOptional));
+                    }
+                    case MemberExpressionNode m:
+                    {
+                        var (pre, simpleObj) = TransformExpr(m.Object);
+                        AstNode? simpleProp = m.Property;
+                        if (m.IsComputed && m.Property is not null)
+                        {
+                            var (preP, simpleP) = TransformExpr(m.Property);
+                            pre.AddRange(preP);
+                            simpleProp = simpleP;
+                        }
+                        return (pre, new MemberExpressionNode(m.Token, simpleObj, m.PropertyName, simpleProp, m.IsComputed, m.IsOptional));
+                    }
+                    case TemplateLiteralNode t:
+                    {
+                        var pre = new List<(AstNode, bool, string?, GenSuspensionKind)>();
+                        var exprs = new List<AstNode>();
+                        foreach (AstNode expr in t.Expressions)
+                        {
+                            var (preE, simpleE) = TransformExpr(expr);
+                            pre.AddRange(preE);
+                            exprs.Add(simpleE);
+                        }
+                        return (pre, new TemplateLiteralNode(t.Token, t.Quasis, exprs));
+                    }
+                    case TaggedTemplateExpressionNode tt:
+                    {
+                        var (preT, simpleTag) = TransformExpr(tt.Tag);
+                        var (preTpl, simpleTpl) = TransformExpr(tt.Template);
+                        preT.AddRange(preTpl);
+                        return (preT, new TaggedTemplateExpressionNode(tt.Token, simpleTag, (TemplateLiteralNode)simpleTpl, tt.TypeArguments, tt.IsOptional));
+                    }
+                    case ObjectLiteralNode o:
+                    {
+                        var pre = new List<(AstNode, bool, string?, GenSuspensionKind)>();
+                        var props = new List<AstNode>();
+                        foreach (AstNode prop in o.Properties)
+                        {
+                            switch (prop)
+                            {
+                                case PropertyAssignmentNode pa:
+                                {
+                                    if (pa.IsComputed)
+                                    {
+                                        var (preK, simpleK) = TransformExpr(pa.Key);
+                                        pre.AddRange(preK);
+                                        var (preV, simpleV) = TransformExpr(pa.Value);
+                                        pre.AddRange(preV);
+                                        props.Add(new PropertyAssignmentNode(pa.Token, simpleK, simpleV, pa.IsComputed));
+                                    }
+                                    else
+                                    {
+                                        var (preV, simpleV) = TransformExpr(pa.Value);
+                                        pre.AddRange(preV);
+                                        props.Add(new PropertyAssignmentNode(pa.Token, pa.Key, simpleV, pa.IsComputed));
+                                    }
+                                    break;
+                                }
+                                case SpreadElementNode sp:
+                                {
+                                    var (preS, simpleS) = TransformExpr(sp.Argument);
+                                    pre.AddRange(preS);
+                                    props.Add(new SpreadElementNode(sp.Token, simpleS));
+                                    break;
+                                }
+                                default:
+                                    if (ContainsGenSuspension(prop, isAsync)) throw new SegmentAbortException();
+                                    props.Add(prop);
+                                    break;
+                            }
+                        }
+                        return (pre, new ObjectLiteralNode(o.Token, props));
+                    }
+                    case ArrayLiteralNode arr:
+                    {
+                        var pre = new List<(AstNode, bool, string?, GenSuspensionKind)>();
+                        var elems = new List<AstNode?>();
+                        foreach (AstNode? elem in arr.Elements)
+                        {
+                            if (elem is null) { elems.Add(null); continue; }
+                            var (preE, simpleE) = TransformExpr(elem);
+                            pre.AddRange(preE);
+                            elems.Add(simpleE);
+                        }
+                        return (pre, new ArrayLiteralNode(arr.Token, elems));
+                    }
+                    case NewExpressionNode n:
+                    {
+                        var (pre, simpleCallee) = TransformExpr(n.Callee);
+                        var args = new List<AstNode>();
+                        foreach (AstNode arg in n.Arguments)
+                        {
+                            if (arg is SpreadElementNode sp)
+                            {
+                                var (preS, simpleS) = TransformExpr(sp.Argument);
+                                pre.AddRange(preS);
+                                args.Add(new SpreadElementNode(sp.Token, simpleS));
+                            }
+                            else
+                            {
+                                var (preA, simpleA) = TransformExpr(arg);
+                                pre.AddRange(preA);
+                                args.Add(simpleA);
+                            }
+                        }
+                        return (pre, new NewExpressionNode(n.Token, simpleCallee, args, n.TypeArguments));
+                    }
+                    case SequenceExpressionNode seq:
+                    {
+                        var pre = new List<(AstNode, bool, string?, GenSuspensionKind)>();
+                        var exprs = new List<AstNode>();
+                        foreach (AstNode expr in seq.Expressions)
+                        {
+                            var (preE, simpleE) = TransformExpr(expr);
+                            pre.AddRange(preE);
+                            exprs.Add(simpleE);
+                        }
+                        return (pre, new SequenceExpressionNode(seq.Token, exprs));
+                    }
+                    case AsExpressionNode ase:
+                    {
+                        var (pre, simple) = TransformExpr(ase.Expression);
+                        return (pre, new AsExpressionNode(ase.Token, ase.Operator, simple, ase.Type));
+                    }
+                    case NonNullExpressionNode nn:
+                    {
+                        var (pre, simple) = TransformExpr(nn.Expression);
+                        return (pre, new NonNullExpressionNode(nn.Token, simple));
+                    }
+                    case SpreadElementNode sp:
+                    {
+                        var (pre, simple) = TransformExpr(sp.Argument);
+                        return (pre, new SpreadElementNode(sp.Token, simple));
+                    }
+                    default:
+                        throw new SegmentAbortException();
+                }
+            }
+
+            void TransformStatement(AstNode stmt)
+            {
+                switch (stmt)
+                {
+                    case ExpressionStatementNode es:
+                    {
+                        var (pre, simple) = TransformExpr(es.Expression);
+                        flat.AddRange(pre);
+                        flat.Add((new ExpressionStatementNode(es.Token, simple), false, null, GenSuspensionKind.None));
+                        break;
+                    }
+                    case VariableDeclarationNode vd:
+                    {
+                        foreach (VariableDeclaratorNode declarator in vd.Declarations)
+                        {
+                            if (declarator.Initializer is null)
+                            {
+                                flat.Add((new VariableDeclarationNode(vd.Token, vd.DeclarationKind, [declarator]), false, null, GenSuspensionKind.None));
+                                continue;
+                            }
+                            var (pre, simpleInit) = TransformExpr(declarator.Initializer);
+                            flat.AddRange(pre);
+                            flat.Add((new VariableDeclarationNode(vd.Token, vd.DeclarationKind,
+                                [new VariableDeclaratorNode(declarator.Token, declarator.Name, declarator.Type, simpleInit)]), false, null, GenSuspensionKind.None));
+                        }
+                        break;
+                    }
+                    case ReturnStatementNode r:
+                    {
+                        if (r.Argument is null)
+                        {
+                            flat.Add((stmt, false, null, GenSuspensionKind.None));
+                        }
+                        else
+                        {
+                            var (pre, simple) = TransformExpr(r.Argument);
+                            flat.AddRange(pre);
+                            flat.Add((new ReturnStatementNode(r.Token, simple), false, null, GenSuspensionKind.None));
+                        }
+                        break;
+                    }
+                    case ThrowStatementNode th:
+                    {
+                        var (pre, simple) = TransformExpr(th.Argument);
+                        flat.AddRange(pre);
+                        flat.Add((new ThrowStatementNode(th.Token, simple), false, null, GenSuspensionKind.None));
+                        break;
+                    }
+                    default:
+                        if (ContainsGenSuspension(stmt, isAsync)) throw new SegmentAbortException();
+                        flat.Add((stmt, false, null, GenSuspensionKind.None));
+                        break;
+                }
+            }
+
+            foreach (AstNode statement in body.Statements) TransformStatement(statement);
+            var segments = new List<List<AstNode>>();
+            var valueTemps = new List<string?> { null };
+            var endKinds = new List<GenSuspensionKind>();
+            var current = new List<AstNode>();
+            foreach (var (stmt, isSuspension, tempName, kind) in flat)
+            {
+                current.Add(stmt);
+                if (isSuspension)
+                {
+                    segments.Add(current);
+                    current = [];
+                    valueTemps.Add(tempName);
+                    endKinds.Add(kind);
+                }
+            }
+            segments.Add(current);
+            endKinds.Add(GenSuspensionKind.None);
+            return (segments, valueTemps, endKinds);
+        }
+        catch (SegmentAbortException)
+        {
+            return null;
+        }
+    }
+
+    // ---------- generator runtime helpers (TR-041) ----------
+    // Generator/control/iterator-result objects are dynamic objects (no
+    // fixed-field layout) so member loads through unknown-typed operands
+    // find them in the dynamic map.
+
+    private IrOperand EmitGenDynObject()
+    {
+        string reg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = reg, FieldNames = [] });
+        return IrOperand.Register(reg);
+    }
+
+    private void EmitGenStoreMember(IrOperand obj, string name, IrOperand value) =>
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreMember, Left = obj, Right = value, Name = name });
+
+    private IrOperand EmitGenLoadMember(IrOperand obj, string name)
+    {
+        string reg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = reg, Left = obj, Name = name });
+        return IrOperand.Register(reg);
+    }
+
+    /// <summary>Sync segment control object {kind, value, state} returned to
+    /// the dispatcher (kind 0 = yielded, 1 = returned).</summary>
+    private IrOperand EmitGenControl(int kind, IrOperand value, int state)
+    {
+        IrOperand obj = EmitGenDynObject();
+        EmitGenStoreMember(obj, "kind", EmitConstantOperand(IrConstant.Numeric(kind.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+        EmitGenStoreMember(obj, "value", value);
+        EmitGenStoreMember(obj, "state", EmitConstantOperand(IrConstant.Numeric(state.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+        return obj;
+    }
+
+    /// <summary>Iterator result object {value, done}.</summary>
+    private IrOperand EmitIterResult(IrOperand value, bool done)
+    {
+        IrOperand obj = EmitGenDynObject();
+        EmitGenStoreMember(obj, "value", value);
+        EmitGenStoreMember(obj, "done", BoolOperand(done));
+        return obj;
+    }
+
+    /// <summary>Async segment ending: settle the pending next() promise with
+    /// an iterator result and update the generator state.</summary>
+    private void EmitGenSettle(IrOperand value, bool done, int nextState)
+    {
+        IrOperand gen = EmitLoadSlotOperand(_genFieldSlot!);
+        IrOperand pending = EmitGenLoadMember(gen, "pending");
+        IrOperand result = EmitIterResult(value, done);
+        EmitFsSpecialCall("$promiseSettleResolve", pending, result);
+        EmitGenStoreMember(gen, "pending", EmitConstantOperand(IrConstant.Numeric("0")));
+        EmitGenStoreMember(gen, "state", EmitConstantOperand(IrConstant.Numeric(nextState.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+    }
+
+    private static bool IsGenSuspensionStatement(AstNode stmt, out GenSuspensionKind kind, out string tempName, out AstNode argument)
+    {
+        kind = GenSuspensionKind.None;
+        tempName = "";
+        argument = stmt;
+        if (stmt is VariableDeclarationNode { Declarations: { Count: 1 } decls }
+            && decls[0].Name is IdentifierNode id
+            && decls[0].Initializer is { } init)
+        {
+            if (id.Name.StartsWith("awaitTemp", StringComparison.Ordinal) && init is AwaitExpressionNode aw)
+            {
+                kind = GenSuspensionKind.Await;
+                tempName = id.Name;
+                argument = aw.Argument;
+                return true;
+            }
+            if (id.Name.StartsWith("yieldTemp", StringComparison.Ordinal) && init is YieldExpressionNode y)
+            {
+                kind = GenSuspensionKind.Yield;
+                tempName = id.Name;
+                argument = y.Argument ?? new LiteralNode(y.Token, LiteralKind.Null, "undefined");
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static bool IsSuspensionStatement(AstNode stmt, out string tempName, out AstNode awaitArgument)
     {
         tempName = "";
@@ -1228,11 +1682,265 @@ internal sealed class AstLowerer
         EmitReturn(EmitLoadSlotOperand(fieldSlot));
     }
 
+    /// <summary>Generator function wrapping (TR-041): the named function
+    /// becomes an initializer that allocates the generator object and returns
+    /// it without running the body. Segment closures (one per suspension
+    /// boundary) share the activation environment through the generator
+    /// object; the dispatcher (`next`) invokes the current segment. Sync
+    /// segments return control objects; async segments settle the pending
+    /// next() promise stored on the generator object.</summary>
+    private void LowerGeneratorBody(AstNode node, BlockNode? body)
+    {
+        if (body is null)
+            throw new IrLoweringException(node, "Generator function has no body to lower (TR-041).");
+        bool isAsyncGen = IsAsyncFunctionLike(node);
+        var plan = TryPlanGeneratorSegments(body, isAsyncGen)
+            ?? throw new IrLoweringException(node,
+                "Generator segmentation is not supported for this body shape: yields/awaits must appear in top-level statements (not inside loops, conditions or try blocks), and yield* delegation is unsupported (TR-041).");
+        var (segments, valueTemps, endKinds) = plan;
+        string fieldSlot = $"$gen@{node.Token.Start}";
+        int baseId = _genSegmentCounter++;
+        var segNames = segments.Select((_, i) => $"$genSeg{baseId}_{i}").ToList();
+        var rejNames = segments.Select((_, i) => $"$genRej{baseId}_{i}").ToList();
+        string dispatcherName = $"$genNext{baseId}";
+        FunctionBuilder entryBuilder = _builder;
+        bool isMethod = node is MethodDefinitionNode or MethodPropertyNode;
+
+        for (int i = 0; i < segments.Count; i++)
+        {
+            _builder = new FunctionBuilder(segNames[i], returnType: null);
+            _builder.InitCurrent();
+            _entrySkipCount = 0;
+            if (valueTemps[i] is { } tempName)
+                _builder.Parameters.Add(new IrParameter(tempName, "$" + tempName, null));
+            // `this` travels on the generator object (segments are invoked
+            // by the dispatcher and by promise continuations alike).
+            {
+                IrOperand gen = EmitLoadSlotOperand(fieldSlot);
+                string thisReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = thisReg, Left = gen, Name = "this" });
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = "$this", Left = IrOperand.Register(thisReg) });
+            }
+            EmitSuperSlotSetup(_currentClass);
+
+            string? exceptionSlot = null;
+            string? handlerSlot = null;
+            BlockBuilder? catchBlock = null;
+            GenSegmentMode prevMode = _genMode;
+            string? prevField = _genFieldSlot;
+            string? prevHandler = _genHandlerSlot;
+            _genFieldSlot = fieldSlot;
+            if (isAsyncGen)
+            {
+                exceptionSlot = NewSyntheticSlot("genException");
+                handlerSlot = NewSyntheticSlot("genHandler");
+                catchBlock = _builder.NewBlock("gen-seg-catch");
+                EmitPushHandlerCore(exceptionSlot, handlerSlot, catchBlock.Label);
+                _builder.CurrentExceptionLabel = catchBlock.Label;
+                _genMode = GenSegmentMode.Async;
+                _genHandlerSlot = handlerSlot;
+            }
+            else
+            {
+                _genMode = GenSegmentMode.Sync;
+                _genHandlerSlot = null;
+            }
+
+            bool terminated = false;
+            foreach (AstNode stmt in segments[i])
+            {
+                if (IsGenSuspensionStatement(stmt, out GenSuspensionKind kind, out _, out AstNode suspArg))
+                {
+                    if (kind == GenSuspensionKind.Await)
+                    {
+                        IrOperand awaited = LowerExpression(suspArg);
+                        IrOperand awaitedPromise = EmitFsSpecialCall("$promiseResolveStatic", awaited);
+                        IrOperand cont = EmitClosureValue(IrOperand.Function(segNames[i + 1]));
+                        IrOperand rej = EmitClosureValue(IrOperand.Function(rejNames[i]));
+                        IrOperand child = EmitFsSpecialCall("$promiseNew");
+                        _builder.Emit(new IrInstruction
+                        {
+                            Opcode = IrOpcode.Call, Result = child.Name!, Left = IrOperand.Function("$promiseThen"),
+                            Arguments =
+                            [
+                                new IrArgument(awaitedPromise), new IrArgument(cont), new IrArgument(rej),
+                                new IrArgument(child),
+                                new IrArgument(IrOperand.Literal(IrConstant.Numeric("0"))),
+                            ],
+                        });
+                        EmitPopHandler(handlerSlot!);
+                        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                    }
+                    else
+                    {
+                        IrOperand yielded = LowerExpression(suspArg);
+                        if (isAsyncGen)
+                        {
+                            EmitGenSettle(yielded, done: false, i + 1);
+                            EmitPopHandler(handlerSlot!);
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                        }
+                        else
+                        {
+                            IrOperand control = EmitGenControl(0, yielded, i + 1);
+                            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
+                        }
+                    }
+                    terminated = true;
+                    break;
+                }
+                LowerStatement(stmt);
+            }
+            if (!terminated && !_builder.CurrentTerminated) EmitReturn(UndefinedOperand());
+            _genMode = prevMode;
+            _genFieldSlot = prevField;
+            _genHandlerSlot = prevHandler;
+            _builder.CurrentExceptionLabel = null;
+            if (isAsyncGen)
+            {
+                _builder.Start(catchBlock!);
+                EmitPopHandler(handlerSlot!);
+                IrOperand gen = EmitLoadSlotOperand(fieldSlot);
+                IrOperand pending = EmitGenLoadMember(gen, "pending");
+                EmitFsSpecialCall("$promiseSettleReject", pending, EmitLoadSlotOperand(exceptionSlot!));
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+            }
+            FinishFunction();
+
+            if (isAsyncGen && endKinds[i] == GenSuspensionKind.Await)
+            {
+                // Rejection continuation: reject the pending next() promise.
+                string reasonSlot = $"$genRejVal{baseId}_{i}";
+                _builder = new FunctionBuilder(rejNames[i], returnType: null);
+                _builder.InitCurrent();
+                _entrySkipCount = 0;
+                _builder.Parameters.Add(new IrParameter("reason", reasonSlot, null));
+                IrOperand gen = EmitLoadSlotOperand(fieldSlot);
+                IrOperand pending = EmitGenLoadMember(gen, "pending");
+                EmitFsSpecialCall("$promiseSettleReject", pending, EmitLoadSlotOperand(reasonSlot));
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+                FinishFunction();
+            }
+        }
+
+        // Dispatcher: the generator object's `next(sent)` method.
+        {
+            _builder = new FunctionBuilder(dispatcherName, returnType: null);
+            _builder.InitCurrent();
+            _entrySkipCount = 0;
+            _builder.Parameters.Add(new IrParameter("$this", "$this", null));
+            string sentSlot = $"$genSent{baseId}";
+            _builder.Parameters.Add(new IrParameter("sent", sentSlot, null));
+            IrOperand gen = EmitLoadSlotOperand("$this");
+            IrOperand state = EmitGenLoadMember(gen, "state");
+            var doneBlock = _builder.NewBlock("gen-next-done");
+            var runBlock = _builder.NewBlock("gen-next-run");
+            string cmpReg = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Binary, Result = cmpReg, Left = state,
+                Right = EmitConstantOperand(IrConstant.Numeric("0")), Operator = TokenKind.LessThan,
+            });
+            EmitConditionalBranch(IrOperand.Register(cmpReg), doneBlock.Label, runBlock.Label);
+            _builder.Start(doneBlock);
+            if (isAsyncGen)
+            {
+                IrOperand promise = EmitFulfilledPromise(UndefinedOperand());
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = promise });
+            }
+            else
+            {
+                IrOperand result = EmitIterResult(UndefinedOperand(), done: true);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = result });
+            }
+            _builder.Start(runBlock);
+            IrOperand? pendingPromise = null;
+            if (isAsyncGen)
+            {
+                pendingPromise = EmitFsSpecialCall("$promiseNew");
+                EmitGenStoreMember(gen, "pending", pendingPromise!.Value);
+            }
+            IrOperand segmentsArr = EmitGenLoadMember(gen, "segments");
+            string segReg = _builder.NewRegister();
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadIndex, Result = segReg, Left = segmentsArr, Right = state });
+            // Mark exhausted before running: a throw completes the generator,
+            // and a yield installs the next state via its control object.
+            EmitGenStoreMember(gen, "state", EmitConstantOperand(IrConstant.Numeric("-1")));
+            string callReg = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Call, Result = callReg, Left = IrOperand.Register(segReg),
+                CalleeIsClosure = true, Arguments = [new IrArgument(EmitLoadSlotOperand(sentSlot))],
+            });
+            if (isAsyncGen)
+            {
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = pendingPromise });
+            }
+            else
+            {
+                IrOperand control = IrOperand.Register(callReg);
+                IrOperand kindOp = EmitGenLoadMember(control, "kind");
+                var yieldBlock = _builder.NewBlock("gen-next-yield");
+                var retBlock = _builder.NewBlock("gen-next-return");
+                string kindReg = _builder.NewRegister();
+                _builder.Emit(new IrInstruction
+                {
+                    Opcode = IrOpcode.Binary, Result = kindReg, Left = kindOp,
+                    Right = EmitConstantOperand(IrConstant.Numeric("0")), Operator = TokenKind.EqualsEquals,
+                });
+                EmitConditionalBranch(IrOperand.Register(kindReg), yieldBlock.Label, retBlock.Label);
+                _builder.Start(yieldBlock);
+                IrOperand newState = EmitGenLoadMember(control, "state");
+                EmitGenStoreMember(gen, "state", newState);
+                IrOperand yieldedValue = EmitGenLoadMember(control, "value");
+                IrOperand yieldResult = EmitIterResult(yieldedValue, done: false);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = yieldResult });
+                _builder.Start(retBlock);
+                IrOperand returnValue = EmitGenLoadMember(control, "value");
+                IrOperand returnResult = EmitIterResult(returnValue, done: true);
+                _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = returnResult });
+            }
+            FinishFunction();
+        }
+
+        // Initializer: allocate the generator object (body does not run yet).
+        _builder = entryBuilder;
+        string genReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateObject, Result = genReg, FieldNames = [] });
+        var genOperand = IrOperand.Register(genReg);
+        EmitGenStoreMember(genOperand, "state", EmitConstantOperand(IrConstant.Numeric("0")));
+        EmitGenStoreMember(genOperand, "env", EmitLoadSlotOperand("$envSelf"));
+        IrOperand thisOperand = isMethod ? EmitLoadSlotOperand("$this") : UndefinedOperand();
+        EmitGenStoreMember(genOperand, "this", thisOperand);
+        string arrReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.AllocateArray, Result = arrReg, ElementCount = segments.Count });
+        for (int i = 0; i < segments.Count; i++)
+        {
+            IrOperand segClosure = EmitClosureValue(IrOperand.Function(segNames[i]));
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.StoreIndex, Left = IrOperand.Register(arrReg),
+                Right = EmitConstantOperand(IrConstant.Numeric(i.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                Arguments = [new IrArgument(segClosure)],
+            });
+        }
+        EmitGenStoreMember(genOperand, "segments", IrOperand.Register(arrReg));
+        EmitGenStoreMember(genOperand, "next", EmitClosureValue(IrOperand.Function(dispatcherName)));
+        EmitGenStoreMember(genOperand, "pending", EmitConstantOperand(IrConstant.Numeric("0")));
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = fieldSlot, Left = genOperand });
+        EmitReturn(genOperand);
+    }
+
     /// <summary>Async function wrapping (TR-034): allocate the result promise up
     /// front, resolve it on every return (see EmitReturn), and reject it from a
     /// dispatch block when the body throws.</summary>
     private void LowerFunctionBody(bool isAsync, Action lowerBody, AstNode node, BlockNode? asyncBody = null)
     {
+        if (IsGeneratorFunctionLike(node))
+        {
+            LowerGeneratorBody(node, asyncBody ?? BodyBlockOf(node));
+            return;
+        }
         if (!isAsync)
         {
             lowerBody();
@@ -1243,9 +1951,6 @@ internal sealed class AstLowerer
             LowerSegmentedAsyncBody(node, asyncBody);
             return;
         }
-        if (node is FunctionDeclarationNode { IsGenerator: true } or FunctionExpressionNode { IsGenerator: true })
-            throw new IrLoweringException(node, "Async generators are not supported in this slice (TR-034).");
-
         string promiseSlot = NewSyntheticSlot("asyncPromise");
         string exceptionSlot = NewSyntheticSlot("asyncException");
         string handlerSlot = NewSyntheticSlot("asyncHandler");
@@ -1336,6 +2041,21 @@ internal sealed class AstLowerer
     private string EmitReturn(IrOperand? value)
     {
         IrOperand operand = value ?? UndefinedOperand();
+        if (_genMode == GenSegmentMode.Sync)
+        {
+            // Generator segment return: hand a control object to the dispatcher.
+            IrOperand control = EmitGenControl(1, operand, -1);
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = control });
+            return "";
+        }
+        if (_genMode == GenSegmentMode.Async)
+        {
+            // Async generator segment return: complete the pending next() promise.
+            EmitGenSettle(operand, done: true, -1);
+            if (_genHandlerSlot is not null) EmitPopHandler(_genHandlerSlot);
+            _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = UndefinedOperand() });
+            return "";
+        }
         if (_asyncPromiseSlot is not null && _asyncHandlerSlot is not null)
         {
             // Async functions resolve their promise (adopting returned promises)
@@ -1933,7 +2653,7 @@ internal sealed class AstLowerer
                 break;
             }
             case ForOfStatementNode forOf:
-                LowerForEach(forOf.Left, forOf.Right, forOf.Body, label);
+                LowerForEach(forOf.Left, forOf.Right, forOf.Body, label, isForOf: true, isAwait: forOf.IsAwait);
                 break;
             case ForInStatementNode forIn:
                 LowerForEach(forIn.Left, forIn.Right, forIn.Body, label);
@@ -1943,9 +2663,14 @@ internal sealed class AstLowerer
         }
     }
 
-    private void LowerForEach(AstNode left, AstNode right, AstNode body, string? label)
+    private void LowerForEach(AstNode left, AstNode right, AstNode body, string? label, bool isForOf = false, bool isAwait = false)
     {
         IrOperand iterable = LowerExpression(right);
+        if (isForOf && IsGeneratorIterable(right))
+        {
+            LowerGeneratorForEach(left, iterable, body, label, isAwait);
+            return;
+        }
         string counterSlot = NewSyntheticSlot("iter");
         _builder.Emit(new IrInstruction
         {
@@ -2010,6 +2735,106 @@ internal sealed class AstLowerer
         });
         if (!_builder.CurrentTerminated) EmitBranch(condBlock.Label);
         _builder.Start(endBlock);
+    }
+
+    /// <summary>Generator for-of (TR-041): drive the iterator protocol —
+    /// repeatedly call next() (awaiting its result for async generators)
+    /// until done. Detected statically (generator call or variable bound to
+    /// one); other iterables keep the indexed loop above.</summary>
+    private void LowerGeneratorForEach(AstNode left, IrOperand iterable, AstNode body, string? label, bool isAwait)
+    {
+        string resultSlot = NewSyntheticSlot("iterResult");
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = resultSlot, Left = UndefinedOperand() });
+        var condBlock = _builder.NewBlock("gen-each-cond");
+        var bodyBlock = _builder.NewBlock("gen-each-body");
+        var endBlock = _builder.NewBlock("gen-each-end");
+        EmitBranch(condBlock.Label);
+
+        _builder.Start(condBlock);
+        string nextRegister = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = nextRegister, Left = iterable,
+            MethodName = "next", Arguments = [],
+        });
+        IrOperand resultOperand = IrOperand.Register(nextRegister);
+        if (isAwait)
+        {
+            string awaitedRegister = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Unary, Result = awaitedRegister, Left = resultOperand, Name = "await",
+            });
+            resultOperand = IrOperand.Register(awaitedRegister);
+        }
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.StoreVariable, Name = resultSlot, Left = resultOperand });
+        string doneRegister = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.LoadMember, Result = doneRegister,
+            Left = EmitLoadSlotOperand(resultSlot), Name = "done",
+        });
+        EmitConditionalBranch(IrOperand.Register(doneRegister), endBlock.Label, bodyBlock.Label);
+
+        _builder.Start(bodyBlock);
+        _loops.Add(new LoopContext(label, endBlock.Label, condBlock.Label));
+        string valueRegister = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.LoadMember, Result = valueRegister,
+            Left = EmitLoadSlotOperand(resultSlot), Name = "value",
+        });
+        AssignToTarget(left, IrOperand.Register(valueRegister));
+        LowerStatement(body);
+        _loops.RemoveAt(_loops.Count - 1);
+        if (!_builder.CurrentTerminated) EmitBranch(condBlock.Label);
+        _builder.Start(endBlock);
+    }
+
+    /// <summary>True when the expression statically denotes a generator
+    /// object: a call to a generator function/method, or a variable whose
+    /// initializer does (TR-041).</summary>
+    private bool IsGeneratorIterable(AstNode expr) =>
+        IsGeneratorIterable(expr, new HashSet<AstNode>(ReferenceEqualityComparer.Instance));
+
+    private bool IsGeneratorIterable(AstNode expr, HashSet<AstNode> seen) => expr switch
+    {
+        AsExpressionNode ase => IsGeneratorIterable(ase.Expression, seen),
+        NonNullExpressionNode nn => IsGeneratorIterable(nn.Expression, seen),
+        CallExpressionNode call => IsGeneratorCallee(call.Callee, seen),
+        IdentifierNode id => _scopes.TryResolve(id, out var decl) && decl is not null
+            && _varInitializerByPattern.TryGetValue(decl.Node, out var init) && seen.Add(decl.Node)
+            && IsGeneratorIterable(init, seen),
+        _ => false,
+    };
+
+    private bool IsGeneratorCallee(AstNode callee, HashSet<AstNode> seen)
+    {
+        switch (callee)
+        {
+            case FunctionExpressionNode fe:
+                return fe.IsGenerator;
+            case IdentifierNode id:
+            {
+                if (!_scopes.TryResolve(id, out var decl) || decl is null) return false;
+                if (IsGeneratorFunctionLike(decl.Node)) return true;
+                return _varInitializerByPattern.TryGetValue(decl.Node, out var init) && seen.Add(decl.Node)
+                    && IsGeneratorCallee(init, seen);
+            }
+            case MemberExpressionNode { IsComputed: false } member when member.PropertyName is { } name:
+            {
+                AstNode? classNode = member.Object switch
+                {
+                    IdentifierNode oid when ResolveClassLikeNode(oid) is { } info => info.ClassNode,
+                    NewExpressionNode nw when nw.Callee is IdentifierNode nid && ResolveClassLikeNode(nid) is { } info2 => info2.ClassNode,
+                    _ => null,
+                };
+                return classNode is not null && ClassMembersOf(classNode).OfType<MethodDefinitionNode>()
+                    .Any(m => m.Name == name && m.IsGenerator);
+            }
+            default:
+                return false;
+        }
     }
 
     private void LowerSwitch(SwitchStatementNode switchStatement)
@@ -2601,6 +3426,7 @@ internal sealed class AstLowerer
 
     private IrOperand LowerIdentifier(IdentifierNode identifier) =>
         identifier.Name.StartsWith("awaitTemp", StringComparison.Ordinal)
+        || identifier.Name.StartsWith("yieldTemp", StringComparison.Ordinal)
             ? EmitLoadSlotOperand("$" + identifier.Name)
             : LowerIdentifierFromDecl(ResolveDecl(identifier));
 
