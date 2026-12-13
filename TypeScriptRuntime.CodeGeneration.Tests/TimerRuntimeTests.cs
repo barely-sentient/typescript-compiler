@@ -193,4 +193,44 @@ public class TimerRuntimeTests
         }
         finally { TryDelete(output); }
     }
+
+    [Fact]
+    [SpecificationTest("TR-045-A")]
+    public void SetTimeoutPassesMoreThanFourArguments()
+    {
+        string output = TempPath("timer-many-args");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    setTimeout((a, b, c, d, e, f, g, h) => {{ fs.writeFileSync(\"{output}\", `${{a}},${{b}},${{c}},${{d}},${{e}},${{f}},${{g}},${{h}}`); }}, 1, 1, 2, 3, 4, 5, 6, 7, 8);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("1,2,3,4,5,6,7,8", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-045-B")]
+    public void NextTickPassesMoreThanFourArguments()
+    {
+        string output = TempPath("nexttick-many-args");
+        try
+        {
+            var image = Compile(
+                "function run() {\n" +
+                $"    process.nextTick((a, b, c, d, e, f) => {{ fs.writeFileSync(\"{output}\", `${{a}},${{b}},${{c}},${{d}},${{e}},${{f}}`); }}, 1, 2, 3, 4, 5, 6);\n" +
+                "    return 1;\n" +
+                "}\n");
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("1,2,3,4,5,6", File.ReadAllText(output));
+        }
+        finally { TryDelete(output); }
+    }
 }

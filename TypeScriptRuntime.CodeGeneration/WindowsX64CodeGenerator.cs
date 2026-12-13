@@ -8338,7 +8338,7 @@ public sealed class WindowsX64CodeGenerator
         // by expiry), +120 next timer id. Timer/task object: +0 id, +8
         // expiry tick, +16 callback closure, +24 period ms (0 = one-shot;
         // nextTick tasks leave id/expiry/period meaningless), +32 next,
-        // +40 argc (<=4), +48.. args. The epilogue event loop drains
+        // +40 argc (<=8), +48.. args. The epilogue event loop drains
         // nextTick, then microtasks, then fires due timers (sleeping until
         // the earliest expiry), looping until all queues are empty.
 
@@ -8435,7 +8435,7 @@ public sealed class WindowsX64CodeGenerator
             EmitRegReg(0x01, Rax, Rcx); // rax = now + delay
             EmitMovMemFromReg(expirySlot, Rax);
             // task object into $mtTask
-            EmitAllocRaw(0, 0, 88);
+            EmitAllocRaw(0, 0, 120);
             EmitMovMemFromReg(MtTaskSlot, Rax);
             // id = ++blob.nextId (+120)
             EmitLeaString(Rax, 0);
@@ -8454,7 +8454,7 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovRegFromMem(Rcx, delaySlot);
                 EmitMovMemDispFromReg(24, Rax, Rcx); // period = delay
             }
-            int stored = Math.Min(Math.Max(instruction.Arguments.Count - 2, 0), 4);
+            int stored = Math.Min(Math.Max(instruction.Arguments.Count - 2, 0), 8);
             EmitMovRegImm64(Rcx, stored);
             EmitMovMemDispFromReg(40, Rax, Rcx); // argc
             for (int i = 0; i < stored; i++)
@@ -8518,8 +8518,8 @@ public sealed class WindowsX64CodeGenerator
         private void EmitNextTick(IrInstruction instruction)
         {
             if (instruction.Arguments.Count < 1) throw Unsupported(instruction);
-            int stored = Math.Min(instruction.Arguments.Count - 1, 4);
-            EmitAllocRaw(0, 0, 80);
+            int stored = Math.Min(instruction.Arguments.Count - 1, 8);
+            EmitAllocRaw(0, 0, 120);
             EmitMovMemFromReg(MtTaskSlot, Rax);
             LoadIntOperand(instruction.Arguments[0].Operand, Rcx, OperationName(instruction));
             EmitMovMemDispFromReg(16, Rax, Rcx); // callback
@@ -8554,7 +8554,7 @@ public sealed class WindowsX64CodeGenerator
         }
 
         /// <summary>Invoke the callback of the task in $mtTask (closure at
-        /// +16, up to 4 stored args at +48..) under a handler record whose
+        /// +16, up to 8 stored args at +48..) under a handler record whose
         /// catch swallows (uncaught timer exceptions end the loop turn).</summary>
         private void EmitInvokeTimerCallback()
         {
@@ -8622,9 +8622,18 @@ public sealed class WindowsX64CodeGenerator
             }
             EmitMovRegFromMemDisp(R10, Rsi, 24);
             EmitMovRegFromMemDisp(Rax, Rsi, 16);
-            EmitSubRsp(32);
+            // Shadow space plus stack slots for stored args 4..7 (task +80..).
+            // Load the task pointer before sub: slot offsets are pre-sub.
+            EmitMovRegFromMem(R11, MtTaskSlot);
+            EmitSubRsp(64);
+            for (int i = 0; i < 4; i++)
+            {
+                EmitMovRegFromMemDisp(Rax, R11, 80 + i * 8);
+                EmitMovMemFromReg(32 + i * 8, Rax);
+            }
+            EmitMovRegFromMemDisp(Rax, Rsi, 16); // reload code (clobbered above)
             Emit(0xFF, 0xD0); // call rax
-            EmitAddRsp(32);
+            EmitAddRsp(64);
             EmitLeaString(Rax, 0);
             EmitMovRegFromMem(Rcx, recSlot);
             EmitMovMemDispFromReg(0, Rax, Rcx); // head = record.prev
