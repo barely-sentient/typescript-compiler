@@ -452,6 +452,7 @@ internal sealed class AstLowerer
             EmitReturn(UndefinedOperand());
             FinishFunction();
         }
+        if (_statHelpersNeeded) EmitStatHelpers();
         _context.Module = new IrModule(_functions);
     }
 
@@ -4206,19 +4207,217 @@ internal sealed class AstLowerer
         "writeFileSync" => LowerFsWrite(call, argumentOffset: 0, "fs.writeFileSync"),
         "readFileSync" => LowerFsReadSync(call),
         "readFile" => LowerFsReadCallback(call),
+        "appendFileSync" => LowerFsAppend(call, "fs.appendFileSync", "$nodeFsAppend"),
+        "statSync" => LowerFsStat(call, "fs.statSync", "$nodeFsStat"),
+        "readdirSync" => LowerFsReaddir(call, "fs.readdirSync", "$nodeFsReaddir"),
+        "mkdirSync" => LowerFsMkdir(call, "fs.mkdirSync", "$nodeFsMkdir"),
+        "rmSync" => LowerFsRm(call, "fs.rmSync", "$nodeFsRm"),
+        "appendFile" => LowerFsAppendCallback(call),
+        "stat" => LowerFsStatCallback(call),
+        "readdir" => LowerFsReaddirCallback(call),
+        "mkdir" => LowerFsMkdirCallback(call),
+        "rm" => LowerFsRmCallback(call),
         _ => throw new IrLoweringException(call,
-            $"fs.{prop} is not supported in this runtime slice (TR-023 supports existsSync, writeFileSync, readFileSync and callback readFile)."),
+            $"fs.{prop} is not supported in this runtime slice (TR-023/TR-044 support existsSync, readFileSync, writeFileSync, appendFileSync, statSync, readdirSync, mkdirSync, rmSync and callback forms)."),
     };
 
     private IrOperand LowerFsPromisesCall(CallExpressionNode call, string prop) => prop switch
     {
-        // fs.promises operations settle a real promise; failures reject rather
-        // than throwing synchronously (residual cleanup, TR-044 semantics).
+        // fs.promises operations settle a real promise; failures reject with
+        // an Error object rather than throwing synchronously (TR-044).
         "writeFile" => LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile", "$nodeFsWritePromise"),
         "readFile" => LowerFsReadSync(call, "fs.promises.readFile", "$nodeFsReadPromise"),
+        "appendFile" => LowerFsAppend(call, "fs.promises.appendFile", "$nodeFsAppendPromise"),
+        "stat" => LowerFsStat(call, "fs.promises.stat", "$nodeFsStatPromise"),
+        "readdir" => LowerFsReaddir(call, "fs.promises.readdir", "$nodeFsReaddirPromise"),
+        "mkdir" => LowerFsMkdir(call, "fs.promises.mkdir", "$nodeFsMkdirPromise"),
+        "rm" => LowerFsRm(call, "fs.promises.rm", "$nodeFsRmPromise"),
         _ => throw new IrLoweringException(call,
-            $"fs.promises.{prop} is not supported in this runtime slice (TR-023 supports fs.promises.readFile/writeFile)."),
+            $"fs.promises.{prop} is not supported in this runtime slice (TR-023/TR-044 support readFile, writeFile, appendFile, stat, readdir, mkdir and rm)."),
     };
+
+    // ---------- expanded fs ops (TR-044) ----------
+
+    private bool _statHelpersNeeded;
+
+    private IrOperand EmitFsNamedSpecialCall(string target, string? name, params IrOperand[] arguments)
+    {
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function(target), Name = name,
+            Arguments = arguments.Select(a => new IrArgument(a)).ToList(),
+        });
+        return IrOperand.Register(result);
+    }
+
+    private static bool OptionsHasTrue(AstNode? node, string name)
+    {
+        if (node is not ObjectLiteralNode obj) return false;
+        foreach (AstNode prop in obj.Properties)
+        {
+            if (prop is not PropertyAssignmentNode pa || pa.Value is not LiteralNode { LiteralKind: LiteralKind.True })
+                continue;
+            string? key = pa.Key switch
+            {
+                IdentifierNode id => id.Name,
+                LiteralNode { LiteralKind: LiteralKind.String } lit => StringLiteralInner(lit),
+                _ => null,
+            };
+            if (key == name) return true;
+        }
+        return false;
+    }
+
+    private IrOperand LowerFsStat(CallExpressionNode call, string api, string special)
+    {
+        RequireArgumentCount(call, 1, 2, api);
+        _statHelpersNeeded = true;
+        return EmitFsSpecialCall(special, LowerExpression(call.Arguments[0]));
+    }
+
+    private IrOperand LowerFsReaddir(CallExpressionNode call, string api, string special)
+    {
+        RequireArgumentCount(call, 1, 2, api);
+        return EmitFsSpecialCall(special, LowerExpression(call.Arguments[0]));
+    }
+
+    private IrOperand LowerFsMkdir(CallExpressionNode call, string api, string special)
+    {
+        RequireArgumentCount(call, 1, 2, api);
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        string? tag = call.Arguments.Count == 2 && OptionsHasTrue(call.Arguments[1], "recursive")
+            ? "fsmkdir:recursive" : null;
+        return EmitFsNamedSpecialCall(special, tag, path);
+    }
+
+    private IrOperand LowerFsAppend(CallExpressionNode call, string api, string special)
+    {
+        RequireArgumentCount(call, 2, 3, api);
+        if (call.Arguments.Count == 3 && call.Arguments[2] is not LiteralNode { LiteralKind: LiteralKind.Null })
+        {
+            string? inner = StringLiteralInner(call.Arguments[2]);
+            if (inner is null || NormalizeBufferEncoding(inner) != "utf8")
+                throw new IrLoweringException(call,
+                    $"{api} requires a string literal 'utf8' encoding argument in this slice (TR-044).");
+        }
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        IrOperand data = LowerExpression(call.Arguments[1]);
+        return EmitFsSpecialCall(special, path, data);
+    }
+
+    private IrOperand LowerFsRm(CallExpressionNode call, string api, string special)
+    {
+        RequireArgumentCount(call, 1, 2, api);
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        var flags = new List<string>();
+        if (call.Arguments.Count == 2)
+        {
+            if (OptionsHasTrue(call.Arguments[1], "recursive")) flags.Add("recursive");
+            if (OptionsHasTrue(call.Arguments[1], "force")) flags.Add("force");
+        }
+        string? tag = flags.Count > 0 ? "fsrm:" + string.Join(",", flags) : null;
+        return EmitFsNamedSpecialCall(special, tag, path);
+    }
+
+    /// <summary>Error-first callback invocation shared by the fs callback
+    /// forms (TR-044): the special call leaves err in $fsErr and data as its
+    /// result; the callback receives (err, data).</summary>
+    private IrOperand LowerFsErrCallback(CallExpressionNode call, AstNode callbackNode, Func<IrOperand> emitData)
+    {
+        if (callbackNode is SpreadElementNode)
+            throw new IrLoweringException(call, "fs callback may not be a spread element (TR-044).");
+        IrOperand data = emitData();
+        IrOperand callback = LowerExpression(callbackNode);
+        string callbackResult = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = callbackResult, Left = callback, CalleeIsClosure = _needsClosures,
+            Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
+        });
+        return UndefinedOperand();
+    }
+
+    private IrOperand LowerFsStatCallback(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 2, "fs.stat");
+        _statHelpersNeeded = true;
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsSpecialCall("$nodeFsStatCb", path));
+    }
+
+    private IrOperand LowerFsReaddirCallback(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 1, 2, "fs.readdir");
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsSpecialCall("$nodeFsReaddirCb", path));
+    }
+
+    private IrOperand LowerFsMkdirCallback(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 2, 3, "fs.mkdir");
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        string? tag = call.Arguments.Count == 3 && OptionsHasTrue(call.Arguments[1], "recursive")
+            ? "fsmkdir:recursive" : null;
+        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsNamedSpecialCall("$nodeFsMkdirCb", tag, path));
+    }
+
+    private IrOperand LowerFsAppendCallback(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 3, 4, "fs.appendFile");
+        if (call.Arguments.Count == 4 && call.Arguments[2] is not LiteralNode { LiteralKind: LiteralKind.Null })
+        {
+            string? inner = StringLiteralInner(call.Arguments[2]);
+            if (inner is null || NormalizeBufferEncoding(inner) != "utf8")
+                throw new IrLoweringException(call,
+                    "fs.appendFile requires a string literal 'utf8' encoding argument in this slice (TR-044).");
+        }
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        IrOperand data = LowerExpression(call.Arguments[1]);
+        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsSpecialCall("$nodeFsAppendCb", path, data));
+    }
+
+    private IrOperand LowerFsRmCallback(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 2, 3, "fs.rm");
+        IrOperand path = LowerExpression(call.Arguments[0]);
+        var flags = new List<string>();
+        if (call.Arguments.Count == 3)
+        {
+            if (OptionsHasTrue(call.Arguments[1], "recursive")) flags.Add("recursive");
+            if (OptionsHasTrue(call.Arguments[1], "force")) flags.Add("force");
+        }
+        string? tag = flags.Count > 0 ? "fsrm:" + string.Join(",", flags) : null;
+        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsNamedSpecialCall("$nodeFsRmCb", tag, path));
+    }
+
+    /// <summary>Stat helper methods (TR-044): $statIsFile/$statIsDirectory
+    /// read the stat object's mode field (0 = file, 1 = directory).</summary>
+    private void EmitStatHelpers()
+    {
+        EmitStatHelper("$statIsFile", modeValue: 0);
+        EmitStatHelper("$statIsDirectory", modeValue: 1);
+    }
+
+    private void EmitStatHelper(string name, int modeValue)
+    {
+        if (_functions.Any(f => f.Name == name)) return;
+        _builder = new FunctionBuilder(name, returnType: null);
+        _builder.InitCurrent();
+        _entrySkipCount = 0;
+        _builder.Parameters.Add(new IrParameter("$this", "$this", null));
+        string modeReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.LoadMember, Result = modeReg, Left = IrOperand.Variable("$this"), Name = "mode" });
+        string cmpReg = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Binary, Result = cmpReg, Left = IrOperand.Register(modeReg),
+            Right = IrOperand.Literal(IrConstant.Numeric(modeValue.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            Operator = TokenKind.StrictEquals,
+        });
+        _builder.Emit(new IrInstruction { Opcode = IrOpcode.Return, Left = IrOperand.Register(cmpReg) });
+        FinishFunction();
+    }
 
     private IrOperand EmitFulfilledPromise(IrOperand value)
     {

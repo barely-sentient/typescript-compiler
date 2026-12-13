@@ -193,11 +193,12 @@ public class NodeApiTests
             var image = Compile(
                 "function f() {\n" +
                 $"    try {{ fs.readFileSync(\"{missing}\", 'utf8'); return 9; }}\n" +
-                "    catch (e) { return 100 + e.length; }\n" +
+                "    catch (e) { return (e.code === 'ENOENT' ? 1000 : 0) + (e.name === 'Error' ? 100 : 0) + e.message.length; }\n" +
                 "}\n");
 
             long result = NativeExecution.Execute<Int64Func, long>(image, "f", f => f());
-            Assert.Equal(133, result);
+            // fs failures are Error objects (TR-044): code/name/message (33 chars)
+            Assert.Equal(1133, result);
         }
         finally { TryDelete(missing); }
     }
