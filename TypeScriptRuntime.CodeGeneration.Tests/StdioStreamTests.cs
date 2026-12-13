@@ -105,6 +105,68 @@ public class StdioStreamTests
         }
     }
 
+    [Fact]
+    public void CreateReadStreamDeliversBoundedChunksForLargeFiles()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-stream-big-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = data + ".out";
+        try
+        {
+            string content = string.Concat(Enumerable.Range(0, 10000).Select(_ => "0123456789"));
+            File.WriteAllText(data, content);
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    fs.createReadStream(\"{data}\")\n" +
+                    $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", `${{chunk.length}};`); fs.appendFileSync(\"{output}\", chunk); }})\n" +
+                    $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
+                    "    return 1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            string expected =
+                "32768;" + content[..32768] +
+                "32768;" + content[32768..65536] +
+                "32768;" + content[65536..98304] +
+                "1696;" + content[98304..] + "|END";
+            Assert.Equal(expected, File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void CreateReadStreamEmptyFileFiresEndWithoutData()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-stream-empty-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = data + ".out";
+        try
+        {
+            File.WriteAllText(data, "");
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    fs.createReadStream(\"{data}\")\n" +
+                    $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", \"DATA\"); }})\n" +
+                    $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
+                    "    return 1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("|END", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
     private static (string Stdout, string Stderr) RunExecutableCapturingBoth(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());

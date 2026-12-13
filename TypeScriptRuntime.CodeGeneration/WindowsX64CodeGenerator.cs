@@ -6498,9 +6498,10 @@ public sealed class WindowsX64CodeGenerator
         // ---------- read streams (TR-046) ----------
         // Stream objects are dyn objects ({path, _dataCb, _endCb, _errorCb,
         // _started, _ended, _errorObj}) with header[8] = StreamMagic.
-        // .on('data', cb) pumps synchronously: the whole file is delivered
-        // as one chunk, then 'end' fires (immediately if registered late);
-        // open failures deliver 'error' with an fs Error object.
+        // .on('data', cb) pumps synchronously: the file is delivered in
+        // bounded string chunks (32768 chars = Node's 64 KiB highWaterMark
+        // in UTF-16 terms), then 'end' fires (immediately if registered
+        // late); open failures deliver 'error' with an fs Error object.
 
         private const long StreamMagic = 0x53545245414D3101;
 
@@ -6688,7 +6689,76 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemDispFromReg(8, Rax, Rdx);
             }
             EmitStreamLoadProp(streamSlot, "_dataCb", cbSlot);
-            EmitStreamInvokeCb(cbSlot, chunkSlot);
+            // Deliver the converted string in bounded chunks (residual
+            // cleanup): Node's default highWaterMark is 64 KiB; our UTF-16
+            // chunks carry 32768 chars. Empty files fire no 'data'.
+            {
+                int pieceSlot = SlotOffset("$allElem");
+                int indexSlot = SlotOffset("$strNum");
+                int lenSlot = SlotOffset("$strNum2");
+                string loopLabel = NewLocalLabel("stream-chunk-loop");
+                string lenOkLabel = NewLocalLabel("stream-chunk-len-ok");
+                string chunkDoneLabel = NewLocalLabel("stream-chunk-done");
+                EmitXor32(Rax);
+                EmitMovMemFromReg(indexSlot, Rax);
+                MarkLocalLabel(loopLabel);
+                EmitMovRegFromMem(Rax, chunkSlot);
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);      // total chars
+                EmitMovRegFromMem(Rdx, indexSlot);
+                EmitRegReg(0x39, Rdx, Rcx);              // cmp idx, total
+                EmitJccLocal(0x3, chunkDoneLabel);       // jae done
+                EmitRegReg(0x89, Rax, Rcx);              // rax = total
+                Emit(0x48, 0x29, 0xD0);                  // sub rax, rdx (remaining)
+                EmitMovRegImm64(Rcx, 32768);
+                EmitRegReg(0x39, Rax, Rcx);              // cmp remaining, 32768
+                EmitJccLocal(0x6, lenOkLabel);           // jbe lenOk
+                EmitRegReg(0x89, Rax, Rcx);              // rax = 32768
+                MarkLocalLabel(lenOkLabel);
+                EmitMovMemFromReg(lenSlot, Rax);
+                EmitRegReg(0x01, Rax, Rax);              // byte length
+                Emit(0x48, 0x83, 0xC0, 0x12);            // add rax, 18
+                EmitRegReg(0x89, Rdx, Rax);              // rdx = size
+                EmitXor32(Rcx);
+                Emit(0x41, 0xB8); EmitInt32(0x3000);     // r8d = MEM_COMMIT|MEM_RESERVE
+                Emit(0x41, 0xB9); EmitInt32(0x40);       // r9d = PAGE_READWRITE
+                EmitCallVirtualAllocRaw();
+                EmitMovMemFromReg(pieceSlot, Rax);
+                EmitMovRegFromMem(Rdx, lenSlot);
+                EmitMovMemDispFromReg(0, Rax, Rdx);      // chars
+                EmitRegReg(0x01, Rdx, Rdx);
+                EmitMovMemDispFromReg(8, Rax, Rdx);      // bytes
+                // Copy chars piece[j] = chunk[idx+j] with an explicit word
+                // loop (rep movsw proved unreliable in this emission context).
+                {
+                    int copySlot = SlotOffset("$strJ");
+                    string copyLoopLabel = NewLocalLabel("stream-chunk-copy-loop");
+                    string copyDoneLabel = NewLocalLabel("stream-chunk-copy-done");
+                    EmitXor32(Rax);
+                    EmitMovMemFromReg(copySlot, Rax);
+                    MarkLocalLabel(copyLoopLabel);
+                    EmitMovRegFromMem(Rax, copySlot);
+                    EmitMovRegFromMem(Rcx, lenSlot);
+                    EmitRegReg(0x39, Rax, Rcx);          // cmp j, len
+                    EmitJccLocal(0x3, copyDoneLabel);    // jae done
+                    EmitMovRegFromMem(Rcx, indexSlot);
+                    EmitRegReg(0x01, Rcx, Rax);          // rcx = idx + j
+                    EmitMovRegFromMem(Rax, chunkSlot);
+                    EmitLoadCharWord(Rdx, Rax, Rcx);     // dx = chunk[idx+j]
+                    EmitMovRegFromMem(Rax, pieceSlot);
+                    EmitMovRegFromMem(Rcx, copySlot);
+                    EmitStoreCharWord(Rdx, Rax, Rcx);    // piece[j] = dx
+                    EmitIncSlot("$strJ");
+                    EmitJmp(copyLoopLabel);
+                    MarkLocalLabel(copyDoneLabel);
+                }
+                EmitStreamInvokeCb(cbSlot, pieceSlot);
+                EmitMovRegFromMem(Rax, indexSlot);
+                EmitMovRegFromMem(Rcx, lenSlot);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovMemFromReg(indexSlot, Rax);
+                EmitJmp(loopLabel);
+                MarkLocalLabel(chunkDoneLabel);
+            }
             EmitMovRegImm64(Rax, 1);
             EmitMovMemFromReg(tmpSlot, Rax);
             EmitFsDynStore(streamSlot, "_ended", tmpSlot);
