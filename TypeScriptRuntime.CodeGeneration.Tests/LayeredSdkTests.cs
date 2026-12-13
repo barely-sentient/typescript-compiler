@@ -9,10 +9,10 @@ namespace TypeScriptRuntime.CodeGeneration.Tests;
 
 /// <summary>Layered SDK (TR-058, ADR-0001): http server and client compose
 /// from one codegen socket-primitive layer (identical Linux thunks) and one
-/// shared TypeScript HTTP message layer bundled from SdkSources; lowerer
-/// dispatch for http goes through the SDK module, not central per-method
-/// branches. Behavioral evidence for the shared layer itself is the
-/// executed TR-054/TR-055 suites.</summary>
+/// shared TypeScript HTTP message layer (stdlib/http.ts, embedded per
+/// ADR-0002); lowerer dispatch for http goes through the SDK module, not
+/// central per-method branches. Behavioral evidence for the shared layer
+/// itself is the executed TR-054/TR-055 suites.</summary>
 [Collection("HttpServerSerial")]
 public class LayeredSdkTests
 {

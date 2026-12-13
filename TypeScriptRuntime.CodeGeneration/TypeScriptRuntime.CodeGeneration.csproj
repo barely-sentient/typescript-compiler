@@ -1,13 +1,23 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\TypeScriptRuntime.IntermediateRepresentation\TypeScriptRuntime.IntermediateRepresentation.csproj" />
+  </ItemGroup>
+
+  <!-- Stdlib TypeScript sources (repo-root stdlib/, ADR-0002): embedded so
+       the tsexe tool carries the library inside its assembly. LogicalName
+       is the stable lookup key used by StdlibSources ("stdlib/<name>.ts");
+       add one item per stdlib module. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\stdlib\http.ts" LogicalName="stdlib/http.ts" />
   </ItemGroup>
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>CS1591</WarningsAsErrors>
   </PropertyGroup>
 
 </Project>

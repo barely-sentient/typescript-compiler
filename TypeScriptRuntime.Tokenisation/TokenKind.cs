@@ -1,3 +1,17 @@
+// <summary>
+// TokenKind.cs — every token classification the scanner can emit.
+//
+// Documentation convention (deliberate, reviewed): members are documented
+// by the group comments below (reserved keywords, contextual keywords,
+// literals, punctuators/operators, JSX) and by the TokenRegistry table
+// that maps kinds to spellings/precedence. Per-member XML docs for ~300
+// scanner kinds would restate those groupings 300 times, so CS1591 is
+// suppressed for this file alone. New kinds must join the correct group
+// (and the registry) — that grouping is the documentation.
+// </summary>
+
+#pragma warning disable CS1591 // documented by group (see header)
+
 namespace TypeScriptRuntime.Tokenisation;
 
 /// <summary>

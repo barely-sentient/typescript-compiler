@@ -16,6 +16,9 @@ namespace TypeScriptRuntime.SemanticAnalysis;
 /// </summary>
 public static class ScopeResolver
 {
+    /// <summary>Builds the scope tree for a program and resolves every identifier reference.</summary>
+    /// <param name="program">The parsed program to resolve.</param>
+    /// <returns>Global scope, resolved references, and unresolved-identifier diagnostics.</returns>
     public static ScopeResolution Resolve(ProgramNode program)
     {
         ArgumentNullException.ThrowIfNull(program);

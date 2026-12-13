@@ -2,8 +2,14 @@ namespace TypeScriptRuntime.TypeSystem;
 
 /// <summary>One laid-out object field: name, type, byte offset, and field size (TR-006-B).
 /// Readonly/optional modifiers are retained from signatures and mapped types (TR-027-B).</summary>
+/// <param name="Name">Field name.</param>
+/// <param name="Type">Field type.</param>
+/// <param name="Offset">Byte offset within the object layout.</param>
+/// <param name="IsReadonly">Whether the field was declared <c>readonly</c>.</param>
+/// <param name="IsOptional">Whether the field was declared optional (<c>?</c>).</param>
 public sealed record FieldLayout(string Name, RuntimeType Type, int Offset, bool IsReadonly = false, bool IsOptional = false)
 {
+    /// <summary>Size in bytes of this field's type.</summary>
     public int Size => Type.Size;
 }
 
@@ -17,11 +23,15 @@ public sealed class ObjectRuntimeType : RuntimeType
 {
     private readonly Dictionary<string, FieldLayout> _byName;
 
+    /// <summary>Creates an object type from plain (name, type) fields.</summary>
+    /// <param name="fields">Fields in declaration order; names must be unique.</param>
     public ObjectRuntimeType(IReadOnlyList<(string Name, RuntimeType Type)> fields)
         : this(fields.Select(f => (f.Name, f.Type, false, false)).ToArray())
     {
     }
 
+    /// <summary>Creates an object type retaining readonly/optional modifiers.</summary>
+    /// <param name="fields">Fields with modifiers, in declaration order; names must be unique.</param>
     public ObjectRuntimeType(IReadOnlyList<(string Name, RuntimeType Type, bool IsReadonly, bool IsOptional)> fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
@@ -41,14 +51,23 @@ public sealed class ObjectRuntimeType : RuntimeType
         Alignment = alignment;
     }
 
+    /// <summary>Laid-out fields in declaration order.</summary>
     public IReadOnlyList<FieldLayout> Fields { get; }
+    /// <inheritdoc />
     public override int Size { get; }
+    /// <inheritdoc />
     public override int Alignment { get; }
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Object;
-    public override bool IsReferenceType => false; // inline layout value; boxing is a codegen decision (TR-012)
+    /// <inheritdoc /> (inline layout value; boxing is a codegen decision, TR-012)
+    public override bool IsReferenceType => false;
 
+    /// <summary>Finds a field by name, or null when absent.</summary>
+    /// <param name="name">Field name (ordinal comparison).</param>
     public FieldLayout? GetField(string name) => _byName.GetValueOrDefault(name);
 
+    /// <summary>Byte offset of a named field.</summary>
+    /// <param name="name">Field name (ordinal comparison).</param>
     /// <exception cref="ArgumentException">No field with that name.</exception>
     public int GetFieldOffset(string name) =>
         _byName.TryGetValue(name, out var field)

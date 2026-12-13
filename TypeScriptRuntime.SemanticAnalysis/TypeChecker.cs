@@ -1,3 +1,14 @@
+// <summary>
+// TypeChecker.cs — no-coercion type checking (TR-008).
+//
+// Declared types come from annotations (converted via the type-system
+// project), otherwise from inferred initializers or implicit any.
+// Diagnostics are produced exactly where the criteria require them —
+// assignment to a differently-typed target and return from a
+// differently-typed function — and nowhere else: this checker is
+// deliberately face-value, importing no JavaScript coercion rules.
+// </summary>
+
 using TypeScriptRuntime.Parsing;
 using TypeScriptRuntime.Tokenisation;
 using TypeScriptRuntime.TypeSystem;
@@ -5,19 +16,30 @@ using TypeScriptRuntime.TypeSystem;
 namespace TypeScriptRuntime.SemanticAnalysis;
 
 /// <summary>A type-compatibility diagnostic at an offending node (TR-008).</summary>
+/// <param name="node">The offending node.</param>
+/// <param name="message">Why the types are incompatible.</param>
 public sealed class TypeDiagnostic(AstNode node, string message)
 {
+    /// <summary>The offending node.</summary>
     public AstNode Node { get; } = node;
+    /// <summary>Why the types are incompatible.</summary>
     public string Message { get; } = message;
+    /// <summary>0-based offset of the offending node.</summary>
     public int Offset => Node.Token.Start;
+    /// <summary>1-based line of the offending node.</summary>
     public int Line => Node.Token.Line;
+    /// <summary>1-based column of the offending node.</summary>
     public int Column => Node.Token.Column;
 }
 
 /// <summary>Result of type checking: scope resolution plus compatibility diagnostics.</summary>
+/// <param name="scopes">The scope resolution the checker ran over.</param>
+/// <param name="diagnostics">Compatibility diagnostics, in encounter order.</param>
 public sealed class TypeCheckResult(ScopeResolution scopes, IReadOnlyList<TypeDiagnostic> diagnostics)
 {
+    /// <summary>The scope resolution the checker ran over.</summary>
     public ScopeResolution Scopes { get; } = scopes;
+    /// <summary>Compatibility diagnostics, in encounter order.</summary>
     public IReadOnlyList<TypeDiagnostic> Diagnostics { get; } = diagnostics;
 }
 
@@ -31,6 +53,9 @@ public sealed class TypeCheckResult(ScopeResolution scopes, IReadOnlyList<TypeDi
 /// </summary>
 public static class TypeChecker
 {
+    /// <summary>Runs scope resolution plus face-value compatibility checking over a program.</summary>
+    /// <param name="program">The parsed program to check.</param>
+    /// <returns>Scopes and diagnostics (empty when the program type-checks clean).</returns>
     public static TypeCheckResult Check(ProgramNode program)
     {
         ArgumentNullException.ThrowIfNull(program);

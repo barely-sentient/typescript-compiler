@@ -19,6 +19,10 @@ public static class LinuxElfEmitter
     private const int HeaderSize = 64 + 56; // Elf64_Ehdr + one Elf64_Phdr
     private const int StartSize = 36;
 
+    /// <summary>Wraps a compiled image in an ELF64 executable (single RWX PT_LOAD segment).</summary>
+    /// <param name="image">The compiled machine-code image.</param>
+    /// <param name="entryFunctionName">Function to enter (its return value becomes the exit code).</param>
+    /// <returns>The complete ELF file bytes.</returns>
     public static byte[] Emit(MachineCodeImage image, string entryFunctionName = "$main")
     {
         ArgumentNullException.ThrowIfNull(image);

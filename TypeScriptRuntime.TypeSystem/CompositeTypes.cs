@@ -3,13 +3,20 @@ using TypeScriptRuntime.Parsing;
 namespace TypeScriptRuntime.TypeSystem;
 
 /// <summary>An array type: a reference (8 bytes) to elements of <see cref="ElementType"/> (TR-006-C).</summary>
+/// <param name="elementType">The element type.</param>
 public sealed class ArrayRuntimeType(RuntimeType elementType) : RuntimeType
 {
+    /// <summary>The element type.</summary>
     public RuntimeType ElementType { get; } = elementType ?? throw new ArgumentNullException(nameof(elementType));
+    /// <summary>Stride in bytes between consecutive elements.</summary>
     public int ElementSize => ElementType.Size;
+    /// <inheritdoc />
     public override int Size => 8;
+    /// <inheritdoc />
     public override int Alignment => 8;
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Array;
+    /// <inheritdoc />
     public override bool IsReferenceType => true;
 }
 
@@ -18,6 +25,8 @@ public sealed class TupleRuntimeType : RuntimeType
 {
     private readonly int[] _offsets;
 
+    /// <summary>Creates a tuple type and lays out its elements sequentially.</summary>
+    /// <param name="elements">Element types in order.</param>
     public TupleRuntimeType(IReadOnlyList<RuntimeType> elements)
     {
         ArgumentNullException.ThrowIfNull(elements);
@@ -25,11 +34,17 @@ public sealed class TupleRuntimeType : RuntimeType
         Elements = elements;
     }
 
+    /// <summary>Element types in order.</summary>
     public IReadOnlyList<RuntimeType> Elements { get; }
+    /// <inheritdoc />
     public override int Size { get; }
+    /// <inheritdoc />
     public override int Alignment { get; }
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Tuple;
 
+    /// <summary>Byte offset of element <paramref name="index"/> in the tuple layout.</summary>
+    /// <param name="index">Element position.</param>
     /// <exception cref="ArgumentOutOfRangeException">Index outside the tuple.</exception>
     public int GetElementOffset(int index)
     {
@@ -38,29 +53,43 @@ public sealed class TupleRuntimeType : RuntimeType
         return _offsets[index];
     }
 
+    /// <summary>Byte offset of every element, in order.</summary>
     public IReadOnlyList<int> ElementOffsets => _offsets;
 }
 
 /// <summary>A function type: a single pointer-sized callable (TR-006-C retains
 /// parameter and return constituents).</summary>
+/// <param name="parameters">Parameter types in order.</param>
+/// <param name="returnType">The return type.</param>
 public sealed class FunctionRuntimeType(IReadOnlyList<RuntimeType> parameters, RuntimeType returnType) : RuntimeType
 {
+    /// <summary>Parameter types in order.</summary>
     public IReadOnlyList<RuntimeType> Parameters { get; } = parameters ?? throw new ArgumentNullException(nameof(parameters));
+    /// <summary>The return type.</summary>
     public RuntimeType ReturnType { get; } = returnType ?? throw new ArgumentNullException(nameof(returnType));
+    /// <inheritdoc />
     public override int Size => 8;
+    /// <inheritdoc />
     public override int Alignment => 8;
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Function;
+    /// <inheritdoc />
     public override bool IsReferenceType => true;
 }
 
 /// <summary>A union type recording its constituents (TR-006-C). Runtime size is
 /// the largest constituent (alignment likewise); tagging is a later concern.</summary>
+/// <param name="constituents">Member types (at least one required).</param>
 public sealed class UnionRuntimeType(IReadOnlyList<RuntimeType> constituents) : RuntimeType
 {
+    /// <summary>Member types.</summary>
     public IReadOnlyList<RuntimeType> Constituents { get; } =
         constituents.Count > 0 ? constituents : throw new ArgumentException("Union needs at least one constituent.", nameof(constituents));
+    /// <inheritdoc />
     public override int Size => Constituents.Max(c => c.Size);
+    /// <inheritdoc />
     public override int Alignment => Constituents.Max(c => c.Alignment);
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Union;
 }
 
@@ -69,6 +98,8 @@ public sealed class UnionRuntimeType(IReadOnlyList<RuntimeType> constituents) : 
 /// layout is computed over the merged fields; otherwise size/alignment are the maxima.</summary>
 public sealed class IntersectionRuntimeType : RuntimeType
 {
+    /// <summary>Creates an intersection, merging object constituents when possible.</summary>
+    /// <param name="constituents">Member types (at least one required).</param>
     public IntersectionRuntimeType(IReadOnlyList<RuntimeType> constituents)
     {
         ArgumentNullException.ThrowIfNull(constituents);
@@ -95,13 +126,17 @@ public sealed class IntersectionRuntimeType : RuntimeType
         }
     }
 
+    /// <summary>Member types.</summary>
     public IReadOnlyList<RuntimeType> Constituents { get; }
 
     /// <summary>The merged object layout when all constituents are object types; otherwise null.</summary>
     public ObjectRuntimeType? MergedObject { get; }
 
+    /// <inheritdoc />
     public override int Size { get; }
+    /// <inheritdoc />
     public override int Alignment { get; }
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Intersection;
 }
 
@@ -109,6 +144,10 @@ public sealed class IntersectionRuntimeType : RuntimeType
 /// the primitive type it is a subtype of (TR-006-C).</summary>
 public sealed class LiteralRuntimeType : RuntimeType
 {
+    /// <summary>Creates a literal type and resolves its underlying primitive.</summary>
+    /// <param name="literalKind">Which literal form this is.</param>
+    /// <param name="text">The literal's source text (for diagnostics/identity).</param>
+    /// <param name="isUndefinedLiteral">True for the bare <c>undefined</c> literal.</param>
     public LiteralRuntimeType(LiteralKind literalKind, string text, bool isUndefinedLiteral = false)
     {
         LiteralKind = literalKind;
@@ -124,21 +163,33 @@ public sealed class LiteralRuntimeType : RuntimeType
         };
     }
 
+    /// <summary>Which literal form this is.</summary>
     public LiteralKind LiteralKind { get; }
+    /// <summary>The literal's source text.</summary>
     public string Text { get; }
+    /// <summary>The primitive type this literal is a subtype of.</summary>
     public PrimitiveRuntimeType Underlying { get; }
+    /// <inheritdoc />
     public override int Size => Underlying.Size;
+    /// <inheritdoc />
     public override int Alignment => Underlying.Alignment;
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Literal;
 }
 
 /// <summary>A promise of <see cref="ValueType"/> (TR-032): a reference (8 bytes)
 /// whose awaited value has the wrapped type.</summary>
+/// <param name="valueType">The fulfilled-value type.</param>
 public sealed class PromiseRuntimeType(RuntimeType valueType) : RuntimeType
 {
+    /// <summary>The fulfilled-value type.</summary>
     public RuntimeType ValueType { get; } = valueType ?? throw new ArgumentNullException(nameof(valueType));
+    /// <inheritdoc />
     public override int Size => 8;
+    /// <inheritdoc />
     public override int Alignment => 8;
+    /// <inheritdoc />
     public override RuntimeTypeKind Kind => RuntimeTypeKind.Promise;
+    /// <inheritdoc />
     public override bool IsReferenceType => true;
 }

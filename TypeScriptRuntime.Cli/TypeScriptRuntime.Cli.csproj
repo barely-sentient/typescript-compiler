@@ -9,6 +9,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>CS1591</WarningsAsErrors>
     <!-- NuGet tool packaging: `dotnet tool install -g TypeScriptRuntime.Cli`
          puts the `tsexe` command on PATH (TypeScript -> Windows .exe). -->
     <PackAsTool>true</PackAsTool>

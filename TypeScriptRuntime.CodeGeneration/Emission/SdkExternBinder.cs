@@ -3,13 +3,20 @@ using System.Runtime.InteropServices;
 namespace TypeScriptRuntime.CodeGeneration;
 
 /// <summary>Failure to resolve an SDK extern, naming the missing symbol (TR-015-B).</summary>
+/// <param name="symbolName">The extern name that could not be resolved.</param>
+/// <param name="message">Why resolution failed.</param>
+/// <param name="innerException">Underlying loader/resolver failure, when any.</param>
 public sealed class SdkExternException(string symbolName, string message, Exception? innerException = null)
     : Exception(message, innerException)
 {
+    /// <summary>The extern name that could not be resolved.</summary>
     public string SymbolName { get; } = symbolName;
 }
 
 /// <summary>Catalogue entry for one extern: the DLL and export it binds to.</summary>
+/// <param name="Name">The extern name generated code references.</param>
+/// <param name="DllName">Library the export lives in (e.g. "kernel32.dll").</param>
+/// <param name="ExportName">Exported symbol name within that library.</param>
 public sealed record SdkExternInfo(string Name, string DllName, string ExportName);
 
 /// <summary>
@@ -92,6 +99,8 @@ public sealed class SdkExternBinder
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;
 
+    /// <summary>Creates a binder over the standard catalogue (or a custom export resolver for tests/hosts).</summary>
+    /// <param name="exportResolver">Optional (dll, export) → pointer override; defaults to NativeLibrary loading.</param>
     public SdkExternBinder(Func<string, string, IntPtr>? exportResolver = null)
     {
         _exportResolver = exportResolver ?? ResolveViaNativeLibrary;

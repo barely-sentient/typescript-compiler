@@ -4,9 +4,12 @@ using TypeScriptRuntime.SemanticAnalysis;
 namespace TypeScriptRuntime.IntermediateRepresentation;
 
 /// <summary>Shared state threaded through lowering passes (TR-009).</summary>
+/// <param name="program">The program being lowered.</param>
 public sealed class IrLoweringContext(ProgramNode program)
 {
+    /// <summary>The program being lowered.</summary>
     public ProgramNode Program { get; } = program;
+    /// <summary>Scope resolution result (set by pass 1).</summary>
     public ScopeResolution? Scopes { get; set; }
 
     /// <summary>Function-like AST node → IR function name (discovery).</summary>
@@ -48,27 +51,35 @@ public sealed class IrLoweringContext(ProgramNode program)
     /// invoked by another's indirect calls (layered SDK http).</summary>
     public bool ForceClosures { get; set; }
 
+    /// <summary>The lowered module (set by the ast-to-ir pass).</summary>
     public IrModule? Module { get; set; }
 }
 
 /// <summary>One stage of IR lowering. Passes execute strictly in pipeline order (TR-009-C).</summary>
 public interface ILoweringPass
 {
+    /// <summary>Stable pass name recorded in the pipeline execution log.</summary>
     string Name { get; }
+    /// <summary>Runs this pass over the shared context.</summary>
+    /// <param name="context">Shared lowering state.</param>
     void Execute(IrLoweringContext context);
 }
 
 /// <summary>Pass 1: lexical scope resolution (checked-AST prerequisite).</summary>
 public sealed class ScopeResolutionPass : ILoweringPass
 {
+    /// <inheritdoc />
     public string Name => "scope-resolution";
+    /// <inheritdoc />
     public void Execute(IrLoweringContext context) => context.Scopes = ScopeResolver.Resolve(context.Program);
 }
 
 /// <summary>Pass 2: discover every function-like node and assign IR names.</summary>
 public sealed class FunctionDiscoveryPass : ILoweringPass
 {
+    /// <inheritdoc />
     public string Name => "function-discovery";
+    /// <inheritdoc />
     public void Execute(IrLoweringContext context) => FunctionDiscovery.Run(context);
 }
 
@@ -77,7 +88,9 @@ public sealed class FunctionDiscoveryPass : ILoweringPass
 /// after this pass and transform the module.</summary>
 public sealed class AstToIrPass : ILoweringPass
 {
+    /// <inheritdoc />
     public string Name => "ast-to-ir";
+    /// <inheritdoc />
     public void Execute(IrLoweringContext context) => new AstLowerer(context).LowerModule();
 }
 
@@ -89,16 +102,23 @@ public sealed class AstToIrPass : ILoweringPass
 /// </summary>
 public sealed class IrLoweringPipeline
 {
+    /// <summary>Creates a pipeline with the default pass sequence, or a caller-supplied one.</summary>
+    /// <param name="passes">Custom passes in execution order (null for the default sequence).</param>
     public IrLoweringPipeline(IEnumerable<ILoweringPass>? passes = null)
     {
         Passes = (passes ?? DefaultPasses()).ToArray();
     }
 
+    /// <summary>The passes this pipeline executes, in order.</summary>
     public IReadOnlyList<ILoweringPass> Passes { get; }
 
     /// <summary>Pass names in execution order for the most recent <see cref="Lower"/> call.</summary>
     public List<string> ExecutionLog { get; } = [];
 
+    /// <summary>Runs every pass over <paramref name="program"/> and returns the lowered module.</summary>
+    /// <param name="program">The program to lower.</param>
+    /// <param name="context">Pre-built context (linker-supplied), or null to create one.</param>
+    /// <returns>The lowered IR module.</returns>
     public IrModule Lower(ProgramNode program, IrLoweringContext? context = null)
     {
         ArgumentNullException.ThrowIfNull(program);
@@ -115,6 +135,7 @@ public sealed class IrLoweringPipeline
             ?? throw new InvalidOperationException("Lowering pipeline produced no IR module (AstToIrPass missing?).");
     }
 
+    /// <summary>The default sequence: scope-resolution → function-discovery → ast-to-ir → constant-folding → dead-code-elimination.</summary>
     public static IReadOnlyList<ILoweringPass> DefaultPasses() =>
         [new ScopeResolutionPass(), new FunctionDiscoveryPass(), new AstToIrPass(), new ConstantFoldingPass(), new DeadCodeEliminationPass()];
 }

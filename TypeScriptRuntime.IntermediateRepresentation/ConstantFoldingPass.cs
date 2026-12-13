@@ -16,8 +16,10 @@ namespace TypeScriptRuntime.IntermediateRepresentation;
 /// </summary>
 public sealed class ConstantFoldingPass : ILoweringPass
 {
+    /// <inheritdoc />
     public string Name => "constant-folding";
 
+    /// <inheritdoc />
     public void Execute(IrLoweringContext context)
     {
         IrModule module = context.Module
@@ -25,6 +27,9 @@ public sealed class ConstantFoldingPass : ILoweringPass
         context.Module = Fold(module);
     }
 
+    /// <summary>Folds every function in a module (usable without the pipeline).</summary>
+    /// <param name="module">The lowered module to fold.</param>
+    /// <returns>A new module with constant operations replaced.</returns>
     public static IrModule Fold(IrModule module) =>
         new(module.Functions.Select(FoldFunction).ToArray());
 

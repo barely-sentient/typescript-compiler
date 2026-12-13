@@ -33,6 +33,10 @@ public static class WindowsPeEmitter
         IReadOnlyDictionary<string, int> HintNameOffsets,
         int DllNameOffset);
 
+    /// <summary>Wraps a compiled image in a PE32+ executable with IAT imports for its extern call sites.</summary>
+    /// <param name="image">The compiled machine-code image (import mode).</param>
+    /// <param name="entryFunctionName">Entry function (its return value becomes the exit code).</param>
+    /// <returns>The complete PE file bytes.</returns>
     public static byte[] Emit(MachineCodeImage image, string entryFunctionName = "$main")
     {
         ArgumentNullException.ThrowIfNull(image);

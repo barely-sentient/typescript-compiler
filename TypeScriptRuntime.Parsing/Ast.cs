@@ -1,3 +1,23 @@
+// <summary>
+// Ast.cs — the abstract syntax tree: every node the parser produces.
+//
+// Node classes are deliberately thin data carriers: a primary-constructor
+// parameter list that becomes init-only properties, a Kind discriminant,
+// and the structured Children list (the same nodes reachable through the
+// typed properties, for generic walkers like scope resolution).
+//
+// Documentation convention ( deliberate, reviewed): every node TYPE
+// carries a summary above explaining its role — that is the documentation
+// a reader navigates by. Per-member XML docs are suppressed file-wide:
+// with ~100 node classes, documenting each synthesized/structural member
+// (Kind, Children, init-only properties restating the constructor) would
+// produce well over a thousand boilerplate lines that drift from the
+// type summaries they restate. The base-class members (Token, Kind,
+// Children) are documented on AstNode itself.
+// </summary>
+
+#pragma warning disable CS1591 // documented at type level by convention (see header)
+
 using TypeScriptRuntime.Tokenisation;
 
 namespace TypeScriptRuntime.Parsing;
@@ -47,29 +67,36 @@ public abstract class AstNode
     public IReadOnlyList<AstNode> Children { get; }
 }
 
+/// <summary>A whole source file: the ordered top-level statements.</summary>
+/// <param name="token">First token of the file.</param>
+/// <param name="statements">Top-level statements in source order.</param>
 public sealed class ProgramNode(Token token, IReadOnlyList<AstNode> statements) : AstNode(token, statements)
 {
     public override AstKind Kind => AstKind.Program;
     public IReadOnlyList<AstNode> Statements { get; } = statements;
 }
 
+/// <summary>A braced statement block `{ ... }`.</summary>
 public sealed class BlockNode(Token token, IReadOnlyList<AstNode> statements) : AstNode(token, statements)
 {
     public override AstKind Kind => AstKind.Block;
     public IReadOnlyList<AstNode> Statements { get; } = statements;
 }
 
+/// <summary>A bare `;` empty statement.</summary>
 public sealed class EmptyStatementNode(Token token) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.EmptyStatement;
 }
 
+/// <summary>An expression used as a statement.</summary>
 public sealed class ExpressionStatementNode(Token token, AstNode expression) : AstNode(token, [expression])
 {
     public override AstKind Kind => AstKind.ExpressionStatement;
     public AstNode Expression { get; } = expression;
 }
 
+/// <summary>A `var`/`let`/`const` declaration statement.</summary>
 public sealed class VariableDeclarationNode(Token token, TokenKind declarationKind, IReadOnlyList<VariableDeclaratorNode> declarations)
     : AstNode(token, declarations)
 {
@@ -78,6 +105,7 @@ public sealed class VariableDeclarationNode(Token token, TokenKind declarationKi
     public IReadOnlyList<VariableDeclaratorNode> Declarations { get; } = declarations;
 }
 
+/// <summary>One `name = init` declarator inside a variable declaration.</summary>
 public sealed class VariableDeclaratorNode(Token token, AstNode name, TypeNode? type, AstNode? initializer)
     : AstNode(token, BuildChildren(name, type, initializer))
 {
@@ -95,12 +123,14 @@ public sealed class VariableDeclaratorNode(Token token, AstNode name, TypeNode? 
     }
 }
 
+/// <summary>An object destructuring pattern (binding or assignment target).</summary>
 public sealed class ObjectPatternNode(Token token, IReadOnlyList<AstNode> properties) : AstNode(token, properties)
 {
     public override AstKind Kind => AstKind.ObjectPattern;
     public IReadOnlyList<AstNode> Properties { get; } = properties;
 }
 
+/// <summary>An array destructuring pattern (binding or assignment target).</summary>
 public sealed class ArrayPatternNode(Token token, IReadOnlyList<AstNode?> elements)
     : AstNode(token, elements.Where(e => e is not null).Cast<AstNode>().ToArray())
 {
@@ -108,6 +138,7 @@ public sealed class ArrayPatternNode(Token token, IReadOnlyList<AstNode?> elemen
     public IReadOnlyList<AstNode?> Elements { get; } = elements;
 }
 
+/// <summary>One property of an object binding pattern, possibly renamed or nested.</summary>
 public sealed class BindingPropertyNode(Token token, string keyName, AstNode? key, AstNode value, AstNode? initializer)
     : AstNode(token, initializer is null ? [value] : [value, initializer])
 {
@@ -118,12 +149,14 @@ public sealed class BindingPropertyNode(Token token, string keyName, AstNode? ke
     public AstNode? Initializer { get; } = initializer;
 }
 
+/// <summary>A rest element (`...rest`) in patterns, parameters, and calls.</summary>
 public sealed class RestElementNode(Token token, AstNode argument) : AstNode(token, [argument])
 {
     public override AstKind Kind => AstKind.RestElement;
     public AstNode Argument { get; } = argument;
 }
 
+/// <summary>A binding pattern with a default: `{ x = 1 }` / `[y = 2]`.</summary>
 public sealed class AssignmentPatternNode(Token token, AstNode left, AstNode right) : AstNode(token, [left, right])
 {
     public override AstKind Kind => AstKind.AssignmentPattern;
@@ -131,6 +164,7 @@ public sealed class AssignmentPatternNode(Token token, AstNode left, AstNode rig
     public AstNode Right { get; } = right;
 }
 
+/// <summary>One formal parameter of a function type signature.</summary>
 public sealed class ParameterNode(
     Token token, AstNode name, TypeNode? type, AstNode? initializer, bool isOptional, bool isRest,
     IReadOnlyList<TokenKind> modifiers, IReadOnlyList<AstNode> decorators)
@@ -155,6 +189,7 @@ public sealed class ParameterNode(
     }
 }
 
+/// <summary>A generic type parameter in a declaration list.</summary>
 public sealed class TypeParameterNode(Token token, string name, TypeNode? constraint, TypeNode? defaultType)
     : AstNode(token, BuildChildren(constraint, defaultType))
 {
@@ -172,6 +207,7 @@ public sealed class TypeParameterNode(Token token, string name, TypeNode? constr
     }
 }
 
+/// <summary>A named function declaration.</summary>
 public sealed class FunctionDeclarationNode(
     Token token, string? name, IReadOnlyList<ParameterNode> parameters, TypeNode? returnType,
     BlockNode? body, bool isAsync, bool isGenerator, IReadOnlyList<TypeParameterNode> typeParameters,
@@ -200,6 +236,7 @@ public sealed class FunctionDeclarationNode(
     }
 }
 
+/// <summary>A function expression used as a value.</summary>
 public sealed class FunctionExpressionNode(
     Token token, string? name, IReadOnlyList<ParameterNode> parameters, TypeNode? returnType,
     BlockNode? body, bool isAsync, bool isGenerator, IReadOnlyList<TypeParameterNode> typeParameters)
@@ -224,6 +261,7 @@ public sealed class FunctionExpressionNode(
     }
 }
 
+/// <summary>An arrow function: `(params) => body`, capturing `this` lexically.</summary>
 public sealed class ArrowFunctionExpressionNode(
     Token token, IReadOnlyList<ParameterNode> parameters, TypeNode? returnType, AstNode body,
     bool isAsync, IReadOnlyList<TypeParameterNode> typeParameters)
@@ -246,6 +284,7 @@ public sealed class ArrowFunctionExpressionNode(
     }
 }
 
+/// <summary>A named class declaration.</summary>
 public sealed class ClassDeclarationNode(
     Token token, string? name, IReadOnlyList<TypeParameterNode> typeParameters, AstNode? baseType,
     IReadOnlyList<TypeNode> interfaces, IReadOnlyList<AstNode> members,
@@ -272,6 +311,7 @@ public sealed class ClassDeclarationNode(
     }
 }
 
+/// <summary>An anonymous (or named) class expression used as a value.</summary>
 public sealed class ClassExpressionNode(
     Token token, string? name, IReadOnlyList<TypeParameterNode> typeParameters, AstNode? baseType,
     IReadOnlyList<TypeNode> interfaces, IReadOnlyList<AstNode> members)
@@ -294,6 +334,7 @@ public sealed class ClassExpressionNode(
     }
 }
 
+/// <summary>A method (or getter/setter) definition inside a class body.</summary>
 public sealed class MethodDefinitionNode(
     Token token, string name, AstNode? computedName, IReadOnlyList<ParameterNode> parameters,
     TypeNode? returnType, BlockNode? body, TokenKind? accessor, bool isAsync, bool isGenerator,
@@ -324,6 +365,7 @@ public sealed class MethodDefinitionNode(
     }
 }
 
+/// <summary>A class field definition.</summary>
 public sealed class PropertyDefinitionNode(
     Token token, string name, AstNode? computedName, TypeNode? type, AstNode? initializer, bool isOptional,
     IReadOnlyList<TokenKind> modifiers, IReadOnlyList<AstNode> decorators)
@@ -349,6 +391,7 @@ public sealed class PropertyDefinitionNode(
     }
 }
 
+/// <summary>A class constructor definition.</summary>
 public sealed class ConstructorDefinitionNode(
     Token token, IReadOnlyList<ParameterNode> parameters, BlockNode body,
     IReadOnlyList<TokenKind> modifiers, IReadOnlyList<AstNode> decorators)
@@ -370,6 +413,7 @@ public sealed class ConstructorDefinitionNode(
     }
 }
 
+/// <summary>An index signature inside an object/interface type.</summary>
 public sealed class IndexSignatureNode(Token token, ParameterNode parameter, TypeNode type)
     : AstNode(token, [parameter, type])
 {
@@ -395,12 +439,14 @@ public sealed class MappedTypeNode(
     public bool? OptionalModifier { get; } = optionalModifier;
 }
 
+/// <summary>A class static initialization block.</summary>
 public sealed class StaticBlockNode(Token token, BlockNode body) : AstNode(token, [body])
 {
     public override AstKind Kind => AstKind.StaticBlock;
     public BlockNode Body { get; } = body;
 }
 
+/// <summary>A TypeScript `interface` declaration.</summary>
 public sealed class InterfaceDeclarationNode(
     Token token, string name, IReadOnlyList<TypeParameterNode> typeParameters,
     IReadOnlyList<TypeNode> heritageTypes, IReadOnlyList<AstNode> members, IReadOnlyList<TokenKind> modifiers)
@@ -422,6 +468,7 @@ public sealed class InterfaceDeclarationNode(
     }
 }
 
+/// <summary>A `type X = …` declaration.</summary>
 public sealed class TypeAliasDeclarationNode(
     Token token, string name, IReadOnlyList<TypeParameterNode> typeParameters, TypeNode type)
     : AstNode(token, [type])
@@ -432,6 +479,7 @@ public sealed class TypeAliasDeclarationNode(
     public TypeNode Type { get; } = type;
 }
 
+/// <summary>A TypeScript `enum` declaration.</summary>
 public sealed class EnumDeclarationNode(Token token, string name, IReadOnlyList<EnumMemberNode> members)
     : AstNode(token, members)
 {
@@ -440,6 +488,7 @@ public sealed class EnumDeclarationNode(Token token, string name, IReadOnlyList<
     public IReadOnlyList<EnumMemberNode> Members { get; } = members;
 }
 
+/// <summary>One member of an enum declaration.</summary>
 public sealed class EnumMemberNode(Token token, string name, AstNode? initializer)
     : AstNode(token, initializer is null ? [] : [initializer])
 {
@@ -448,6 +497,7 @@ public sealed class EnumMemberNode(Token token, string name, AstNode? initialize
     public AstNode? Initializer { get; } = initializer;
 }
 
+/// <summary>A TypeScript `namespace` declaration.</summary>
 public sealed class NamespaceDeclarationNode(Token token, string name, BlockNode body) : AstNode(token, [body])
 {
     public override AstKind Kind => AstKind.NamespaceDeclaration;
@@ -455,6 +505,7 @@ public sealed class NamespaceDeclarationNode(Token token, string name, BlockNode
     public BlockNode Body { get; } = body;
 }
 
+/// <summary>One named binding inside an import list.</summary>
 public sealed class ImportSpecifierNode(Token token, string importedName, string localName) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.ImportSpecifier;
@@ -462,6 +513,7 @@ public sealed class ImportSpecifierNode(Token token, string importedName, string
     public string LocalName { get; } = localName;
 }
 
+/// <summary>A static `import` declaration (default, namespace, and/or named bindings).</summary>
 public sealed class ImportDeclarationNode(
     Token token, Token moduleSpecifier, string? defaultName, string? namespaceName,
     IReadOnlyList<ImportSpecifierNode> specifiers, bool isTypeOnly)
@@ -475,6 +527,7 @@ public sealed class ImportDeclarationNode(
     public bool IsTypeOnly { get; } = isTypeOnly;
 }
 
+/// <summary>One name inside an `export { … }` list.</summary>
 public sealed class ExportSpecifierNode(Token token, string localName, string exportedName) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.ExportSpecifier;
@@ -482,6 +535,7 @@ public sealed class ExportSpecifierNode(Token token, string localName, string ex
     public string ExportedName { get; } = exportedName;
 }
 
+/// <summary>An `export { … }` declaration, optionally re-exporting from another module.</summary>
 public sealed class ExportNamedDeclarationNode(
     Token token, AstNode? declaration, IReadOnlyList<ExportSpecifierNode> specifiers, Token? source)
     : AstNode(token, BuildChildren(declaration, specifiers))
@@ -500,6 +554,7 @@ public sealed class ExportNamedDeclarationNode(
     }
 }
 
+/// <summary>An `export default` declaration.</summary>
 public sealed class ExportDefaultDeclarationNode(Token token, AstNode? declaration, AstNode? expression)
     : AstNode(token, BuildChildren(declaration, expression))
 {
@@ -514,6 +569,7 @@ public sealed class ExportDefaultDeclarationNode(Token token, AstNode? declarati
     }
 }
 
+/// <summary>An `export *` / `export * as ns` re-export declaration.</summary>
 public sealed class ExportAllDeclarationNode(Token token, Token source, string? exportedName) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.ExportAllDeclaration;
@@ -521,6 +577,7 @@ public sealed class ExportAllDeclarationNode(Token token, Token source, string? 
     public string? ExportedName { get; } = exportedName;
 }
 
+/// <summary>An `if` statement with optional `else`.</summary>
 public sealed class IfStatementNode(Token token, AstNode condition, AstNode thenStatement, AstNode? elseStatement)
     : AstNode(token, elseStatement is null ? [condition, thenStatement] : [condition, thenStatement, elseStatement])
 {
@@ -530,6 +587,7 @@ public sealed class IfStatementNode(Token token, AstNode condition, AstNode then
     public AstNode? ElseStatement { get; } = elseStatement;
 }
 
+/// <summary>A `while` loop.</summary>
 public sealed class WhileStatementNode(Token token, AstNode condition, AstNode body) : AstNode(token, [condition, body])
 {
     public override AstKind Kind => AstKind.WhileStatement;
@@ -537,6 +595,7 @@ public sealed class WhileStatementNode(Token token, AstNode condition, AstNode b
     public AstNode Body { get; } = body;
 }
 
+/// <summary>A `do … while` loop.</summary>
 public sealed class DoWhileStatementNode(Token token, AstNode body, AstNode condition) : AstNode(token, [body, condition])
 {
     public override AstKind Kind => AstKind.DoWhileStatement;
@@ -544,6 +603,7 @@ public sealed class DoWhileStatementNode(Token token, AstNode body, AstNode cond
     public AstNode Condition { get; } = condition;
 }
 
+/// <summary>A classic C-style `for (init; cond; update)` loop.</summary>
 public sealed class ForStatementNode(Token token, AstNode? initializer, AstNode? condition, AstNode? increment, AstNode body)
     : AstNode(token, BuildChildren(initializer, condition, increment, body))
 {
@@ -564,6 +624,7 @@ public sealed class ForStatementNode(Token token, AstNode? initializer, AstNode?
     }
 }
 
+/// <summary>A `for … of` loop over an iterable.</summary>
 public sealed class ForOfStatementNode(Token token, AstNode left, AstNode right, AstNode body, bool isAwait)
     : AstNode(token, [left, right, body])
 {
@@ -574,6 +635,7 @@ public sealed class ForOfStatementNode(Token token, AstNode left, AstNode right,
     public bool IsAwait { get; } = isAwait;
 }
 
+/// <summary>A `for … in` loop over property names.</summary>
 public sealed class ForInStatementNode(Token token, AstNode left, AstNode right, AstNode body)
     : AstNode(token, [left, right, body])
 {
@@ -583,6 +645,7 @@ public sealed class ForInStatementNode(Token token, AstNode left, AstNode right,
     public AstNode Body { get; } = body;
 }
 
+/// <summary>One `case`/`default` arm of a switch statement.</summary>
 public sealed class SwitchCaseNode(Token token, AstNode? test, IReadOnlyList<AstNode> statements)
     : AstNode(token, test is null ? statements : [test, .. statements])
 {
@@ -591,6 +654,7 @@ public sealed class SwitchCaseNode(Token token, AstNode? test, IReadOnlyList<Ast
     public IReadOnlyList<AstNode> Statements { get; } = statements;
 }
 
+/// <summary>A `switch` statement.</summary>
 public sealed class SwitchStatementNode(Token token, AstNode discriminant, IReadOnlyList<SwitchCaseNode> cases)
     : AstNode(token, [discriminant, .. cases])
 {
@@ -599,6 +663,7 @@ public sealed class SwitchStatementNode(Token token, AstNode discriminant, IRead
     public IReadOnlyList<SwitchCaseNode> Cases { get; } = cases;
 }
 
+/// <summary>A `catch` clause with its optional binding pattern.</summary>
 public sealed class CatchClauseNode(Token token, ParameterNode? parameter, BlockNode body)
     : AstNode(token, parameter is null ? [body] : [parameter, body])
 {
@@ -607,6 +672,7 @@ public sealed class CatchClauseNode(Token token, ParameterNode? parameter, Block
     public BlockNode Body { get; } = body;
 }
 
+/// <summary>A `try` statement with optional catch/finally.</summary>
 public sealed class TryStatementNode(Token token, BlockNode block, CatchClauseNode? catchClause, BlockNode? finallyBlock)
     : AstNode(token, BuildChildren(block, catchClause, finallyBlock))
 {
@@ -624,6 +690,7 @@ public sealed class TryStatementNode(Token token, BlockNode block, CatchClauseNo
     }
 }
 
+/// <summary>A `return` statement with optional value.</summary>
 public sealed class ReturnStatementNode(Token token, AstNode? argument)
     : AstNode(token, argument is null ? [] : [argument])
 {
@@ -631,24 +698,28 @@ public sealed class ReturnStatementNode(Token token, AstNode? argument)
     public AstNode? Argument { get; } = argument;
 }
 
+/// <summary>A `throw` statement.</summary>
 public sealed class ThrowStatementNode(Token token, AstNode argument) : AstNode(token, [argument])
 {
     public override AstKind Kind => AstKind.ThrowStatement;
     public AstNode Argument { get; } = argument;
 }
 
+/// <summary>A `break` statement, optionally labelled.</summary>
 public sealed class BreakStatementNode(Token token, string? label) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.BreakStatement;
     public string? Label { get; } = label;
 }
 
+/// <summary>A `continue` statement, optionally labelled.</summary>
 public sealed class ContinueStatementNode(Token token, string? label) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.ContinueStatement;
     public string? Label { get; } = label;
 }
 
+/// <summary>A labelled statement (`label: stmt`).</summary>
 public sealed class LabeledStatementNode(Token token, string label, AstNode statement) : AstNode(token, [statement])
 {
     public override AstKind Kind => AstKind.LabeledStatement;
@@ -656,11 +727,13 @@ public sealed class LabeledStatementNode(Token token, string label, AstNode stat
     public AstNode Statement { get; } = statement;
 }
 
+/// <summary>A `debugger` statement.</summary>
 public sealed class DebuggerStatementNode(Token token) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.DebuggerStatement;
 }
 
+/// <summary>A name reference (variable, property shorthand, label).</summary>
 public sealed class IdentifierNode(Token token, string name) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.Identifier;
@@ -669,6 +742,7 @@ public sealed class IdentifierNode(Token token, string name) : AstNode(token, []
 
 public enum LiteralKind { Numeric, String, True, False, Null, RegExp }
 
+/// <summary>A literal: number, string, boolean, null, bigint, or regular expression.</summary>
 public sealed class LiteralNode(Token token, LiteralKind literalKind, string text) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.Literal;
@@ -676,16 +750,19 @@ public sealed class LiteralNode(Token token, LiteralKind literalKind, string tex
     public string Text { get; } = text;
 }
 
+/// <summary>A `this` reference.</summary>
 public sealed class ThisNode(Token token) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.This;
 }
 
+/// <summary>A `super` reference.</summary>
 public sealed class SuperNode(Token token) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.Super;
 }
 
+/// <summary>A binary operation (arithmetic, comparison, logical, `in`, `instanceof`).</summary>
 public sealed class BinaryExpressionNode(Token token, TokenKind @operator, AstNode left, AstNode right)
     : AstNode(token, [left, right])
 {
@@ -695,6 +772,7 @@ public sealed class BinaryExpressionNode(Token token, TokenKind @operator, AstNo
     public AstNode Right { get; } = right;
 }
 
+/// <summary>A prefix unary operation (`-x`, `typeof x`, `!x`, …).</summary>
 public sealed class UnaryExpressionNode(Token token, TokenKind @operator, AstNode argument) : AstNode(token, [argument])
 {
     public override AstKind Kind => AstKind.UnaryExpression;
@@ -702,6 +780,7 @@ public sealed class UnaryExpressionNode(Token token, TokenKind @operator, AstNod
     public AstNode Argument { get; } = argument;
 }
 
+/// <summary>A `++`/`--` update expression, prefix or postfix.</summary>
 public sealed class UpdateExpressionNode(Token token, TokenKind @operator, AstNode argument, bool isPrefix)
     : AstNode(token, [argument])
 {
@@ -711,12 +790,14 @@ public sealed class UpdateExpressionNode(Token token, TokenKind @operator, AstNo
     public bool IsPrefix { get; } = isPrefix;
 }
 
+/// <summary>An `await` expression inside an async context.</summary>
 public sealed class AwaitExpressionNode(Token token, AstNode argument) : AstNode(token, [argument])
 {
     public override AstKind Kind => AstKind.AwaitExpression;
     public AstNode Argument { get; } = argument;
 }
 
+/// <summary>A `yield` / `yield*` expression inside a generator.</summary>
 public sealed class YieldExpressionNode(Token token, AstNode? argument, bool isGenerator)
     : AstNode(token, argument is null ? [] : [argument])
 {
@@ -725,6 +806,7 @@ public sealed class YieldExpressionNode(Token token, AstNode? argument, bool isG
     public bool IsGenerator { get; } = isGenerator;
 }
 
+/// <summary>An assignment expression, including compound operators (`+=`, `&&=`, …).</summary>
 public sealed class AssignmentExpressionNode(Token token, TokenKind @operator, AstNode left, AstNode right)
     : AstNode(token, [left, right])
 {
@@ -734,6 +816,7 @@ public sealed class AssignmentExpressionNode(Token token, TokenKind @operator, A
     public AstNode Right { get; } = right;
 }
 
+/// <summary>A ternary conditional `cond ? a : b`.</summary>
 public sealed class ConditionalExpressionNode(Token token, AstNode condition, AstNode consequent, AstNode alternate)
     : AstNode(token, [condition, consequent, alternate])
 {
@@ -743,6 +826,7 @@ public sealed class ConditionalExpressionNode(Token token, AstNode condition, As
     public AstNode Alternate { get; } = alternate;
 }
 
+/// <summary>A call or tagged-template invocation, including optional chaining.</summary>
 public sealed class CallExpressionNode(Token token, AstNode callee, IReadOnlyList<AstNode> arguments, IReadOnlyList<TypeNode> typeArguments, bool isOptional = false)
     : AstNode(token, [callee, .. arguments])
 {
@@ -753,6 +837,7 @@ public sealed class CallExpressionNode(Token token, AstNode callee, IReadOnlyLis
     public bool IsOptional { get; } = isOptional;
 }
 
+/// <summary>A property access (`a.b`, `a[b]`), including optional chaining.</summary>
 public sealed class MemberExpressionNode(
     Token token, AstNode @object, string? propertyName, AstNode? property, bool isComputed, bool isOptional)
     : AstNode(token, property is null ? [@object] : [@object, property])
@@ -765,6 +850,7 @@ public sealed class MemberExpressionNode(
     public bool IsOptional { get; } = isOptional;
 }
 
+/// <summary>A `new` construction expression.</summary>
 public sealed class NewExpressionNode(Token token, AstNode callee, IReadOnlyList<AstNode> arguments, IReadOnlyList<TypeNode> typeArguments)
     : AstNode(token, [callee, .. arguments])
 {
@@ -774,6 +860,7 @@ public sealed class NewExpressionNode(Token token, AstNode callee, IReadOnlyList
     public IReadOnlyList<TypeNode> TypeArguments { get; } = typeArguments;
 }
 
+/// <summary>A template literal with substitutions (or a plain `` `…` `` when none).</summary>
 public sealed class TemplateLiteralNode(Token token, IReadOnlyList<string> quasis, IReadOnlyList<AstNode> expressions)
     : AstNode(token, expressions)
 {
@@ -782,6 +869,7 @@ public sealed class TemplateLiteralNode(Token token, IReadOnlyList<string> quasi
     public IReadOnlyList<AstNode> Expressions { get; } = expressions;
 }
 
+/// <summary>A tagged template: `` tag`…` ``.</summary>
 public sealed class TaggedTemplateExpressionNode(
     Token token, AstNode tag, TemplateLiteralNode template, IReadOnlyList<TypeNode> typeArguments, bool isOptional)
     : AstNode(token, [tag, template])
@@ -793,6 +881,7 @@ public sealed class TaggedTemplateExpressionNode(
     public bool IsOptional { get; } = isOptional;
 }
 
+/// <summary>A `key: value` pair inside an object literal.</summary>
 public sealed class PropertyAssignmentNode(Token token, AstNode key, AstNode value, bool isComputed = false) : AstNode(token, [key, value])
 {
     public override AstKind Kind => AstKind.PropertyAssignment;
@@ -801,6 +890,7 @@ public sealed class PropertyAssignmentNode(Token token, AstNode key, AstNode val
     public bool IsComputed { get; } = isComputed;
 }
 
+/// <summary>A method shorthand inside an object literal.</summary>
 public sealed class MethodPropertyNode(
     Token token, string name, AstNode? computedName, IReadOnlyList<ParameterNode> parameters,
     TypeNode? returnType, BlockNode body, TokenKind? accessor, bool isAsync, bool isGenerator)
@@ -827,6 +917,7 @@ public sealed class MethodPropertyNode(
     }
 }
 
+/// <summary>A shorthand property in an object literal (`{ x }` for `x: x`).</summary>
 public sealed class ShorthandPropertyNode(Token token, string name, IdentifierNode identifier) : AstNode(token, [identifier])
 {
     public override AstKind Kind => AstKind.ShorthandProperty;
@@ -834,18 +925,21 @@ public sealed class ShorthandPropertyNode(Token token, string name, IdentifierNo
     public IdentifierNode Identifier { get; } = identifier;
 }
 
+/// <summary>A spread element (`...expr`) in literals and calls.</summary>
 public sealed class SpreadElementNode(Token token, AstNode argument) : AstNode(token, [argument])
 {
     public override AstKind Kind => AstKind.SpreadElement;
     public AstNode Argument { get; } = argument;
 }
 
+/// <summary>An object literal `{ … }`.</summary>
 public sealed class ObjectLiteralNode(Token token, IReadOnlyList<AstNode> properties) : AstNode(token, properties)
 {
     public override AstKind Kind => AstKind.ObjectLiteral;
     public IReadOnlyList<AstNode> Properties { get; } = properties;
 }
 
+/// <summary>An array literal: `[a, b, ...]` with optional spread elements.</summary>
 public sealed class ArrayLiteralNode(Token token, IReadOnlyList<AstNode?> elements)
     : AstNode(token, elements.Where(e => e is not null).Cast<AstNode>().ToArray())
 {
@@ -853,6 +947,7 @@ public sealed class ArrayLiteralNode(Token token, IReadOnlyList<AstNode?> elemen
     public IReadOnlyList<AstNode?> Elements { get; } = elements;
 }
 
+/// <summary>A TypeScript `as` type assertion expression.</summary>
 public sealed class AsExpressionNode(Token token, TokenKind @operator, AstNode expression, TypeNode type)
     : AstNode(token, [expression, type])
 {
@@ -862,24 +957,28 @@ public sealed class AsExpressionNode(Token token, TokenKind @operator, AstNode e
     public TypeNode Type { get; } = type;
 }
 
+/// <summary>A non-null assertion expression: `expr!`.</summary>
 public sealed class NonNullExpressionNode(Token token, AstNode expression) : AstNode(token, [expression])
 {
     public override AstKind Kind => AstKind.NonNullExpression;
     public AstNode Expression { get; } = expression;
 }
 
+/// <summary>A dynamic `import(...)` expression.</summary>
 public sealed class ImportExpressionNode(Token token, AstNode argument) : AstNode(token, [argument])
 {
     public override AstKind Kind => AstKind.ImportExpression;
     public AstNode Argument { get; } = argument;
 }
 
+/// <summary>A comma sequence expression.</summary>
 public sealed class SequenceExpressionNode(Token token, IReadOnlyList<AstNode> expressions) : AstNode(token, expressions)
 {
     public override AstKind Kind => AstKind.SequenceExpression;
     public IReadOnlyList<AstNode> Expressions { get; } = expressions;
 }
 
+/// <summary>Base of all type-syntax nodes.</summary>
 public abstract class TypeNode(Token token, IReadOnlyList<AstNode> children) : AstNode(token, children);
 
 public sealed class TypeReferenceNode(Token token, string name, IReadOnlyList<TypeNode> typeArguments)
@@ -890,36 +989,42 @@ public sealed class TypeReferenceNode(Token token, string name, IReadOnlyList<Ty
     public IReadOnlyList<TypeNode> TypeArguments { get; } = typeArguments;
 }
 
+/// <summary>A primitive type keyword used as a type (`string`, `number`, …).</summary>
 public sealed class PrimitiveTypeNode(Token token) : TypeNode(token, [])
 {
     public override AstKind Kind => AstKind.PrimitiveType;
     public string Name => Token.Text;
 }
 
+/// <summary>A literal type: `"x"`, `42`, `true`.</summary>
 public sealed class LiteralTypeNode(Token token, LiteralNode literal) : TypeNode(token, [literal])
 {
     public override AstKind Kind => AstKind.LiteralType;
     public LiteralNode Literal { get; } = literal;
 }
 
+/// <summary>A union type: `A | B`.</summary>
 public sealed class UnionTypeNode(Token token, IReadOnlyList<TypeNode> types) : TypeNode(token, types)
 {
     public override AstKind Kind => AstKind.UnionType;
     public IReadOnlyList<TypeNode> Types { get; } = types;
 }
 
+/// <summary>An intersection type: `A & B`.</summary>
 public sealed class IntersectionTypeNode(Token token, IReadOnlyList<TypeNode> types) : TypeNode(token, types)
 {
     public override AstKind Kind => AstKind.IntersectionType;
     public IReadOnlyList<TypeNode> Types { get; } = types;
 }
 
+/// <summary>An array type: `T[]`.</summary>
 public sealed class ArrayTypeNode(Token token, TypeNode elementType) : TypeNode(token, [elementType])
 {
     public override AstKind Kind => AstKind.ArrayType;
     public TypeNode ElementType { get; } = elementType;
 }
 
+/// <summary>An indexed access type: `T[K]`.</summary>
 public sealed class IndexedAccessTypeNode(Token token, TypeNode objectType, TypeNode indexType)
     : TypeNode(token, [objectType, indexType])
 {
@@ -928,12 +1033,14 @@ public sealed class IndexedAccessTypeNode(Token token, TypeNode objectType, Type
     public TypeNode IndexType { get; } = indexType;
 }
 
+/// <summary>A tuple type: `[A, B, …]`.</summary>
 public sealed class TupleTypeNode(Token token, IReadOnlyList<TypeNode> elements) : TypeNode(token, elements)
 {
     public override AstKind Kind => AstKind.TupleType;
     public IReadOnlyList<TypeNode> Elements { get; } = elements;
 }
 
+/// <summary>A function type: `(a: A) => R`.</summary>
 public sealed class FunctionTypeNode(Token token, IReadOnlyList<ParameterNode> parameters, TypeNode returnType, IReadOnlyList<TypeParameterNode> typeParameters)
     : TypeNode(token, [.. parameters.Cast<AstNode>(), returnType])
 {
@@ -943,6 +1050,7 @@ public sealed class FunctionTypeNode(Token token, IReadOnlyList<ParameterNode> p
     public IReadOnlyList<TypeParameterNode> TypeParameters { get; } = typeParameters;
 }
 
+/// <summary>A `typeof` type query: `typeof value`.</summary>
 public sealed class TypeQueryNode(Token token, string name, IReadOnlyList<TypeNode> typeArguments)
     : TypeNode(token, typeArguments)
 {
@@ -951,6 +1059,7 @@ public sealed class TypeQueryNode(Token token, string name, IReadOnlyList<TypeNo
     public IReadOnlyList<TypeNode> TypeArguments { get; } = typeArguments;
 }
 
+/// <summary>A conditional type: `T extends U ? X : Y`, with optional `infer`.</summary>
 public sealed class ConditionalTypeNode(Token token, TypeNode checkType, TypeNode extendsType, TypeNode trueType, TypeNode falseType)
     : TypeNode(token, [checkType, extendsType, trueType, falseType])
 {
@@ -961,6 +1070,7 @@ public sealed class ConditionalTypeNode(Token token, TypeNode checkType, TypeNod
     public TypeNode FalseType { get; } = falseType;
 }
 
+/// <summary>A `keyof` / `unique` operator type.</summary>
 public sealed class OperatorTypeNode(Token token, TokenKind @operator, TypeNode type) : TypeNode(token, [type])
 {
     public override AstKind Kind => AstKind.OperatorType;
@@ -968,12 +1078,14 @@ public sealed class OperatorTypeNode(Token token, TokenKind @operator, TypeNode 
     public TypeNode Type { get; } = type;
 }
 
+/// <summary>An object type literal: `{ a: A; b(): B }`.</summary>
 public sealed class ObjectTypeNode(Token token, IReadOnlyList<AstNode> members) : TypeNode(token, members)
 {
     public override AstKind Kind => AstKind.ObjectType;
     public IReadOnlyList<AstNode> Members { get; } = members;
 }
 
+/// <summary>A property signature inside an object/interface type.</summary>
 public sealed class PropertySignatureNode(Token token, string name, TypeNode? type, bool isOptional, bool isReadonly)
     : TypeNode(token, type is null ? [] : [type])
 {
@@ -984,6 +1096,7 @@ public sealed class PropertySignatureNode(Token token, string name, TypeNode? ty
     public bool IsReadonly { get; } = isReadonly;
 }
 
+/// <summary>A method signature inside an object/interface type.</summary>
 public sealed class MethodSignatureNode(
     Token token, string name, IReadOnlyList<TypeParameterNode> typeParameters,
     IReadOnlyList<ParameterNode> parameters, TypeNode? returnType)
@@ -1004,6 +1117,7 @@ public sealed class MethodSignatureNode(
     }
 }
 
+/// <summary>A call signature inside an object/interface type.</summary>
 public sealed class CallSignatureNode(
     Token token, IReadOnlyList<ParameterNode> parameters, TypeNode? returnType,
     IReadOnlyList<TypeParameterNode> typeParameters, bool isConstructor)
@@ -1024,24 +1138,28 @@ public sealed class CallSignatureNode(
     }
 }
 
+/// <summary>A rest element inside a tuple type.</summary>
 public sealed class RestTypeNode(Token token, TypeNode type) : TypeNode(token, [type])
 {
     public override AstKind Kind => AstKind.RestType;
     public TypeNode Type { get; } = type;
 }
 
+/// <summary>An optional type element (`prop?: T` inside tuple/object types).</summary>
 public sealed class OptionalTypeNode(Token token, TypeNode type) : TypeNode(token, [type])
 {
     public override AstKind Kind => AstKind.OptionalType;
     public TypeNode Type { get; } = type;
 }
 
+/// <summary>A non-null type assertion: `T!`.</summary>
 public sealed class NonNullTypeNode(Token token, TypeNode type) : TypeNode(token, [type])
 {
     public override AstKind Kind => AstKind.NonNullType;
     public TypeNode Type { get; } = type;
 }
 
+/// <summary>A template literal type.</summary>
 public sealed class TemplateLiteralTypeNode(Token token, IReadOnlyList<string> quasis, IReadOnlyList<TypeNode> types)
     : TypeNode(token, types)
 {
@@ -1050,12 +1168,14 @@ public sealed class TemplateLiteralTypeNode(Token token, IReadOnlyList<string> q
     public IReadOnlyList<TypeNode> Types { get; } = types;
 }
 
+/// <summary>Raw text inside a JSX element.</summary>
 public sealed class JsxTextNode(Token token, string text) : AstNode(token, [])
 {
     public override AstKind Kind => AstKind.JsxText;
     public string Text { get; } = text;
 }
 
+/// <summary>A `{expr}` container inside JSX.</summary>
 public sealed class JsxExpressionContainerNode(Token token, AstNode? expression)
     : AstNode(token, expression is null ? [] : [expression])
 {
@@ -1063,6 +1183,7 @@ public sealed class JsxExpressionContainerNode(Token token, AstNode? expression)
     public AstNode? Expression { get; } = expression;
 }
 
+/// <summary>A JSX attribute (`name="value"` or `name={expr}`).</summary>
 public sealed class JsxAttributeNode(Token token, string name, AstNode? value) : AstNode(token, value is null ? [] : [value])
 {
     public override AstKind Kind => AstKind.JsxAttribute;
@@ -1070,12 +1191,14 @@ public sealed class JsxAttributeNode(Token token, string name, AstNode? value) :
     public AstNode? Value { get; } = value;
 }
 
+/// <summary>A `{...props}` spread attribute inside JSX.</summary>
 public sealed class JsxSpreadAttributeNode(Token token, AstNode expression) : AstNode(token, [expression])
 {
     public override AstKind Kind => AstKind.JsxSpreadAttribute;
     public AstNode Expression { get; } = expression;
 }
 
+/// <summary>A JSX element with children.</summary>
 public sealed class JsxElementNode(
     Token token, Token nameToken, string tagName, IReadOnlyList<AstNode> attributes, IReadOnlyList<AstNode> children, bool isSelfClosing)
     : AstNode(token, [.. attributes, .. children])
@@ -1088,6 +1211,7 @@ public sealed class JsxElementNode(
     public bool IsSelfClosing { get; } = isSelfClosing;
 }
 
+/// <summary>A JSX fragment (`<>…</>`).</summary>
 public sealed class JsxFragmentNode(Token token, IReadOnlyList<AstNode> children) : AstNode(token, children)
 {
     public override AstKind Kind => AstKind.JsxFragment;

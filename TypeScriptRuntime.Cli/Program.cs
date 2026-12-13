@@ -1,3 +1,13 @@
+// <summary>
+// Program.cs — the tsexe command-line driver (top-level statements).
+//
+// Parses `tsexe <entry.ts> [-o <output>] [--target windows|linux]`,
+// compiles through CompilerDriver, and writes a standalone PE or ELF
+// executable. Exit codes: 0 ok, 1 compile error, 2 usage. Deliberately
+// thin: all compilation intelligence lives in the CodeGeneration
+// project; this file is only argument handling and file I/O.
+// </summary>
+
 using TypeScriptRuntime.CodeGeneration;
 
 // TypeScript Engine (tsexe): compiles a TypeScript entry file (with relative

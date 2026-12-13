@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 71,
-  "updatedAt": "2026-12-13T20:19:08.6164889+00:00",
+  "revision": 72,
+  "updatedAt": "2026-12-13T21:26:40.9563649+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1162,6 +1162,27 @@
           "verificationMode": "automated",
           "id": "TR-048",
           "title": "Remaining Promise combinators and unhandled-rejection reporting"
+        },
+        {
+          "type": "requirement",
+          "description": "Replace the SDK source string literal with real TypeScript files under a repo-root stdlib/ directory, embedded as assembly resources in the CodeGeneration project and linked at compile time. Bare import specifiers additionally resolve minimal-Node-like through node_modules walk-up from the importing file. The same slice raises code quality solution-wide: organized project folders, the Windows x64 generator split into documented partial-class files by subsystem, XML documentation on the public surface with no CS1591, explanatory file headers in every C# source, and explanatory comments in stdlib TypeScript sources.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-059-A",
+              "description": "Stdlib TypeScript sources live as .ts files under repo-root stdlib/ and are embedded as assembly resources; no SDK source string literals remain in C# code, and http executes identically through the embedded resource (TR-054/TR-055/TR-058 suites pass)."
+            },
+            {
+              "id": "TR-059-B",
+              "description": "Bare specifiers resolve minimal-Node-like through node_modules walk-up from the importing file (exact file, .ts suffix, package directory index.ts, package.json main, scoped packages), with relative and stdlib/node: specifiers taking precedence; fixture packages execute end-to-end and unresolvable bare specifiers keep prior builtin behavior or fail with a clear diagnostic."
+            },
+            {
+              "id": "TR-059-C",
+              "description": "Code-quality fitness: library projects build with XML documentation generation and zero CS1591 warnings, every C# source file carries an explanatory header comment, and WindowsX64CodeGenerator is split into partial-class files by subsystem under organized project folders."
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-059",
+          "title": "Stdlib embedded resources, node_modules resolution, and code-quality pass"
         }
       ],
       "id": "grp-56d65d3c",

@@ -1,3 +1,17 @@
+// <summary>
+// AstLowerer.cs — AST-to-IR lowering engine (pipeline pass 3).
+//
+// The largest translation unit in the compiler: statements become
+// basic blocks, expressions become register computations, scope
+// resolution supplies variable slots, and the Node-API surface is
+// recognized here (ambient namespaces, fs/path/process specials) or
+// routed through provider registries (net). Types are erased except
+// where annotations are retained to drive codegen classes. Read it
+// alongside IrModel.cs (the IR shapes) and FunctionDiscovery.cs
+// (function naming). Unsupported constructs fail loudly with
+// IrLoweringException rather than being silently dropped.
+// </summary>
+
 using TypeScriptRuntime.Parsing;
 using TypeScriptRuntime.SemanticAnalysis;
 using TypeScriptRuntime.Tokenisation;

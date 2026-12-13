@@ -11,10 +11,15 @@ namespace TypeScriptRuntime.TypeSystem;
 /// types evaluate over concrete inputs (TR-028); non-concrete forms (keyof on
 /// arrays, infer outside an extends pattern) fail loudly.
 /// </summary>
+/// <param name="resolveNamedType">Resolves a referenced type name, or returns null (loud failure).</param>
+/// <param name="resolveValueType">Resolves a <c>typeof</c> query's value name to its type, or returns null.</param>
 public sealed class ParsedTypeConverter(
     Func<string, RuntimeType?>? resolveNamedType = null,
     Func<string, RuntimeType?>? resolveValueType = null)
 {
+    /// <summary>Converts one parsed type node into its runtime type.</summary>
+    /// <param name="type">The type-syntax node to convert.</param>
+    /// <returns>The runtime type with defined size/alignment.</returns>
     public RuntimeType Convert(TypeNode type)
     {
         ArgumentNullException.ThrowIfNull(type);

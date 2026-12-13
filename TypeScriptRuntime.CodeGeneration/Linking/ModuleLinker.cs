@@ -34,11 +34,15 @@ public static class ModuleLinker
         public List<(ImportDeclarationNode Import, string ResolvedPath)> Imports { get; } = [];
     }
 
+    /// <summary>Links an entry TypeScript file (plus relative, stdlib, and node_modules imports) into one IR module.</summary>
+    /// <param name="entryPath">Path to the entry .ts file.</param>
     public static IrModule Link(string entryPath) => LinkCore(entryPath, null);
 
-    /// <summary>Link an in-memory entry source (SDK modules bundled from
-    /// <see cref="SdkSources"/> still resolve by specifier).</summary>
-    public static IrModule LinkText(string source) => LinkCore("<entry>", source);
+    /// <summary>Link an in-memory entry source (stdlib modules still resolve
+    /// by specifier from embedded resources; relative and node_modules
+    /// imports resolve against <paramref name="baseDirectory"/>).</summary>
+    public static IrModule LinkText(string source, string? baseDirectory = null) =>
+        LinkCore(baseDirectory is null ? "<entry>" : Path.Combine(Path.GetFullPath(baseDirectory), "<entry>.ts"), source);
 
     private static IrModule LinkCore(string entryPath, string? entrySource)
     {
@@ -49,7 +53,7 @@ public static class ModuleLinker
 
         int Visit(string path, string? sourceOverride = null)
         {
-            string full = sourceOverride is not null || path.StartsWith("<sdk:", StringComparison.Ordinal)
+            string full = sourceOverride is not null || path.StartsWith("<stdlib:", StringComparison.Ordinal)
                 ? path
                 : Path.GetFullPath(path);
             if (indexByPath.TryGetValue(full, out int existing))
@@ -75,18 +79,36 @@ public static class ModuleLinker
                     _ => null,
                 };
                 if (specifier is null) continue;
-                // Bundled SDK modules (layered SDK, ADR-0001): resolved from
-                // embedded TypeScript sources instead of the filesystem.
+                // Bare-specifier resolution order (ADR-0002):
+                //   1. stdlib embedded resources (http, node:http, ...)
+                //   2. node_modules walk-up from the importing file
+                //   3. built-in names handled by the lowerer (skipped here)
+                // Stdlib modules are resolved from embedded TypeScript
+                // sources (layered SDK, ADR-0001) instead of the filesystem.
                 string sdkKey = specifier.StartsWith("node:", StringComparison.Ordinal) ? specifier[5..] : specifier;
-                if (SdkSources.BySpecifier.TryGetValue(sdkKey, out string? sdkSource))
+                if (StdlibSources.TryGetSource(sdkKey, out string? sdkSource))
                 {
-                    string pseudo = $"<sdk:{sdkKey}>";
+                    string pseudo = $"<stdlib:{sdkKey}>";
                     if (statement is ImportDeclarationNode sdkImport)
                         module.Imports.Add((sdkImport, pseudo));
                     Visit(pseudo, sdkSource);
                     continue;
                 }
-                if (!IsRelativeSpecifier(specifier)) continue;
+                if (!IsRelativeSpecifier(specifier))
+                {
+                    // Only real user files participate in node_modules
+                    // walk-up: stdlib pseudo-modules must keep resolving
+                    // their imports through stdlib/built-ins above, never
+                    // through a stray package in the build directory.
+                    if (!full.StartsWith("<stdlib:", StringComparison.Ordinal)
+                        && TryResolveNodeModule(full, specifier, out string? packageEntry))
+                    {
+                        if (statement is ImportDeclarationNode nmImport)
+                            module.Imports.Add((nmImport, packageEntry));
+                        Visit(packageEntry);
+                    }
+                    continue;
+                }
                 string resolved = ResolveSibling(full, specifier);
                 if (statement is ImportDeclarationNode importDecl)
                     module.Imports.Add((importDecl, resolved));
@@ -430,8 +452,92 @@ public static class ModuleLinker
         }
     }
 
+    /// <summary>
+    /// Core module names that always resolve through the lowerer's
+    /// built-in providers, never through <c>node_modules</c> — the same
+    /// precedence Node gives its core modules. <c>https</c> is absent on
+    /// purpose: it has no implementation yet, so a user package of that
+    /// name should still resolve.
+    /// </summary>
+    private static readonly HashSet<string> CoreModuleNames = new(StringComparer.Ordinal)
+    {
+        "fs", "os", "path", "process", "console", "net",
+    };
+
+    /// <summary>
+    /// Minimal Node-like <c>node_modules</c> walk-up for a bare specifier
+    /// (ADR-0002): from the importing file's directory towards the root,
+    /// each level's <c>node_modules/&lt;specifier&gt;</c> is tried as a file,
+    /// a <c>.ts</c> file, a package directory (<c>package.json</c>
+    /// <c>"main"</c>, then <c>index.ts</c>). Scoped specifiers
+    /// (<c>@scope/name</c>) map to nested directories naturally.
+    /// Returns <see langword="false"/> when no package is found anywhere
+    /// (the caller then keeps the legacy built-in fall-through); a package
+    /// directory that exists but has no resolvable entry is an error,
+    /// matching Node's fail-fast behaviour.
+    /// </summary>
+    private static bool TryResolveNodeModule(string fromFile, string specifier, out string? resolved)
+    {
+        resolved = null;
+        string key = specifier.StartsWith("node:", StringComparison.Ordinal) ? specifier[5..] : specifier;
+        if (CoreModuleNames.Contains(key)) return false;
+
+        string startDir = Path.GetDirectoryName(Path.GetFullPath(fromFile)) ?? Directory.GetCurrentDirectory();
+        for (string? dir = startDir; dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            string packagePath = Path.Combine(dir, "node_modules", key.Replace('/', Path.DirectorySeparatorChar));
+            if (ResolvePackageEntry(packagePath) is { } entry)
+            {
+                resolved = entry;
+                return true;
+            }
+            if (Directory.Exists(packagePath))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot resolve an entry point for package '{specifier}' at '{packagePath}' (imported from '{fromFile}'). " +
+                    "Expected a .ts file, an index.ts, or a package.json \"main\" entry.");
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves one package candidate path to an entry file, or
+    /// <see langword="null"/> when the candidate does not exist.
+    /// </summary>
+    private static string? ResolvePackageEntry(string packagePath)
+    {
+        if (File.Exists(packagePath)) return packagePath;
+        if (File.Exists(packagePath + ".ts")) return packagePath + ".ts";
+        string pkgJson = Path.Combine(packagePath, "package.json");
+        if (File.Exists(pkgJson) && ReadPackageMain(pkgJson) is { } main)
+        {
+            string mainPath = Path.GetFullPath(Path.Combine(packagePath, main.Replace('/', Path.DirectorySeparatorChar)));
+            if (File.Exists(mainPath)) return mainPath;
+            if (File.Exists(mainPath + ".ts")) return mainPath + ".ts";
+        }
+        string index = Path.Combine(packagePath, "index.ts");
+        return File.Exists(index) ? index : null;
+    }
+
+    /// <summary>Reads the <c>"main"</c> field of a package.json, or null.</summary>
+    private static string? ReadPackageMain(string packageJsonPath)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(packageJsonPath));
+            return doc.RootElement.TryGetProperty("main", out var main) && main.ValueKind == System.Text.Json.JsonValueKind.String
+                ? main.GetString()
+                : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     private static string KeyFor(string path) =>
-        path.StartsWith("<sdk:", StringComparison.Ordinal) || path == "<entry>"
+        path.StartsWith("<stdlib:", StringComparison.Ordinal) || path == "<entry>"
             ? path
             : Path.GetFullPath(path);
 

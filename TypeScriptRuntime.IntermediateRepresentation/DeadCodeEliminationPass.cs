@@ -18,8 +18,10 @@ namespace TypeScriptRuntime.IntermediateRepresentation;
 /// </summary>
 public sealed class DeadCodeEliminationPass : ILoweringPass
 {
+    /// <inheritdoc />
     public string Name => "dead-code-elimination";
 
+    /// <inheritdoc />
     public void Execute(IrLoweringContext context)
     {
         IrModule module = context.Module
@@ -27,6 +29,9 @@ public sealed class DeadCodeEliminationPass : ILoweringPass
         context.Module = Eliminate(module);
     }
 
+    /// <summary>Eliminates unreachable blocks and dead pure instructions (usable without the pipeline).</summary>
+    /// <param name="module">The lowered module to clean up.</param>
+    /// <returns>A new module without dead code.</returns>
     public static IrModule Eliminate(IrModule module) =>
         new(module.Functions.Select(EliminateFunction).ToArray());
 

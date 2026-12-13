@@ -12,11 +12,14 @@ namespace TypeScriptRuntime.CodeGeneration;
 /// </summary>
 public sealed class CompilerDriver
 {
+    /// <summary>Creates a driver over the default registry, or a caller-supplied one.</summary>
+    /// <param name="registry">Backend registry to select targets from.</param>
     public CompilerDriver(CompilationTargetRegistry? registry = null)
     {
         Registry = registry ?? CompilationTargetRegistry.CreateDefault();
     }
 
+    /// <summary>The backend registry this driver selects targets from.</summary>
     public CompilationTargetRegistry Registry { get; }
 
     /// <summary>Register a backend, making its target selectable through this driver.</summary>
@@ -50,9 +53,12 @@ public sealed class CompilerDriver
     /// one IR module (TR-047).</summary>
     public IrModule CompileModule(string entryPath) => ModuleLinker.Link(entryPath);
 
-    /// <summary>Link an in-memory entry TypeScript source (bundled SDK
-    /// modules such as http still resolve by specifier).</summary>
-    public IrModule CompileModuleFromText(string source) => ModuleLinker.LinkText(source);
+    /// <summary>Link an in-memory entry TypeScript source (stdlib modules
+    /// such as http still resolve by specifier from embedded resources;
+    /// relative and node_modules imports resolve against
+    /// <paramref name="baseDirectory"/>).</summary>
+    public IrModule CompileModuleFromText(string source, string? baseDirectory = null) =>
+        ModuleLinker.LinkText(source, baseDirectory);
 
     /// <summary>Compile an entry TypeScript file (with relative imports) to a
     /// standalone executable (TR-047).</summary>

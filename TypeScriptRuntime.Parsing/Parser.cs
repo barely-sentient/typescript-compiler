@@ -53,6 +53,8 @@ public sealed class Parser
     private List<Token>? _mutable;
     private int _index;
 
+    /// <summary>Creates a parser over a token stream (an empty stream parses as an empty program).</summary>
+    /// <param name="tokens">Tokens to parse, in source order; retained without copying.</param>
     public Parser(IReadOnlyList<Token> tokens)
     {
         _source = tokens.Count == 0 ? EmptySource : tokens;
@@ -187,6 +189,8 @@ public sealed class Parser
         return modifiers;
     }
 
+    /// <summary>Parses the whole stream into a <see cref="ProgramNode"/> of top-level statements.</summary>
+    /// <returns>The program node; throws <see cref="ParseDiagnosticException"/> on invalid input.</returns>
     public ProgramNode ParseProgram()
     {
         var statements = new List<AstNode>();
