@@ -1845,6 +1845,16 @@ public sealed class WindowsX64CodeGenerator
                     }
                 }
             }
+            // Top-level `this` reads the $this slot, which $main never seeds
+            // from a register: pin it to undefined (0) so codegen member
+            // guards make top-level this.x a graceful miss instead of a
+            // dereference of an uninitialized frame slot.
+            if (function.Name == "$main" && function.Parameters.All(p => p.Name != "$this")
+                && _slotOffsets.TryGetValue("$this", out int thisSlot))
+            {
+                EmitXor32(Rax);
+                EmitMovMemFromReg(thisSlot, Rax);
+            }
         }
 
         // ---------- instructions ----------
@@ -2474,8 +2484,16 @@ public sealed class WindowsX64CodeGenerator
             {
                 if (instruction.Name != "length")
                     throw Unsupported($"LoadMember '{instruction.Name}' on a string (only 'length' is supported)", instruction);
+                string nullLabel = NewLocalLabel("str-len-null");
+                string lenDoneLabel = NewLocalLabel("str-len-done");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, nullLabel);            // je null (undefined receiver)
                 EmitMovRegFromMemDisp(Rax, Rax, 0); // header[0] = length
+                EmitJmp(lenDoneLabel);
+                MarkLocalLabel(nullLabel);
+                EmitXor32(Rax);
+                MarkLocalLabel(lenDoneLabel);
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
@@ -2484,16 +2502,32 @@ public sealed class WindowsX64CodeGenerator
             {
                 if (instruction.Name != "length")
                     throw Unsupported($"LoadMember '{instruction.Name}' on an array value (only 'length' is supported)", instruction);
+                string nullLabel = NewLocalLabel("arr-len-null");
+                string lenDoneLabel = NewLocalLabel("arr-len-done");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, nullLabel);            // je null (undefined receiver)
                 EmitMovRegFromMemDisp(Rax, Rax, 0); // header[0] = length (TR-039)
+                EmitJmp(lenDoneLabel);
+                MarkLocalLabel(nullLabel);
+                EmitXor32(Rax);
+                MarkLocalLabel(lenDoneLabel);
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
             if (layout is not null && layout.Fields.Contains(instruction.Name))
             {
                 int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
+                string nullLabel = NewLocalLabel("field-null");
+                string fieldDoneLabel = NewLocalLabel("field-done");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, nullLabel);            // je null (undefined receiver: extracted method calls)
                 EmitMovRegFromMemDisp(Rax, Rax, disp);
+                EmitJmp(fieldDoneLabel);
+                MarkLocalLabel(nullLabel);
+                EmitXor32(Rax);
+                MarkLocalLabel(fieldDoneLabel);
                 EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
                 return;
             }
@@ -2603,12 +2637,16 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(ArrTmp2Slot, Rax);
                 MarkLocalLabel(clampedLabel);
                 EmitMovMemFromReg(ArrTmp2Slot, Rax);
+                string skipLabel = NewLocalLabel("arr-len-store-skip");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, skipLabel);            // je skip (undefined receiver)
                 EmitMovMemFromReg(ArrObjSlot, Rax);
                 EmitGrowArrayIfNeeded(instruction.Left.Value);
                 EmitMovRegFromMem(Rax, ArrObjSlot);
                 EmitMovRegFromMem(Rcx, ArrTmp2Slot);
                 EmitMovMemDispFromReg(0, Rax, Rcx);
+                MarkLocalLabel(skipLabel);
                 return;
             }
             if (layout is not null && layout.Fields.Contains(instruction.Name))
@@ -2616,9 +2654,12 @@ public sealed class WindowsX64CodeGenerator
                 int disp = 16 + FieldIndex(layout, instruction.Name) * 8;
                 IrOperand value = instruction.Right.Value;
                 bool isFloat = IsFloatOperand(value);
+                string skipLabel = NewLocalLabel("field-store-skip");
                 if (isFloat) LoadFloatOperand(value, 1, OperationName(instruction));
                 else LoadIntOperand(value, Rdx, OperationName(instruction));
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, skipLabel);            // je skip (undefined receiver)
                 if (isFloat) EmitMovsdMemDispFromXmm(disp, Rax, 1);
                 else EmitMovMemDispFromReg(disp, Rax, Rdx);
                 // Mirror into the dynamic map so layout-less readers (plain
@@ -2629,6 +2670,7 @@ public sealed class WindowsX64CodeGenerator
                 EmitMovMemFromReg(DynKeySlot, Rax);
                 EmitStoreDynValue(value, OperationName(instruction));
                 EmitDynStore(mayBeString: false);
+                MarkLocalLabel(skipLabel);
                 return;
             }
             EmitResolveDynObject(instruction.Left.Value, OperationName(instruction));
@@ -2694,7 +2736,15 @@ public sealed class WindowsX64CodeGenerator
             if (instruction.Result is null || instruction.Left is null || instruction.Right is null) throw Unsupported(instruction);
             if (OperandLayout(instruction.Left.Value) is { IsString: true } stringLayout)
             {
+                string nullZeroLabel = NewLocalLabel("str-idx-nullzero");
+                string notNullLabel = NewLocalLabel("str-idx-notnull");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, nullZeroLabel);        // je null (undefined receiver)
+                EmitJmp(notNullLabel);
+                MarkLocalLabel(nullZeroLabel);
+                EmitXor32(Rax);
+                MarkLocalLabel(notNullLabel);
                 if (TryStaticIndex(instruction.Right.Value, out int sIndex))
                 {
                     // Out-of-range reads yield undefined (0), not a trap.
@@ -2719,9 +2769,11 @@ public sealed class WindowsX64CodeGenerator
             AllocLayout? layout = OperandLayout(instruction.Left.Value);
             if (layout is { IsArray: true })
             {
-                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
                 string zeroLabel = NewLocalLabel("arr-idx-zero");
                 string doneLabel = NewLocalLabel("arr-idx-done");
+                LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, zeroLabel);            // je zero (undefined receiver)
                 if (TryStaticIndex(instruction.Right.Value, out int staticIndex) && staticIndex < layout.Capacity)
                 {
                     EmitMovRegFromMemDisp(Rax, Rax, 16 + staticIndex * 8);
@@ -2868,6 +2920,8 @@ public sealed class WindowsX64CodeGenerator
                 // header[0] length when the index reaches past it (TR-039).
                 string bumpDoneLabel = NewLocalLabel("arr-store-bump-done");
                 LoadIntOperand(instruction.Left.Value, Rax, OperationName(instruction));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, bumpDoneLabel);        // je done (undefined receiver)
                 EmitMovMemFromReg(ArrObjSlot, Rax);
                 if (TryStaticIndex(instruction.Right.Value, out int staticIndex))
                     EmitMovRegImm64(Rax, staticIndex);

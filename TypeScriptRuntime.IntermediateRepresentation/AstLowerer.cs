@@ -4807,13 +4807,22 @@ internal sealed class AstLowerer
                             break;
                         }
                         case MethodPropertyNode method:
+                        {
+                            // Shorthand methods materialize like function
+                            // expressions: closures when the program needs
+                            // them, raw code pointers otherwise. Storing raw
+                            // under _needsClosures broke indirect-call
+                            // unwrapping of extracted literal methods.
+                            var codeOperand = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(method, "$unknown"));
+                            IrOperand value = _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
                             _builder.Emit(new IrInstruction
                             {
                                 Opcode = IrOpcode.StoreMember, Left = target,
-                                Right = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(method, "$unknown")),
+                                Right = value,
                                 Name = method.Name,
                             });
                             break;
+                        }
                         case SpreadElementNode spread:
                             _builder.Emit(new IrInstruction
                             {

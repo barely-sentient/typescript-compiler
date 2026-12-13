@@ -118,6 +118,35 @@ public class InvocationRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-018-A")]
+    public void ExtractedMethodsCalledPlainlyGetUndefinedThisWithoutCrashing()
+    {
+        var image = Compile("""
+            function run() {
+                class C {
+                    constructor() { this.x = 7; }
+                    m(a) { return this.x + a; }
+                    s(a) { this.x = a; return this.x; }
+                }
+                const c = new C();
+                const m = c.m;
+                const s = c.s;
+                const o = { x: 5, n(a) { return this.x + a; } };
+                const n = o.n;
+                // Plain calls: this is undefined, so this.x reads as the
+                // graceful miss (0) and this.x writes are dropped, while the
+                // real receiver keeps its value. Encoded: m(3)=3, n(4)=4,
+                // s(9)=0 then c.x still 7 -> 3*1000 + 4*100 + 0*10 + 7.
+                return m(3) * 1000 + n(4) * 100 + s(9) * 10 + c.x + c.m(0);
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        // 3000 + 400 + 0 + 7 + c.m(0)=7  => 3414
+        Assert.Equal(3414, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-018-C")]
     public void ExtractedFloatReturningCallsTypeTheirResults()
     {
