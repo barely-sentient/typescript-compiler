@@ -147,6 +147,30 @@ public class InvocationRuntimeTests
     }
 
     [Fact]
+    [SpecificationTest("TR-018-A")]
+    public void ArrowFieldsCaptureThisAtConstruction()
+    {
+        var image = Compile("""
+            function run() {
+                class A { constructor() { this.x = 7; } f = () => this.x; }
+                class B { x = 9; g = () => this.x; }
+                const a = new A();
+                const b = new B();
+                const fa = a.f;
+                const gb = b.g;
+                b.x = 42;
+                // direct 7, extracted 7, synthetic-ctor extracted 9 (before
+                // mutation would be 9; after b.x=42 the g arrow reads 42):
+                // a.f()=7, fa()=7, gb()=42 -> 7*100 + 7*10 + 42 = 812
+                return a.f() * 100 + fa() * 10 + gb();
+            }
+            """);
+
+        long result = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+        Assert.Equal(812, result);
+    }
+
+    [Fact]
     [SpecificationTest("TR-018-C")]
     public void ExtractedFloatReturningCallsTypeTheirResults()
     {

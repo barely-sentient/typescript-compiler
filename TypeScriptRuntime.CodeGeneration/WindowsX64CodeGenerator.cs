@@ -1845,11 +1845,14 @@ public sealed class WindowsX64CodeGenerator
                     }
                 }
             }
-            // Top-level `this` reads the $this slot, which $main never seeds
-            // from a register: pin it to undefined (0) so codegen member
-            // guards make top-level this.x a graceful miss instead of a
-            // dereference of an uninitialized frame slot.
-            if (function.Name == "$main" && function.Parameters.All(p => p.Name != "$this")
+            // Functions without a $this parameter (top level, plain
+            // functions/arrows reading an outer this for capture seeding)
+            // never seed the $this slot from a register: pin it to
+            // undefined (0) so codegen member guards make this.x a graceful
+            // miss instead of a dereference of an uninitialized frame slot.
+            // Segment functions reload $this from their async/generator
+            // state before any body read, so zeroing is overwritten there.
+            if (function.Parameters.All(p => p.Name != "$this")
                 && _slotOffsets.TryGetValue("$this", out int thisSlot))
             {
                 EmitXor32(Rax);

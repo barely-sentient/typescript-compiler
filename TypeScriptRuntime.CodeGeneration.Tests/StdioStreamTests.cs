@@ -298,6 +298,22 @@ public class StdioStreamTests
         }
     }
 
+    [Fact]
+    [SpecificationTest("TR-018-A")]
+    public void TopLevelArrowThisIsUndefined()
+    {
+        byte[] pe = EmitPe("""
+            const f = () => this;
+            const g = () => this.x;
+            console.log(f() === f());
+            console.log(g());
+            """);
+
+        var (stdout, stderr) = RunExecutableCapturingBoth(pe);
+        Assert.Equal("true\n0\n", stdout);
+        Assert.Equal("", stderr);
+    }
+
     private static (string Stdout, string Stderr) RunExecutableCapturingBoth(byte[] bytes)
     {
         Assert.True(OperatingSystem.IsWindows());

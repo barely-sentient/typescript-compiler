@@ -240,13 +240,23 @@ internal sealed class AstLowerer
                 // synthetic heap cell owned by the nearest non-arrow function.
                 if (node is ArrowFunctionExpressionNode arrowNode && BodyUsesThis(arrowNode.Body))
                 {
+                    bool registered = false;
                     for (int si = stack.Count - 2; si >= 0; si--)
                     {
                         if (stack[si] is ArrowFunctionExpressionNode) continue;
                         _heapSlots.Add("$arrowThis");
                         AddOwnSynthetic(stack[si], "$arrowThis");
                         _arrowThisOwners.Add(stack[si]);
+                        registered = true;
                         break;
+                    }
+                    if (!registered)
+                    {
+                        // Top-level arrows: the program ($main/global env)
+                        // owns the cell so the heap slot + global cell exist.
+                        _heapSlots.Add("$arrowThis");
+                        AddOwnSynthetic(program, "$arrowThis");
+                        _arrowThisOwners.Add(program);
                     }
                 }
             }
@@ -4910,8 +4920,13 @@ internal sealed class AstLowerer
             {
                 var codeOperand = IrOperand.Function(_context.FunctionNames.GetValueOrDefault(node, "$unknown"));
                 IrOperand arrowValue = _needsClosures ? EmitClosureValue(codeOperand) : codeOperand;
+                // Seed unconditionally (when closures are in play): the
+                // AST owner and the runtime enclosing function diverge for
+                // class-field arrows (owner resolves to the enclosing
+                // function, seeding runs in the ctor), and cell pointers are
+                // copied down the env chain to wherever the arrow is made.
                 if (node is ArrowFunctionExpressionNode arrowExpr && BodyUsesThis(arrowExpr.Body)
-                    && (_arrowDepth > 0 || (_currentFunctionNode is not null && _arrowThisOwners.Contains(_currentFunctionNode))))
+                    && _needsClosures)
                     EmitArrowThisCapture();
                 return arrowValue;
             }
