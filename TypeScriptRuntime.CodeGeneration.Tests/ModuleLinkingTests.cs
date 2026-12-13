@@ -176,6 +176,67 @@ public class ModuleLinkingTests
     }
 
     [Fact]
+    [SpecificationTest("TR-049-I")]
+    public void CliTargetLinuxEmitsElfExecutable()
+    {
+        string dir = TempDir("cli-linux");
+        try
+        {
+            string entry = dir + "/main.ts";
+            string output = dir + "/app";
+            File.WriteAllText(entry, "console.log(\"cli-linux\");\n");
+
+            string repoRoot = FindRepoRoot();
+            var startInfo = new ProcessStartInfo("dotnet")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            string cliDll = Path.Combine(repoRoot, "TypeScriptRuntime.Cli", "bin", "Debug", "net10.0", "TypeScriptRuntime.Cli.dll");
+            if (File.Exists(cliDll))
+            {
+                startInfo.ArgumentList.Add("exec");
+                startInfo.ArgumentList.Add(cliDll);
+            }
+            else
+            {
+                startInfo.ArgumentList.Add("run");
+                startInfo.ArgumentList.Add("--project");
+                startInfo.ArgumentList.Add(Path.Combine(repoRoot, "TypeScriptRuntime.Cli", "TypeScriptRuntime.Cli.csproj"));
+                startInfo.ArgumentList.Add("--");
+            }
+            startInfo.ArgumentList.Add(entry);
+            startInfo.ArgumentList.Add("--target");
+            startInfo.ArgumentList.Add("linux");
+            startInfo.ArgumentList.Add("-o");
+            startInfo.ArgumentList.Add(output);
+            using (var process = Process.Start(startInfo))
+            {
+                Assert.NotNull(process);
+                Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+                bool exited = process.WaitForExit(180000);
+                if (!exited)
+                {
+                    try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* raced exit */ }
+                }
+                stdoutTask.Wait(5000);
+                stderrTask.Wait(5000);
+                string stdout = stdoutTask.IsCompleted ? stdoutTask.Result : "";
+                string stderr = stderrTask.IsCompleted ? stderrTask.Result : "";
+                Assert.True(exited, $"CLI did not finish: {stderr}");
+                Assert.True(process.ExitCode == 0, $"CLI failed ({process.ExitCode}): {stdout} {stderr}");
+            }
+            Assert.True(File.Exists(output), "CLI did not produce the output executable");
+            byte[] elf = File.ReadAllBytes(output);
+            Assert.Equal(new byte[] { 0x7F, (byte)'E', (byte)'L', (byte)'F' }, elf.AsSpan(0, 4).ToArray());
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
     [SpecificationTest("TR-047-A")]
     public void NamespaceCallsPassAnnotatedNumberArguments()
     {

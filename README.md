@@ -26,6 +26,7 @@ dotnet tool update -g TypeScriptRuntime.Cli
 # compile your app (entry file + everything it imports relatively)
 tsexe src/index.ts              # writes src/index.exe next to the entry file
 tsexe src/index.ts -o app.exe   # choose the output path
+tsexe src/index.ts --target linux -o app  # Linux ELF x64 executable
 ```
 
 `tsexe` exits `0` on success, `1` on a compile error (details on stderr), and
@@ -106,7 +107,8 @@ tsexe src/index.ts -o app.exe
 
 ## Good to know
 
-- Targets **Windows x64 only**; output is a native PE executable.
+- Targets **Windows x64** (native PE, the default) and **Linux x64**
+  (`--target linux`, native ELF via direct syscalls).
 - The Node.js surface is the implemented subset listed above, not all of Node —
   unsupported APIs fail at compile time with a clear error rather than silently.
 - The compiler is self-contained in the `tsexe` tool; compiled apps don’t
