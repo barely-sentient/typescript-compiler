@@ -1898,13 +1898,24 @@ public sealed class WindowsX64CodeGenerator
             // Class instances: proto slot = prototype object from the class cell,
             // lazily allocating and publishing it when still null (TR-037).
             if (!layout.IsArray && instruction.Name is { } protoSlotName
-                && _slotOffsets.TryGetValue("$envSelf", out int protoEnvOff)
                 && EnvFieldIndex(protoSlotName) >= 0)
             {
                 string skipLabel = NewLocalLabel("proto-skip");
                 string haveLabel = NewLocalLabel("proto-have");
                 EmitMovMemFromReg(DynObjSlot, Rax);                                    // preserve instance
-                EmitMovRegFromMem(Rcx, protoEnvOff);
+                if (_slotOffsets.TryGetValue("$envSelf", out int protoEnvOff))
+                {
+                    EmitMovRegFromMem(Rcx, protoEnvOff);
+                }
+                else
+                {
+                    // Legacy (no-env) functions: read the owning module's
+                    // prototype cell from the shared global env (P3.13).
+                    EmitLeaString(Rcx, 0);
+                    EmitMovRegFromMemDisp(Rcx, Rcx, 56);                               // global env or 0
+                    EmitRegReg(0x85, Rcx, Rcx);
+                    EmitJccLocal(0x4, skipLabel);                                      // je skip (no global env)
+                }
                 EmitMovRegFromMemDisp(Rcx, Rcx, 16 + EnvFieldIndex(protoSlotName) * 8); // cell
                 EmitRegReg(0x85, Rcx, Rcx);
                 EmitJccLocal(0x4, skipLabel);                                          // je skip (no cell)

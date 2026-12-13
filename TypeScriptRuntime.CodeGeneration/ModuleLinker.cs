@@ -28,7 +28,7 @@ public static class ModuleLinker
 
         /// <summary>Exported class name → (owning module index, pre-rename IR
         /// constructor name, pre-rename prototype cell slot) (residual cleanup).</summary>
-        public Dictionary<string, (int ModuleIndex, string IrName, string Slot)> Classes { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, (int ModuleIndex, string IrName, string Slot, string[] Fields)> Classes { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Relative imports found in this module: (declaration, resolved absolute path).</summary>
         public List<(ImportDeclarationNode Import, string ResolvedPath)> Imports { get; } = [];
@@ -108,7 +108,7 @@ public static class ModuleLinker
                 owner.Context.SlotRenames[slot0] = renamed;
                 owner.Context.ForcedHeapSlots.Add(renamed);
             }
-            foreach ((_, (int ownerIndex, string _, string slot0)) in owner.Classes)
+            foreach ((_, (int ownerIndex, string _, string slot0, string[] _)) in owner.Classes)
             {
                 if (ownerIndex != i) continue;
                 owner.Context.SlotRenames[slot0] = $"m{i}${slot0}";
@@ -140,7 +140,7 @@ public static class ModuleLinker
                     if (target.Classes.TryGetValue(exported, out var klass))
                     {
                         module.Context.ExternalClasses[localName] =
-                            ($"m{klass.ModuleIndex}${klass.IrName}", $"m{klass.ModuleIndex}${klass.Slot}");
+                            ($"m{klass.ModuleIndex}${klass.IrName}", $"m{klass.ModuleIndex}${klass.Slot}", klass.Fields);
                     }
                     else if (targetExports.ContainsKey(exported))
                     {
@@ -285,7 +285,12 @@ public static class ModuleLinker
         void AddClass(string exportedName, string localName, string irName)
         {
             if (LocalSlotOf(localName, TypeScriptRuntime.SemanticAnalysis.DeclarationKind.Class) is { } slot0)
-                module.Classes[exportedName] = (modules.IndexOf(module), irName, slot0);
+            {
+                string[] fields = [];
+                if (module.Context.Scopes?.GlobalScope.TryResolve(localName, out var decl) == true && decl is not null)
+                    fields = TypeScriptRuntime.IntermediateRepresentation.AstLowerer.CollectClassFieldNamesFor(decl.Node);
+                module.Classes[exportedName] = (modules.IndexOf(module), irName, slot0, fields);
+            }
         }
 
         foreach (AstNode statement in module.Program.Statements)

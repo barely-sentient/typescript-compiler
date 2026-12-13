@@ -172,6 +172,26 @@ public class ModuleLinkingTests
 
     [Fact]
     [SpecificationTest("TR-047-A")]
+    public void ChainedImportedClassConstructionAndMethodCallWorks()
+    {
+        string dir = TempDir("mod-class-chained");
+        try
+        {
+            File.WriteAllText(dir + "/lib.ts",
+                "export class Greeter { name: string; constructor(name: string) { this.name = name; } hello(): string { return `hi ${this.name}`; } }\n");
+            File.WriteAllText(dir + "/main.ts",
+                "import { Greeter } from './lib';\n" +
+                "console.log(new Greeter(\"native\").hello());\n");
+
+            byte[] pe = new CompilerDriver().EmitExecutableFromEntry(dir + "/main.ts");
+            string stdout = RunExecutableCapturingStdout(pe);
+            Assert.Contains("hi native", stdout);
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    [SpecificationTest("TR-047-A")]
     public void ImportedConstValuesResolveAndStayLive()
     {
         string dir = TempDir("mod-consts");

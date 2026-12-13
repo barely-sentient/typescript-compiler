@@ -6432,6 +6432,17 @@ internal sealed class AstLowerer
             classSlotName = inlineField;
             fieldNames = CollectClassFieldNamesFor(inlineExpr);
         }
+        else if (creation.Callee is IdentifierNode importId
+            && _scopes.TryResolve(importId, out var importDecl) && importDecl is not null
+            && importDecl.Kind == DeclarationKind.ImportBinding
+            && _context.ExternalClasses.TryGetValue(importDecl.Name, out var extClass))
+        {
+            // Imported class (P3.13): allocate with the exporter's real
+            // field layout and prototype cell so method dispatch works
+            // chained or assigned, with or without closure materialization.
+            classSlotName = extClass.ProtoSlot;
+            fieldNames = extClass.Fields;
+        }
 
         string thisRegister = _builder.NewRegister();
         _builder.Emit(new IrInstruction
@@ -6460,7 +6471,7 @@ internal sealed class AstLowerer
     /// <c>this.&lt;field&gt;</c> assigned in constructor/method bodies
     /// (nested classes and nested non-arrow functions excluded).
     /// </summary>
-    private static string[] CollectClassFieldNamesFor(AstNode classNode)
+    internal static string[] CollectClassFieldNamesFor(AstNode classNode)
     {
         if (classNode is FunctionDeclarationNode function)
         {

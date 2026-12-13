@@ -31,7 +31,7 @@ public sealed class IrLoweringContext(ProgramNode program)
     /// <summary>Imported class bindings: local name → (final constructor IR
     /// name, final prototype cell slot) for materializing constructor
     /// objects like local classes (residual cleanup, TR-047).</summary>
-    public Dictionary<string, (string CtorIrName, string ProtoSlot)> ExternalClasses { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, (string CtorIrName, string ProtoSlot, string[] Fields)> ExternalClasses { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Own exported-value/class slots renamed with the module prefix
     /// so cross-module env fields cannot collide (residual cleanup).</summary>
