@@ -63,7 +63,7 @@ public class StdioStreamTests
                 new IrLoweringPipeline().Lower(AstParser.Parse(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\")\n" +
-                    $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", chunk); }})\n" +
+                    $"        .on('data', (chunk) => {{ fs.appendFileSync(\"{output}\", chunk.toString()); }})\n" +
                     $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
                     "    return 1;\n" +
                     "}\n")));
@@ -118,18 +118,17 @@ public class StdioStreamTests
                 new IrLoweringPipeline().Lower(AstParser.Parse(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\")\n" +
-                    $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", `${{chunk.length}};`); fs.appendFileSync(\"{output}\", chunk); }})\n" +
+                    $"        .on('data', (chunk) => {{ fs.appendFileSync(\"{output}\", `${{chunk.length}};`); fs.appendFileSync(\"{output}\", chunk.toString()); }})\n" +
                     $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
                     "    return 1;\n" +
                     "}\n")));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
+            // Default mode delivers 64 KiB Buffer chunks (Node semantics).
             string expected =
-                "32768;" + content[..32768] +
-                "32768;" + content[32768..65536] +
-                "32768;" + content[65536..98304] +
-                "1696;" + content[98304..] + "|END";
+                "65536;" + content[..65536] +
+                "34464;" + content[65536..] + "|END";
             Assert.Equal(expected, File.ReadAllText(output));
         }
         finally
@@ -164,6 +163,82 @@ public class StdioStreamTests
         {
             try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
             try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void CreateReadStreamWithUtf8EncodingDeliversStringChunks()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-stream-utf8-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = data + ".out";
+        try
+        {
+            File.WriteAllText(data, "stream-content-123");
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    $"    fs.createReadStream(\"{data}\", {{ encoding: 'utf8' }})\n" +
+                    $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", chunk); }})\n" +
+                    $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
+                    "    return 1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("stream-content-123|END", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void PipeToGenericDestinationWritesChunksAndEnds()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-stream-pipe-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        string output = data + ".out";
+        try
+        {
+            File.WriteAllText(data, "pipe-content-456");
+            var image = new WindowsX64CodeGenerator().Compile(
+                new IrLoweringPipeline().Lower(AstParser.Parse(
+                    "function run() {\n" +
+                    "    const dest: any = { data: \"\" };\n" +
+                    $"    dest.write = function (c: any) {{ this.data += c.toString(); }};\n" +
+                    $"    dest.end = function () {{ fs.writeFileSync(\"{output}\", this.data + \"|ENDED\"); }};\n" +
+                    $"    fs.createReadStream(\"{data}\").pipe(dest);\n" +
+                    "    return 1;\n" +
+                    "}\n")));
+
+            long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
+            Assert.Equal(1, ran);
+            Assert.Equal("pipe-content-456|ENDED", File.ReadAllText(output));
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
+            try { File.Delete(output); } catch (IOException) { /* temp cleanup best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void PipeToStdoutWritesFileContent()
+    {
+        string data = Path.Combine(Path.GetTempPath(), $"tsrt-stream-pipe-std-{Guid.NewGuid():N}.txt").Replace('\\', '/');
+        try
+        {
+            File.WriteAllText(data, "piped-to-stdout");
+            byte[] pe = EmitPe($"fs.createReadStream(\"{data}\", {{ encoding: 'utf8' }}).pipe(process.stdout);");
+
+            var (stdout, stderr) = RunExecutableCapturingBoth(pe);
+            Assert.Equal("piped-to-stdout", stdout);
+            Assert.Equal("", stderr);
+        }
+        finally
+        {
+            try { File.Delete(data); } catch (IOException) { /* temp cleanup best-effort */ }
         }
     }
 

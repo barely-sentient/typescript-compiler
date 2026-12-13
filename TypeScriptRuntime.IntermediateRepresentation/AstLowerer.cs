@@ -5509,6 +5509,24 @@ internal sealed class AstLowerer
             && BuiltinModuleOf(procId2) == "process")
             return LowerStdioWrite(call, stderr: stdioMember.PropertyName == "stderr");
 
+        // stream.pipe(process.stdout/stderr) (P3.11).
+        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, PropertyName: "pipe", Object: AstNode pipeSource }
+            && call.Arguments.Count == 1
+            && call.Arguments[0] is MemberExpressionNode { IsComputed: false, Object: IdentifierNode procId3 } pipeDest
+            && pipeDest.PropertyName is "stdout" or "stderr"
+            && BuiltinModuleOf(procId3) == "process")
+        {
+            IrOperand src = LowerExpression(pipeSource);
+            string pipeResult = _builder.NewRegister();
+            _builder.Emit(new IrInstruction
+            {
+                Opcode = IrOpcode.Call, Result = pipeResult,
+                Left = IrOperand.Function(pipeDest.PropertyName == "stderr" ? "$nodeStreamPipeStderr" : "$nodeStreamPipeStdout"),
+                Arguments = [new IrArgument(src)],
+            });
+            return IrOperand.Register(pipeResult);
+        }
+
         // Ambient fs surface (TR-023): sync forms, fs.promises forms, callback readFile.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } fsCallee && fsCallee.PropertyName is { } fsProp)
         {
@@ -6078,7 +6096,35 @@ internal sealed class AstLowerer
     private IrOperand LowerFsCreateReadStream(CallExpressionNode call)
     {
         RequireArgumentCount(call, 1, 2, "fs.createReadStream");
-        return EmitFsSpecialCall("$nodeFsCreateReadStream", LowerExpression(call.Arguments[0]));
+        // Encoding option (P3.11): string-literal `encoding` in an object
+        // literal selects utf8 string chunks; default (and anything else)
+        // delivers Buffer chunks like Node. Travels as Name "bufsenc:<mode>".
+        string enc = "buffer";
+        if (call.Arguments.Count == 2)
+        {
+            if (call.Arguments[1] is not ObjectLiteralNode opts)
+                throw new IrLoweringException(call, "fs.createReadStream options must be an object literal in this slice.");
+            foreach (AstNode prop in opts.Properties)
+            {
+                if (prop is not PropertyAssignmentNode { IsComputed: false } pa) continue;
+                bool isEncoding = (pa.Key is IdentifierNode kid && kid.Name == "encoding")
+                    || (pa.Key is LiteralNode { LiteralKind: LiteralKind.String } kl && UnquoteModuleSpecifier(kl.Text) == "encoding");
+                if (!isEncoding) continue;
+                string? inner = StringLiteralInner(pa.Value);
+                if (inner is null)
+                    throw new IrLoweringException(call, "fs.createReadStream encoding requires a string literal in this slice.");
+                enc = NormalizeBufferEncoding(inner) == "utf8" ? "utf8" : "buffer";
+                if (NormalizeBufferEncoding(inner) is null)
+                    throw new IrLoweringException(call, $"fs.createReadStream encoding '{inner}' is not supported in this slice (use 'utf8').");
+            }
+        }
+        string result = _builder.NewRegister();
+        _builder.Emit(new IrInstruction
+        {
+            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function("$nodeFsCreateReadStream"),
+            Name = "bufsenc:" + enc, Arguments = [new IrArgument(LowerExpression(call.Arguments[0]))],
+        });
+        return IrOperand.Register(result);
     }
 
     private IrOperand LowerFsStatCallback(CallExpressionNode call)
