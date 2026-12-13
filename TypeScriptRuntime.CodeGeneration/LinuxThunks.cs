@@ -44,6 +44,8 @@ internal static class LinuxThunks
         "FindClose" => FindClose(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
+        "strtod" => Strtod(),
+        "snprintf" => Snprintf(),
         _ => throw new MachineCodeException(
             $"No Linux syscall thunk for extern '{externName}' (TR-049 supports a fixed Win32-shaped surface)."),
     };
@@ -1069,6 +1071,449 @@ internal static class LinuxThunks
         return w.Build();
     }
 
+    /// <summary>strtod(const char*, char**): decimal/hex/Infinity/NaN parsing
+    /// into xmm0 by repeated multiply-accumulate (best-effort rounding;
+    /// in-runtime call sites are round-trip verifications and Number()
+    /// conversions, where accumulated error stays within a few ulp).</summary>
+    private static byte[] Strtod()
+    {
+        var w = new ThunkWriter();
+        string afterSign = w.NewLabel(), negSign = w.NewLabel(), plusSign = w.NewLabel();
+        string intLoop = w.NewLabel(), fracCheck = w.NewLabel(), fracLoop = w.NewLabel();
+        string expCheck = w.NewLabel(), expParse = w.NewLabel(), expNeg = w.NewLabel(), expPlus = w.NewLabel();
+        string expDigits = w.NewLabel(), expDigitLoop = w.NewLabel(), expDone = w.NewLabel(), expAdd = w.NewLabel();
+        string scale = w.NewLabel(), posLoop = w.NewLabel(), negLoop = w.NewLabel();
+        string signApply = w.NewLabel(), done = w.NewLabel(), inf = w.NewLabel(), nan = w.NewLabel();
+        string hexStart = w.NewLabel(), hexLoop = w.NewLabel(), hexDigit = w.NewLabel(), hexDigitLow = w.NewLabel(), hexAcc = w.NewLabel(), hexDone = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13);
+        w.SubRegImm(RSP, 40);
+        w.MovRegReg(RBX, RCX);
+        w.XorpdXmm(0, 0);
+        w.MovRegImm64(RAX, 0x4024000000000000);   // 10.0
+        w.MovqXmmReg(1, RAX);
+        w.XorReg32(R12);                          // sign
+        w.XorReg32(R13);                          // exp10
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '-');
+        w.Jcc(0x4, negSign);                      // je neg
+        w.CmpRegImm(RAX, '+');
+        w.Jcc(0x4, plusSign);                     // je plus
+        w.Jmp(afterSign);
+        w.Mark(negSign);
+        w.MovRegImm32(R12, 1);
+        w.IncReg(RBX);
+        w.Jmp(afterSign);
+        w.Mark(plusSign);
+        w.IncReg(RBX);
+        w.Mark(afterSign);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, 'I');
+        w.Jcc(0x4, inf);                          // je inf
+        w.CmpRegImm(RAX, 'N');
+        w.Jcc(0x4, nan);                          // je nan
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x5, intLoop);                      // jne intLoop
+        w.MovzxByteMem(RAX, RBX, 1);
+        w.CmpRegImm(RAX, 'x');
+        w.Jcc(0x4, hexStart);                     // je hex
+        w.CmpRegImm(RAX, 'X');
+        w.Jcc(0x4, hexStart);                     // je hex
+        w.Jmp(intLoop);
+        w.Mark(hexStart);
+        w.AddRegImm(RBX, 2);
+        w.MovRegImm64(RAX, 0x4030000000000000);   // 16.0
+        w.MovqXmmReg(1, RAX);
+        w.Mark(hexLoop);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, hexDone);                      // jb hexDone
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x6, hexDigit);                     // jbe hexDigit
+        w.CmpRegImm(RAX, 'a');
+        w.Jcc(0x2, hexDone);                      // jb hexDone
+        w.CmpRegImm(RAX, 'f');
+        w.Jcc(0x6, hexDigitLow);                  // jbe hexDigitLow
+        w.CmpRegImm(RAX, 'A');
+        w.Jcc(0x2, hexDone);                      // jb hexDone
+        w.CmpRegImm(RAX, 'F');
+        w.Jcc(0x7, hexDone);                      // ja hexDone
+        w.SubRegImm(RAX, 0x37);                   // 'A' -> 10
+        w.Jmp(hexAcc);
+        w.Mark(hexDigit);
+        w.SubRegImm(RAX, '0');
+        w.Jmp(hexAcc);
+        w.Mark(hexDigitLow);
+        w.SubRegImm(RAX, 0x57);                   // 'a' -> 10
+        w.Mark(hexAcc);
+        w.Cvtsi2sd(2, RAX);
+        w.MulsdXmm(0, 1);
+        w.AddsdXmm(0, 2);
+        w.IncReg(RBX);
+        w.Jmp(hexLoop);
+        w.Mark(hexDone);
+        w.Jmp(signApply);
+        w.Mark(intLoop);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, fracCheck);                    // jb fracCheck
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x7, fracCheck);                    // ja fracCheck
+        w.SubRegImm(RAX, '0');
+        w.Cvtsi2sd(2, RAX);
+        w.MulsdXmm(0, 1);
+        w.AddsdXmm(0, 2);
+        w.IncReg(RBX);
+        w.Jmp(intLoop);
+        w.Mark(fracCheck);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '.');
+        w.Jcc(0x5, expCheck);                     // jne expCheck
+        w.IncReg(RBX);
+        w.Mark(fracLoop);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, expCheck);                     // jb expCheck
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x7, expCheck);                     // ja expCheck
+        w.SubRegImm(RAX, '0');
+        w.Cvtsi2sd(2, RAX);
+        w.MulsdXmm(0, 1);
+        w.AddsdXmm(0, 2);
+        w.DecReg(R13);
+        w.IncReg(RBX);
+        w.Jmp(fracLoop);
+        w.Mark(expCheck);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, 'e');
+        w.Jcc(0x4, expParse);                     // je expParse
+        w.CmpRegImm(RAX, 'E');
+        w.Jcc(0x5, scale);                        // jne scale
+        w.Mark(expParse);
+        w.IncReg(RBX);
+        w.XorReg32(RCX);                          // exp sign flag
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '-');
+        w.Jcc(0x4, expNeg);                       // je expNeg
+        w.CmpRegImm(RAX, '+');
+        w.Jcc(0x5, expDigits);                    // jne expDigits
+        w.Mark(expPlus);
+        w.IncReg(RBX);
+        w.Jmp(expDigits);
+        w.Mark(expNeg);
+        w.MovRegImm32(RCX, 1);
+        w.IncReg(RBX);
+        w.Mark(expDigits);
+        w.XorReg32(R8);                           // exp magnitude
+        w.Mark(expDigitLoop);
+        w.MovzxByteMem(RAX, RBX, 0);
+        w.CmpRegImm(RAX, '0');
+        w.Jcc(0x2, expDone);                      // jb expDone
+        w.CmpRegImm(RAX, '9');
+        w.Jcc(0x7, expDone);                      // ja expDone
+        w.SubRegImm(RAX, '0');
+        w.ImulRegImm32(R8, 10);
+        w.AddRegReg(R8, RAX);
+        w.IncReg(RBX);
+        w.Jmp(expDigitLoop);
+        w.Mark(expDone);
+        w.CmpRegImm(RCX, 0);
+        w.Jcc(0x4, expAdd);                       // je expAdd
+        w.SubRegReg(R13, R8);
+        w.Jmp(scale);
+        w.Mark(expAdd);
+        w.AddRegReg(R13, R8);
+        w.Mark(scale);
+        w.Mark(posLoop);
+        w.CmpRegImm(R13, 0);
+        w.Jcc(0xE, negLoop);                      // jle negLoop
+        w.MulsdXmm(0, 1);
+        w.DecReg(R13);
+        w.Jmp(posLoop);
+        w.Mark(negLoop);
+        w.CmpRegImm(R13, 0);
+        w.Jcc(0xD, signApply);                    // jge signApply
+        w.DivsdXmm(0, 1);
+        w.IncReg(R13);
+        w.Jmp(negLoop);
+        w.Mark(signApply);
+        w.CmpRegImm(R12, 0);
+        w.Jcc(0x4, done);                         // je done
+        w.MovRegImm64(RAX, long.MinValue);        // sign bit
+        w.MovqXmmReg(1, RAX);
+        w.XorpdXmm(0, 1);
+        w.Mark(done);
+        w.AddRegImm(RSP, 40);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(inf);
+        w.MovRegImm64(RAX, 0x7FF0000000000000);
+        w.MovqXmmReg(0, RAX);
+        w.Jmp(signApply);
+        w.Mark(nan);
+        w.MovRegImm64(RAX, unchecked((long)0x7FF8000000000000));
+        w.MovqXmmReg(0, RAX);
+        w.Jmp(done);
+        return w.Build();
+    }
+
+    /// <summary>snprintf(buf, size, "%.*e", prec, valueBits) subset (TR-049-H):
+    /// formats the absolute double argument (callers mask the sign) in
+    /// exponential notation with prec digits after the point, using
+    /// software digit extraction (best-effort last-digit rounding).
+    /// Other formats yield an empty string and return 0.</summary>
+    private static byte[] Snprintf()
+    {
+        var w = new ThunkWriter();
+        string unsupported = w.NewLabel(), special = w.NewLabel(), infW = w.NewLabel(), nanW = w.NewLabel();
+        string normUp = w.NewLabel(), normDownCheck = w.NewLabel(), normDown = w.NewLabel();
+        string gen = w.NewLabel(), genLoop = w.NewLabel(), digitOk = w.NewLabel(), guardStore = w.NewLabel();
+        string assemble = w.NewLabel(), limitLoop = w.NewLabel(), assembleDigits = w.NewLabel();
+        string powLoop = w.NewLabel(), powDone = w.NewLabel(), fracLoop = w.NewLabel();
+        string expSign = w.NewLabel(), expNeg = w.NewLabel(), expDigits = w.NewLabel(), expTens = w.NewLabel();
+        string copyout = w.NewLabel(), copyTotal = w.NewLabel(), done = w.NewLabel();
+        // Frame (after 5 pushes + sub 96): temp@+0 (32B), K@+32, guard@+40,
+        // const10@+48, limit@+56, total@+64.
+        w.MovRegMem(RBX, RSP, 40);           // value bits (stack arg 5), before pushes
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14); w.Push(R15);
+        w.SubRegImm(RSP, 96);
+        w.MovRegReg(R12, RCX);               // buf
+        w.MovRegReg(R13, RDX);               // size
+        w.MovRegReg(R14, R9);                // prec
+        // Verify format == "%.*e\0".
+        w.MovzxByteMem(RAX, R8, 0); w.CmpRegImm(RAX, '%'); w.Jcc(0x5, unsupported);
+        w.MovzxByteMem(RAX, R8, 1); w.CmpRegImm(RAX, '.'); w.Jcc(0x5, unsupported);
+        w.MovzxByteMem(RAX, R8, 2); w.CmpRegImm(RAX, '*'); w.Jcc(0x5, unsupported);
+        w.MovzxByteMem(RAX, R8, 3); w.CmpRegImm(RAX, 'e'); w.Jcc(0x5, unsupported);
+        w.MovzxByteMem(RAX, R8, 4); w.TestSame(RAX); w.Jcc(0x5, unsupported);
+        w.CmpRegImm(R14, 17);
+        w.Jcc(0x7, unsupported);             // ja unsupported (prec guard)
+        // Constants: xmm1 = 10.0 (stored at [rsp+48]), xmm2 = 1.0.
+        w.MovRegImm64(RAX, 0x4024000000000000);
+        w.MovqXmmReg(1, RAX);
+        w.MovsdMemXmm(RSP, 48, 1);
+        w.MovRegImm64(RAX, 0x3FF0000000000000);
+        w.MovqXmmReg(2, RAX);
+        // Abs value bits in RBX (caller already masked the sign; mask again).
+        w.MovRegImm64(RCX, long.MaxValue);
+        w.AndRegReg(RBX, RCX);
+        w.MovRegReg(RAX, RBX);
+        w.MovqXmmReg(0, RAX);                // xmm0 = |value|
+        // Special exponent?
+        w.MovRegReg(RAX, RBX);
+        w.ShrRegImm(RAX, 52);
+        w.AndRegImm(RAX, 0x7FF);
+        w.CmpRegImm(RAX, 0x7FF);
+        w.Jcc(0x4, special);                 // je special
+        w.XorReg32(R15);                     // exp10 = 0
+        w.TestSame(RBX);
+        w.Jcc(0x4, gen);                     // je gen (zero skips normalize)
+        w.Jmp(normUp);
+        w.Mark(normUp);
+        w.UcomisdXmm(0, 1);
+        w.Jcc(0x2, normDownCheck);           // jb normDownCheck (xmm0 < 10)
+        w.DivsdXmm(0, 1);
+        w.IncReg(R15);
+        w.Jmp(normUp);
+        w.Mark(normDownCheck);
+        w.UcomisdXmm(0, 2);
+        w.Jcc(0x3, gen);                     // jae gen (xmm0 >= 1)
+        w.Mark(normDown);
+        w.MulsdXmm(0, 1);
+        w.DecReg(R15);
+        w.Jmp(normDownCheck);
+        w.Mark(gen);
+        w.XorReg32(RAX);
+        w.MovMemReg(RSP, 32, RAX);           // K = 0
+        w.MovRegReg(R8, R14);
+        w.AddRegImm(R8, 2);                  // iterations = prec + 2
+        w.Mark(genLoop);
+        w.Cvttsd2si(RAX, 0);                 // digit
+        w.CmpRegImm(RAX, 9);
+        w.Jcc(0x6, digitOk);                 // jbe digitOk
+        w.MovRegImm32(RAX, 9);
+        w.Mark(digitOk);
+        w.CmpRegImm(R8, 1);
+        w.Jcc(0x4, guardStore);              // je guardStore (last iteration)
+        w.MovRegMem(RCX, RSP, 32);
+        w.ImulRegImm32(RCX, 10);
+        w.AddRegReg(RCX, RAX);
+        w.MovMemReg(RSP, 32, RCX);
+        w.Cvtsi2sd(2, RAX);
+        w.SubsdXmm(0, 2);
+        w.MulsdXmm(0, 1);
+        w.DecReg(R8);
+        w.Jcc(0x5, genLoop);                 // jne genLoop
+        w.Mark(guardStore);
+        w.MovMemReg(RSP, 40, RAX);           // guard digit
+        w.CmpRegImm(RAX, 5);
+        w.Jcc(0x2, assemble);                // jb assemble (no round)
+        w.MovRegMem(RAX, RSP, 32);
+        w.IncReg(RAX);
+        w.MovMemReg(RSP, 32, RAX);
+        w.Mark(assemble);
+        // limit = 10^(prec+1); if K >= limit: K /= 10, exp10++.
+        w.MovRegImm32(RCX, 1);
+        w.MovRegReg(R8, R14);
+        w.IncReg(R8);
+        w.Mark(limitLoop);
+        w.ImulRegImm32(RCX, 10);
+        w.DecReg(R8);
+        w.Jcc(0x5, limitLoop);               // jne limitLoop
+        w.MovMemReg(RSP, 56, RCX);
+        w.MovRegMem(RAX, RSP, 32);
+        w.CmpRegReg(RAX, RCX);
+        w.Jcc(0x2, assembleDigits);          // jb assembleDigits
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 10);
+        w.DivReg(RCX);
+        w.MovMemReg(RSP, 32, RAX);
+        w.IncReg(R15);
+        w.Mark(assembleDigits);
+        // divisor = 10^prec in rcx
+        w.MovRegImm32(RCX, 1);
+        w.MovRegReg(R8, R14);
+        w.TestSame(R8);
+        w.Jcc(0x4, powDone);                 // je powDone
+        w.Mark(powLoop);
+        w.ImulRegImm32(RCX, 10);
+        w.DecReg(R8);
+        w.Jcc(0x5, powLoop);                 // jne powLoop
+        w.Mark(powDone);
+        w.MovRegReg(RSI, RSP);               // temp cursor
+        // first digit
+        w.MovRegMem(RAX, RSP, 32);
+        w.XorReg32(RDX);
+        w.DivReg(RCX);
+        w.MovMemReg(RSP, 32, RDX);           // K %= divisor
+        w.AddRegImm(RAX, '0');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        // divisor /= 10
+        w.MovRegReg(RAX, RCX);
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 10);
+        w.DivReg(RCX);
+        w.MovRegReg(RCX, RAX);
+        // '.'
+        w.MovRegImm32(RAX, '.');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        // prec fraction digits
+        w.MovRegReg(R8, R14);
+        w.TestSame(R8);
+        w.Jcc(0x4, expSign);                 // je expSign
+        w.Mark(fracLoop);
+        w.MovRegMem(RAX, RSP, 32);
+        w.XorReg32(RDX);
+        w.DivReg(RCX);
+        w.MovMemReg(RSP, 32, RDX);
+        w.AddRegImm(RAX, '0');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        w.MovRegReg(RAX, RCX);
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 10);
+        w.DivReg(RCX);
+        w.MovRegReg(RCX, RAX);
+        w.DecReg(R8);
+        w.Jcc(0x5, fracLoop);                // jne fracLoop
+        w.Mark(expSign);
+        w.MovRegImm32(RAX, 'e');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        w.CmpRegImm(R15, 0);
+        w.Jcc(0xC, expNeg);                  // jl expNeg
+        w.MovRegImm32(RAX, '+');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        w.Jmp(expDigits);
+        w.Mark(expNeg);
+        w.MovRegImm32(RAX, '-');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        w.NegReg(R15);
+        w.Mark(expDigits);
+        w.MovRegReg(RAX, R15);
+        w.CmpRegImm(RAX, 100);
+        w.Jcc(0x2, expTens);                 // jb expTens
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 100);
+        w.DivReg(RCX);                       // rax=hundreds, rdx=rem
+        w.AddRegImm(RAX, '0');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        w.MovRegReg(R15, RDX);
+        w.Mark(expTens);
+        w.MovRegReg(RAX, R15);
+        w.XorReg32(RDX);
+        w.MovRegImm32(RCX, 10);
+        w.DivReg(RCX);                       // rax=tens, rdx=ones
+        w.AddRegImm(RAX, '0');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        w.MovRegReg(RAX, RDX);
+        w.AddRegImm(RAX, '0');
+        w.MovByteMemReg(RSI, 0, RAX);
+        w.IncReg(RSI);
+        // total = cursor - temp base
+        w.MovRegReg(RAX, RSI);
+        w.SubRegReg(RAX, RSP);
+        w.MovMemReg(RSP, 64, RAX);
+        w.Jmp(copyout);
+        w.Mark(special);
+        w.MovRegReg(RAX, RBX);
+        w.MovRegImm64(RCX, 0x000FFFFFFFFFFFFF);
+        w.AndRegReg(RAX, RCX);
+        w.TestSame(RAX);
+        w.Jcc(0x5, nanW);                    // jne nanW
+        w.MovRegImm32(RAX, 'i');
+        w.MovByteMemReg(RSP, 0, RAX);
+        w.MovRegImm32(RAX, 'n');
+        w.MovByteMemReg(RSP, 1, RAX);
+        w.MovRegImm32(RAX, 'f');
+        w.MovByteMemReg(RSP, 2, RAX);
+        w.MovRegImm64(RAX, 3);
+        w.MovMemReg(RSP, 64, RAX);
+        w.Jmp(copyout);
+        w.Mark(nanW);
+        w.MovRegImm32(RAX, 'n');
+        w.MovByteMemReg(RSP, 0, RAX);
+        w.MovRegImm32(RAX, 'a');
+        w.MovByteMemReg(RSP, 1, RAX);
+        w.MovRegImm32(RAX, 'n');
+        w.MovByteMemReg(RSP, 2, RAX);
+        w.MovRegImm64(RAX, 3);
+        w.MovMemReg(RSP, 64, RAX);
+        w.Mark(copyout);
+        w.MovRegMem(RAX, RSP, 64);           // total (return value)
+        w.CmpRegImm(R13, 0);
+        w.Jcc(0x4, done);                    // je done (size 0)
+        w.MovRegMem(RCX, RSP, 64);           // rcx = total
+        w.MovRegReg(RDX, R13);
+        w.DecReg(RDX);                       // size-1
+        w.CmpRegReg(RCX, RDX);
+        w.Jcc(0x6, copyTotal);               // jbe copyTotal (total <= size-1)
+        w.MovRegReg(RCX, RDX);
+        w.Mark(copyTotal);
+        w.MovRegReg(RSI, RSP);
+        w.MovRegReg(RDI, R12);
+        w.Emit(0xFC);                        // cld
+        w.Emit(0xF3, 0xA4);                  // rep movsb
+        w.XorReg32(RCX);
+        w.MovByteMemReg(RDI, 0, RCX);        // NUL at dst end
+        w.MovRegMem(RAX, RSP, 64);
+        w.Mark(done);
+        w.AddRegImm(RSP, 96);
+        w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(unsupported);
+        w.XorReg32(RAX);
+        w.AddRegImm(RSP, 96);
+        w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
     private static byte[] FindClose()
     {
         var w = new ThunkWriter();
@@ -1230,6 +1675,18 @@ internal static class LinuxThunks
             Emit(0xFF, ModRm(3, 1, reg));
         }
 
+        public void NegReg(int reg)
+        {
+            Rex(true, false, reg >= 8);
+            Emit(0xF7, ModRm(3, 3, reg));
+        }
+
+        public void AndRegReg(int dst, int src)
+        {
+            Rex(true, src >= 8, dst >= 8);
+            Emit(0x21, ModRm(3, src, dst));
+        }
+
         public void AddRegReg(int dst, int src)
         {
             Rex(true, src >= 8, dst >= 8);
@@ -1358,6 +1815,58 @@ internal static class LinuxThunks
             Rex(true, false, reg >= 8);
             Emit(0x69, ModRm(3, reg, reg));
             Disp32(imm);
+        }
+
+        /// <summary>movabs reg, imm64.</summary>
+        public void MovRegImm64(int reg, long imm)
+        {
+            Rex(true, false, reg >= 8);
+            Emit((byte)(0xB8 + (reg & 7)));
+            for (int i = 0; i < 8; i++) Emit((byte)(imm >> (8 * i)));
+        }
+
+        public void XorpdXmm(int dst, int src) => XmmOp(0x57, dst, src, prefix: 0x66);
+
+        public void MovqXmmReg(int xmm, int reg)
+        {
+            Rex(true, xmm >= 8, reg >= 8);
+            Emit(0x66, 0x0F, 0x6E, ModRm(3, xmm & 7, reg));
+        }
+
+        public void Cvtsi2sd(int xmm, int reg)
+        {
+            Rex(true, xmm >= 8, reg >= 8);
+            Emit(0xF2, 0x0F, 0x2D, ModRm(3, xmm & 7, reg));
+        }
+
+        public void Cvttsd2si(int reg, int xmm)
+        {
+            Rex(true, reg >= 8, xmm >= 8);
+            Emit(0xF2, 0x0F, 0x2E, ModRm(3, reg & 7, xmm & 7));
+        }
+
+        public void MulsdXmm(int dst, int src) => XmmOp(0x59, dst, src, prefix: 0xF2);
+
+        public void DivsdXmm(int dst, int src) => XmmOp(0x5E, dst, src, prefix: 0xF2);
+
+        public void AddsdXmm(int dst, int src) => XmmOp(0x58, dst, src, prefix: 0xF2);
+
+        public void SubsdXmm(int dst, int src) => XmmOp(0x5C, dst, src, prefix: 0xF2);
+
+        public void UcomisdXmm(int dst, int src) => XmmOp(0x2F, dst, src, prefix: 0x66);
+
+        private void XmmOp(byte opcode, int dst, int src, byte prefix)
+        {
+            Rex(true, dst >= 8, src >= 8);
+            Emit(prefix, 0x0F, opcode, ModRm(3, dst & 7, src & 7));
+        }
+
+        public void MovsdMemXmm(int baseReg, int disp, int xmm)
+        {
+            Rex(true, xmm >= 8, baseReg >= 8);
+            Emit(0xF2, 0x0F, 0x11);
+            OperandMem(xmm, baseReg);
+            Disp32(disp);
         }
 
         /// <summary>div reg (unsigned 128/64 divide via rdx:rax).</summary>

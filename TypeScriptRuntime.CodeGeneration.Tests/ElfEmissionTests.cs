@@ -234,6 +234,30 @@ public class ElfEmissionTests
     }
 
     [Fact]
+    [SpecificationTest("TR-049-H")]
+    public void NumberFormattingEmitsStrtodAndSnprintfThunks()
+    {
+        var image = new LinuxX64Backend().Compile(Lower("console.log(1e21);"));
+
+        Assert.Contains("$thunk$strtod", image.FunctionOffsets.Keys);
+        Assert.Contains("$thunk$snprintf", image.FunctionOffsets.Keys);
+
+        ReadOnlySpan<byte> strtod = ThunkBytes(image, "$thunk$strtod");
+        // movabs rax, 10.0 bits (0x4024000000000000) seeds the accumulator scale.
+        Assert.True(strtod.IndexOf(new byte[] { 0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x24, 0x40 }) >= 0,
+            "strtod: 10.0 constant");
+        // Infinity bit pattern for the Infinity literal path.
+        Assert.True(strtod.IndexOf(new byte[] { 0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x7F }) >= 0,
+            "strtod: Infinity constant");
+
+        ReadOnlySpan<byte> snprintf = ThunkBytes(image, "$thunk$snprintf");
+        // Format verification: cmp rax, '%' (0x25) via imm8 form.
+        Assert.True(snprintf.IndexOf(new byte[] { 0x48, 0x83, 0xF8, 0x25 }) >= 0, "snprintf: fmt check");
+        Assert.True(snprintf.IndexOf(new byte[] { 0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x24, 0x40 }) >= 0,
+            "snprintf: 10.0 constant");
+    }
+
+    [Fact]
     [SpecificationTest("TR-049-C")]
     public void UnknownLinuxExternFailsNamingIt()
     {
