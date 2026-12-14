@@ -225,6 +225,12 @@ public partial class WindowsX64CodeGenerator
                 EmitDgramCall(instruction, dgramTarget);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } dnsTarget }
+                && dnsTarget.StartsWith("$nodeDns", StringComparison.Ordinal))
+            {
+                EmitDnsCall(instruction, dnsTarget);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }
                 && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
             {

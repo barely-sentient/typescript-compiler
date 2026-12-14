@@ -49,6 +49,7 @@ public sealed class SdkExternBinder
         // dgram prims (TR-064): UDP sendto/recvfrom over Winsock.
         ["sendto"] = ("ws2_32.dll", "sendto"),
         ["recvfrom"] = ("ws2_32.dll", "recvfrom"),
+        ["getnameinfo"] = ("ws2_32.dll", "getnameinfo"),
         ["GetCurrentThreadId"] = ("kernel32.dll", "GetCurrentThreadId"),
         ["GetTickCount64"] = ("kernel32.dll", "GetTickCount64"),
         ["GetLastError"] = ("kernel32.dll", "GetLastError"),

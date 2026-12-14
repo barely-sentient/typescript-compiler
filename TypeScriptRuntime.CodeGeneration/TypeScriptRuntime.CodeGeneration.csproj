@@ -11,6 +11,7 @@
   <ItemGroup>
     <EmbeddedResource Include="..\stdlib\child_process.ts" LogicalName="stdlib/child_process.ts" />
     <EmbeddedResource Include="..\stdlib\dgram.ts" LogicalName="stdlib/dgram.ts" />
+    <EmbeddedResource Include="..\stdlib\dns.ts" LogicalName="stdlib/dns.ts" />
     <EmbeddedResource Include="..\stdlib\crypto.ts" LogicalName="stdlib/crypto.ts" />
     <EmbeddedResource Include="..\stdlib\fs.ts" LogicalName="stdlib/fs.ts" />
     <EmbeddedResource Include="..\stdlib\http.ts" LogicalName="stdlib/http.ts" />

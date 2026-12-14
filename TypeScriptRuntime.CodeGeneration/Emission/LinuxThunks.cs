@@ -63,6 +63,7 @@ internal static class LinuxThunks
         "recvfrom" => SendtoRecvfromThunk(45),
         "ioctlsocket" => IoctlsocketThunk(),
         "WSAGetLastError" => GetLastErrorThunk(),
+        "getnameinfo" => GetNameInfoThunk(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
@@ -811,6 +812,67 @@ internal static class LinuxThunks
         w.Ret();
         w.Mark(failL);
         w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>getnameinfo(sa, salen, host, hostlen, NULL, 0, flags):
+    /// formats the IPv4 dotted quad from sa+4 into host (TR-065 structural
+    /// stand-in; real reverse lookups return the IP itself on Linux).</summary>
+    private static byte[] GetNameInfoThunk()
+    {
+        var w = new ThunkWriter();
+        const int K_DIGITS = 0;
+        string fail = w.NewLabel(), doneL = w.NewLabel(), terminateL = w.NewLabel();
+        string octetLoop = w.NewLabel(), digitLoop = w.NewLabel(), emitLoop = w.NewLabel();
+        w.Push(RBX); w.Push(R12);
+        w.MovRegReg(RBX, R8);                // dst cursor = hostbuf
+        w.MovRegReg(R12, RCX);               // src = sa
+        w.AddRegImm(R12, 4);                 // src = &addr bytes
+        w.TestSame(RBX);
+        w.Jcc(0x4, fail);                    // je fail (no host buffer)
+        w.SubRegImm(RSP, 32);
+        w.XorReg32(RCX);                     // octet idx = 0
+        w.Mark(octetLoop);
+        w.Emit(0x41, 0x0F, 0xB6, 0x04, 0x0C); // movzx eax, byte [r12+rcx]
+        w.XorReg32(R9);                      // digit count = 0
+        w.Mark(digitLoop);
+        w.XorReg32(RDX);
+        w.MovRegImm32(R8, 10);
+        w.Emit(0x49, 0xF7, 0xF0);            // div r8 (rax=quot, rdx=rem)
+        w.MovRegReg(R10, RAX);               // save quot
+        w.AddRegImm(RDX, 48);                // rem += '0'
+        w.MovRegReg(RAX, RSP);
+        w.AddRegReg(RAX, R9);
+        w.MovByteMemReg(RAX, K_DIGITS, RDX); // digits[count] = char
+        w.IncReg(R9);
+        w.TestSame(R10);
+        w.Jcc(0x5, digitLoop);               // jne digitLoop (quot != 0)
+        w.Mark(emitLoop);
+        w.DecReg(R9);
+        w.Emit(0x46, 0x0F, 0xB6, 0x04, 0x0C); // movzx r8d, byte [rsp+r9]
+        w.Emit(0x88, 0x03);                  // mov [rbx], al
+        w.IncReg(RBX);
+        w.TestSame(R9);
+        w.Jcc(0x5, emitLoop);                // jne emitLoop
+        w.IncReg(RCX);
+        w.CmpRegImm(RCX, 4);
+        w.Jcc(0x4, terminateL);              // je terminate
+        w.Emit(0xC6, 0x03, 0x2E);            // mov byte [rbx], '.'
+        w.IncReg(RBX);
+        w.Jmp(octetLoop);
+        w.Mark(terminateL);
+        w.Emit(0xC6, 0x03, 0x00);            // mov byte [rbx], 0
+        w.Jmp(doneL);
+        w.Mark(fail);
+        w.MovRegImm32Sign(RAX, -1);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(doneL);
+        w.XorReg32(RAX);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R12); w.Pop(RBX);
         w.Ret();
         return w.Build();
     }

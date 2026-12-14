@@ -145,7 +145,7 @@ internal sealed class AstLowerer
             // SDK modules (layered SDK, TR-058/TR-056/TR-060) resolved by
             // the linker, not lowering special cases. "tls"/"net"/
             // "fs-primitives" are codegen providers behind stdlib files.
-            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
+            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "dns-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5654,6 +5654,8 @@ internal sealed class AstLowerer
                 return chLower(this, call);
             if (BuiltinModuleOf(oid) == "dgram-primitives" && DgramPrimMethods.TryGetValue(prop, out var dgLower))
                 return dgLower(this, call);
+            if (BuiltinModuleOf(oid) == "dns-primitives" && DnsPrimMethods.TryGetValue(prop, out var dnLower))
+                return dnLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6154,6 +6156,15 @@ internal sealed class AstLowerer
         ["getAddress"] = static (self, call) => self.LowerFsp(call, "$nodeDgramGetAddress", 1, 1),
     };
 
+    /// <summary>dns-primitives provider (TR-065): getaddrinfo/getnameinfo
+    /// behind stdlib/dns.ts. resolveAll returns a string array or null;
+    /// reverseLookup returns a hostname string or null.</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> DnsPrimMethods = new()
+    {
+        ["resolveAll"] = static (self, call) => self.LowerFsp(call, "$nodeDnsResolveAll", 2, 2),
+        ["reverseLookup"] = static (self, call) => self.LowerFsp(call, "$nodeDnsReverseLookup", 1, 1),
+    };
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
     {
         if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
@@ -6168,6 +6179,8 @@ internal sealed class AstLowerer
             return chLower(this, call);
         if (module == "dgram-primitives" && DgramPrimMethods.TryGetValue(imported, out var dgLower))
             return dgLower(this, call);
+        if (module == "dns-primitives" && DnsPrimMethods.TryGetValue(imported, out var dnLower))
+            return dnLower(this, call);
         return (module, imported) switch
         {
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
