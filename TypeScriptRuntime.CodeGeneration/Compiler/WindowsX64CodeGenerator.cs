@@ -209,9 +209,12 @@ public sealed partial class WindowsX64CodeGenerator
         bool emitMicrotaskDrain = moduleUsesPromises || moduleUsesTimers || moduleUsesHttpServer;
         bool emitEventLoop = moduleUsesTimers || moduleUsesHttpServer;
         var functions = module.Functions.ToList();
+        // Both synthetics may be referenced together (await sites always call
+        // $drainMicrotasks; epilogues call $drainEventLoop when timers/http
+        // are present), so they are not mutually exclusive (TR-067 fix).
         if (emitEventLoop)
             functions.Add(new IrFunction("$drainEventLoop", [], null, [new IrBasicBlock("entry", [])]));
-        else if (emitMicrotaskDrain)
+        if (emitMicrotaskDrain)
             functions.Add(new IrFunction("$drainMicrotasks", [], null, [new IrBasicBlock("entry", [])]));
         // Canonical heap-environment field list (TR-036): every captured/global
         // slot name appearing in member accesses or env allocations, sorted.
@@ -482,7 +485,6 @@ public sealed partial class WindowsX64CodeGenerator
             if (target.StartsWith("$nodeFs", StringComparison.Ordinal)) { needsFs = true; continue; } // codegen-special-cased (TR-023)
             if (target.StartsWith("$promise", StringComparison.Ordinal)) { Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // promise allocations (TR-033); unhandled-rejection diagnostics (TR-048)
             if (target == "$envGlobal") { Bind("VirtualAlloc"); continue; } // global environment cells (TR-036)
-            if (target.StartsWith("$nodePath", StringComparison.Ordinal)) { Bind("VirtualAlloc"); continue; } // path result allocation (TR-024)
             if (target.StartsWith("$nodeBuffer", StringComparison.Ordinal)) { Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); continue; } // Buffer conversions (TR-043)
             if (target == "$nodeObjectKeys") { Bind("VirtualAlloc"); continue; } // Object.keys enumeration (residual cleanup)
             if (target is "$nodeNetCreateServer" or "$nodeNetConnect") { Bind("VirtualAlloc"); Bind("WideCharToMultiByte"); Bind("WSAStartup"); Bind("socket"); Bind("bind"); Bind("listen"); Bind("accept"); Bind("connect"); Bind("getaddrinfo"); Bind("freeaddrinfo"); Bind("send"); Bind("recv"); Bind("select"); Bind("closesocket"); Bind("setsockopt"); Bind("getsockname"); Bind("inet_addr"); Bind("inet_ntop"); continue; } // net primitives (layered SDK)
@@ -501,7 +503,7 @@ public sealed partial class WindowsX64CodeGenerator
             }
             if (target.StartsWith("$nodeProcess", StringComparison.Ordinal) || target.StartsWith("$nodeEnv", StringComparison.Ordinal))
             {
-                Bind("GetCommandLineW"); Bind("CommandLineToArgvW"); Bind("GetEnvironmentVariableW");
+                Bind("GetCommandLineW"); Bind("CommandLineToArgvW"); Bind("GetEnvironmentVariableW"); Bind("GetCurrentDirectoryW");
                 Bind("ExitProcess"); Bind("VirtualAlloc");
                 // Signal prims (TR-063): console handler install + kill.
                 Bind("SetConsoleCtrlHandler"); Bind("GetCurrentProcessId"); Bind("OpenProcess"); Bind("TerminateProcess"); Bind("CloseHandle");
@@ -1352,6 +1354,12 @@ public sealed partial class WindowsX64CodeGenerator
                                 && functionsByName.TryGetValue(target, out var calleeFunction)
                                 ? TypeOfRuntime(calleeFunction.ReturnType)
                                 : NumType.Unknown;
+                            // process.cwd() yields a runtime string (TR-067).
+                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeProcessCwd" })
+                                _regLayouts[instruction.Result] = new AllocLayout
+                                {
+                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
+                                };
                             // Indirect calls: unanimous float-returning
                             // candidates type the result Float (P3.15).
                             {
@@ -1529,12 +1537,6 @@ public sealed partial class WindowsX64CodeGenerator
                                         break;
                                 }
                             }
-                            // Path operations yield runtime strings of unknown length (TR-024).
-                            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodePathJoin" or "$nodePathDirname" or "$nodePathBasename" })
-                                _regLayouts[instruction.Result] = new AllocLayout
-                                {
-                                    IsArray = false, Fields = [], Capacity = int.MaxValue, IsString = true,
-                                };
                             // Settling a promise with a string value marks it string-valued
                             // (fs.promises readFile, TR-034) so await restores string layout.
                             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$promiseSettleResolve" }

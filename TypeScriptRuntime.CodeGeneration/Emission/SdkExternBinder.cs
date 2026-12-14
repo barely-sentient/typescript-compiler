@@ -56,6 +56,7 @@ public sealed class SdkExternBinder
         ["GetSystemInfo"] = ("kernel32.dll", "GetSystemInfo"),
         ["GlobalMemoryStatusEx"] = ("kernel32.dll", "GlobalMemoryStatusEx"),
         ["GetComputerNameW"] = ("kernel32.dll", "GetComputerNameW"),
+        ["GetCurrentDirectoryW"] = ("kernel32.dll", "GetCurrentDirectoryW"),
         ["RtlGetVersion"] = ("ntdll.dll", "RtlGetVersion"),
         ["RegOpenKeyExW"] = ("advapi32.dll", "RegOpenKeyExW"),
         ["RegQueryValueExW"] = ("advapi32.dll", "RegQueryValueExW"),

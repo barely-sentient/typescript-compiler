@@ -1,9 +1,10 @@
 // <summary>
 // WindowsX64CodeGenerator.FunctionCompiler.PathProcess.cs — path, process, console plumbing
 //
-// Part of the FunctionCompiler partial class: path segment scanning/join/
-// dirname/basename, process argv/env/exit, and the string-conversion
-// helpers those paths share with fs code.
+// Part of the FunctionCompiler partial class: process argv/env/exit/cwd,
+// signals, and the string-conversion helpers shared with fs code. (The
+// path module itself is stdlib/path.ts since TR-067; only the $path* slot
+// scratch names remain, reused by string-method helpers.)
 // </summary>
 
 
@@ -18,77 +19,6 @@ public partial class WindowsX64CodeGenerator
 {
     private sealed partial class FunctionCompiler
     {
-        /// <summary>Scan $pathSeg/$pathSegLen: $pathStart = first non-separator index,
-        /// $pathEnd = one past the last non-separator index, $pathEff = end-start.</summary>
-        private void EmitScanSegmentBounds()
-        {
-            int segSlot = SlotOffset("$pathSeg");
-            int lenSlot = SlotOffset("$pathSegLen");
-            int startSlot = SlotOffset("$pathStart");
-            int endSlot = SlotOffset("$pathEnd");
-            string loopStart = NewLocalLabel("path-scan-start");
-            string nextStart = NewLocalLabel("path-scan-next");
-            string doneStart = NewLocalLabel("path-scan-start-done");
-            string loopEnd = NewLocalLabel("path-scan-end");
-            string decEnd = NewLocalLabel("path-scan-dec");
-            string doneEnd = NewLocalLabel("path-scan-end-done");
-
-            EmitXor32(Rax);
-            EmitMovMemFromReg(startSlot, Rax);
-            MarkLocalLabel(loopStart);
-            EmitMovRegFromMem(Rax, startSlot);
-            EmitMovRegFromMem(Rcx, lenSlot);
-            EmitRegReg(0x39, Rax, Rcx);          // cmp rax, rcx
-            EmitJccLocal(0x3, doneStart);        // jae done
-            EmitMovRegFromMem(Rax, segSlot);
-            EmitMovRegFromMem(Rcx, startSlot);
-            EmitLoadCharWord(Rdx, Rax, Rcx);     // dx = char[start]
-            EmitCmpDxImm8((byte)'/');
-            EmitJccLocal(0x4, nextStart);        // je next
-            EmitCmpDxImm8((byte)'\\');
-            EmitJccLocal(0x4, nextStart);        // je next
-            EmitJmp(doneStart);
-            MarkLocalLabel(nextStart);
-            EmitIncSlot("$pathStart");
-            EmitJmp(loopStart);
-            MarkLocalLabel(doneStart);
-
-            EmitMovRegFromMem(Rax, lenSlot);
-            EmitMovMemFromReg(endSlot, Rax);
-            MarkLocalLabel(loopEnd);
-            EmitMovRegFromMem(Rax, endSlot);
-            EmitMovRegFromMem(Rcx, startSlot);
-            EmitRegReg(0x39, Rax, Rcx);          // cmp rax, rcx
-            EmitJccLocal(0x6, doneEnd);          // jbe done
-            EmitMovRegFromMem(Rax, segSlot);
-            EmitMovRegFromMem(Rcx, endSlot);
-            Emit(0x48, 0xFF, 0xC9);              // dec rcx (index = end-1)
-            EmitLoadCharWord(Rdx, Rax, Rcx);
-            EmitCmpDxImm8((byte)'/');
-            EmitJccLocal(0x4, decEnd);
-            EmitCmpDxImm8((byte)'\\');
-            EmitJccLocal(0x4, decEnd);
-            EmitJmp(doneEnd);
-            MarkLocalLabel(decEnd);
-            EmitDecSlot("$pathEnd");
-            EmitJmp(loopEnd);
-            MarkLocalLabel(doneEnd);
-
-            EmitMovRegFromMem(Rax, endSlot);
-            EmitMovRegFromMem(Rcx, startSlot);
-            EmitRegReg(0x29, Rax, Rcx);          // sub rax, rcx
-            EmitMovMemFromReg(SlotOffset("$pathEff"), Rax);
-        }
-
-        /// <summary>Load segment operand into $pathSeg/$pathSegLen and scan its bounds.</summary>
-        private void EmitScanSegment(IrOperand segment)
-        {
-            LoadIntOperand(segment, Rax, "$nodePath");
-            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
-            EmitMovRegFromMemDisp(Rcx, Rax, 0);
-            EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rcx);
-            EmitScanSegmentBounds();
-        }
 
         /// <summary>Allocate a runtime string of $pathTotal chars into $pathBase/$pathDst.</summary>
         private void EmitAllocPathResult(IrInstruction instruction)
@@ -114,190 +44,6 @@ public partial class WindowsX64CodeGenerator
             EmitMovMemFromReg(SlotOffset("$pathWritten"), Rax);
         }
 
-        /// <summary>Write one normalized separator ('\\') at $pathDst and advance.</summary>
-        private void EmitWriteSep()
-        {
-            EmitMovRegFromMem(Rax, SlotOffset("$pathDst"));
-            Emit(0x66, 0xC7, 0x00, (byte)'\\', 0x00); // mov word [rax], '\\'
-            Emit(0x48, 0x83, 0xC0, 0x02);             // add rax, 2
-            EmitMovMemFromReg(SlotOffset("$pathDst"), Rax);
-            EmitIncSlot("$pathWritten");
-        }
-
-        private void EmitPathJoin(IrInstruction instruction)
-        {
-            int writtenSlot = SlotOffset("$pathWritten");
-            int totalSlot = SlotOffset("$pathTotal");
-
-            // Pass 1: total length (segment bounds + single separators; empty -> ".").
-            EmitXor32(Rax);
-            EmitMovMemFromReg(writtenSlot, Rax);
-            for (int i = 0; i < instruction.Arguments.Count; i++)
-            {
-                string nextSegment = NewLocalLabel("path-join-pass1-next");
-                EmitScanSegment(instruction.Arguments[i].Operand);
-                EmitMovRegFromMem(Rax, SlotOffset("$pathEff"));
-                EmitRegReg(0x85, Rax, Rax);
-                EmitJccLocal(0x4, nextSegment);      // je next (empty segment)
-                if (i == 0)
-                {
-                    // Leading separator of the first segment collapses to one '\\'.
-                    string noLeading = NewLocalLabel("path-join-no-leading");
-                    EmitMovRegFromMem(Rax, SlotOffset("$pathStart"));
-                    EmitRegReg(0x85, Rax, Rax);
-                    EmitJccLocal(0x4, noLeading);    // je noLeading
-                    EmitIncSlot("$pathWritten");
-                    MarkLocalLabel(noLeading);
-                }
-                else
-                {
-                    string noSep = NewLocalLabel("path-join-no-sep");
-                    EmitMovRegFromMem(Rax, writtenSlot);
-                    EmitRegReg(0x85, Rax, Rax);
-                    EmitJccLocal(0x4, noSep);        // je noSep (nothing written yet)
-                    EmitIncSlot("$pathWritten");
-                    MarkLocalLabel(noSep);
-                }
-                EmitMovRegFromMem(Rax, writtenSlot);
-                EmitMovRegFromMem(Rcx, SlotOffset("$pathEff"));
-                EmitRegReg(0x01, Rax, Rcx);
-                EmitMovMemFromReg(writtenSlot, Rax);
-                MarkLocalLabel(nextSegment);
-            }
-            EmitMovRegFromMem(Rax, writtenSlot);
-            EmitMovMemFromReg(totalSlot, Rax);
-            string totalOk = NewLocalLabel("path-join-total-ok");
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x5, totalOk);              // jne ok
-            EmitMovRegImm64(Rax, 1);
-            EmitMovMemFromReg(totalSlot, Rax);       // empty join -> "." (length 1)
-            MarkLocalLabel(totalOk);
-
-            EmitAllocPathResult(instruction);
-
-            // Pass 2: copy segments with '/' normalized to '\\'.
-            for (int i = 0; i < instruction.Arguments.Count; i++)
-            {
-                string nextSegment = NewLocalLabel("path-join-pass2-next");
-                EmitScanSegment(instruction.Arguments[i].Operand);
-                EmitMovRegFromMem(Rax, SlotOffset("$pathEff"));
-                EmitRegReg(0x85, Rax, Rax);
-                EmitJccLocal(0x4, nextSegment);      // je next (empty segment)
-                if (i == 0)
-                {
-                    string noLeading = NewLocalLabel("path-join-copy-no-leading");
-                    EmitMovRegFromMem(Rax, SlotOffset("$pathStart"));
-                    EmitRegReg(0x85, Rax, Rax);
-                    EmitJccLocal(0x4, noLeading);
-                    EmitWriteSep();
-                    MarkLocalLabel(noLeading);
-                }
-                else
-                {
-                    string noSep = NewLocalLabel("path-join-copy-no-sep");
-                    EmitMovRegFromMem(Rax, writtenSlot);
-                    EmitRegReg(0x85, Rax, Rax);
-                    EmitJccLocal(0x4, noSep);
-                    EmitWriteSep();
-                    MarkLocalLabel(noSep);
-                }
-                // Copy loop: idx from $pathStart while idx < $pathEnd.
-                EmitMovRegFromMem(Rax, SlotOffset("$pathStart"));
-                EmitMovMemFromReg(SlotOffset("$pathIdx"), Rax);
-                string copyLoop = NewLocalLabel("path-join-copy-loop");
-                string copyDone = NewLocalLabel("path-join-copy-done");
-                string storeChar = NewLocalLabel("path-join-copy-store");
-                MarkLocalLabel(copyLoop);
-                EmitMovRegFromMem(Rax, SlotOffset("$pathIdx"));
-                EmitMovRegFromMem(Rcx, SlotOffset("$pathEnd"));
-                EmitRegReg(0x39, Rax, Rcx);          // cmp rax, rcx
-                EmitJccLocal(0x3, copyDone);         // jae done
-                EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
-                EmitMovRegFromMem(Rcx, SlotOffset("$pathIdx"));
-                EmitLoadCharWord(Rdx, Rax, Rcx);     // dx = char
-                EmitCmpDxImm8((byte)'/');
-                EmitJccLocal(0x5, storeChar);        // jne store
-                Emit(0x66, 0xBA, (byte)'\\', 0x00);  // mov dx, '\\'
-                MarkLocalLabel(storeChar);
-                EmitMovRegFromMem(Rax, SlotOffset("$pathDst"));
-                Emit(0x66, Rex(w: false), 0x89, ModRm(0, Rdx, Rax)); // mov [rax], dx
-                Emit(0x48, 0x83, 0xC0, 0x02);        // add rax, 2
-                EmitMovMemFromReg(SlotOffset("$pathDst"), Rax);
-                EmitIncSlot("$pathIdx");
-                EmitIncSlot("$pathWritten");
-                EmitJmp(copyLoop);
-                MarkLocalLabel(copyDone);
-                MarkLocalLabel(nextSegment);
-            }
-            // Empty overall result: write '.'.
-            string hasChars = NewLocalLabel("path-join-has-chars");
-            EmitMovRegFromMem(Rax, writtenSlot);
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x5, hasChars);             // jne hasChars
-            EmitMovRegFromMem(Rax, SlotOffset("$pathDst"));
-            Emit(0x66, 0xC7, 0x00, (byte)'.', 0x00); // mov word [rax], '.'
-            MarkLocalLabel(hasChars);
-        }
-
-        /// <summary>Trim trailing separators into $pathEnd and find the last separator
-        /// index before it ($pathFound/$pathSepPos).</summary>
-        private void EmitTrimAndFindLastSep()
-        {
-            int endSlot = SlotOffset("$pathEnd");
-            string loopTrim = NewLocalLabel("path-trim-loop");
-            string decTrim = NewLocalLabel("path-trim-dec");
-            string doneTrim = NewLocalLabel("path-trim-done");
-            string loopFind = NewLocalLabel("path-find-loop");
-            string foundLabel = NewLocalLabel("path-find-found");
-            string doneFind = NewLocalLabel("path-find-done");
-
-            EmitMovRegFromMem(Rax, SlotOffset("$pathSegLen"));
-            EmitMovMemFromReg(endSlot, Rax);
-            MarkLocalLabel(loopTrim);
-            EmitMovRegFromMem(Rax, endSlot);
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x4, doneTrim);             // je done (end==0)
-            EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
-            EmitMovRegFromMem(Rcx, endSlot);
-            Emit(0x48, 0xFF, 0xC9);                  // dec rcx
-            EmitLoadCharWord(Rdx, Rax, Rcx);
-            EmitCmpDxImm8((byte)'/');
-            EmitJccLocal(0x4, decTrim);
-            EmitCmpDxImm8((byte)'\\');
-            EmitJccLocal(0x4, decTrim);
-            EmitJmp(doneTrim);
-            MarkLocalLabel(decTrim);
-            EmitDecSlot("$pathEnd");
-            EmitJmp(loopTrim);
-            MarkLocalLabel(doneTrim);
-
-            EmitXor32(Rax);
-            EmitMovMemFromReg(SlotOffset("$pathFound"), Rax);
-            EmitMovRegFromMem(Rax, endSlot);
-            Emit(0x48, 0xFF, 0xC8);                  // dec rax (idx = end-1)
-            EmitMovMemFromReg(SlotOffset("$pathIdx"), Rax);
-            MarkLocalLabel(loopFind);
-            EmitMovRegFromMem(Rax, SlotOffset("$pathIdx"));
-            EmitMovRegImm64(Rcx, -1);
-            EmitRegReg(0x39, Rax, Rcx);              // cmp rax, -1
-            EmitJccLocal(0x4, doneFind);             // je done (idx < 0)
-            EmitMovRegFromMem(Rax, SlotOffset("$pathSeg"));
-            EmitMovRegFromMem(Rcx, SlotOffset("$pathIdx"));
-            EmitLoadCharWord(Rdx, Rax, Rcx);
-            EmitCmpDxImm8((byte)'/');
-            EmitJccLocal(0x4, foundLabel);
-            EmitCmpDxImm8((byte)'\\');
-            EmitJccLocal(0x4, foundLabel);
-            EmitDecSlot("$pathIdx");
-            EmitJmp(loopFind);
-            MarkLocalLabel(foundLabel);
-            EmitMovRegImm64(Rax, 1);
-            EmitMovMemFromReg(SlotOffset("$pathFound"), Rax);
-            EmitMovRegFromMem(Rax, SlotOffset("$pathIdx"));
-            EmitMovMemFromReg(SlotOffset("$pathSepPos"), Rax);
-            MarkLocalLabel(doneFind);
-        }
-
         /// <summary>Copy $pathEff chars starting at index $pathStart (rep movsb, as-is).</summary>
         private void EmitCopyPathSlice()
         {
@@ -312,103 +58,37 @@ public partial class WindowsX64CodeGenerator
             Emit(0xF3, 0xA4);                        // rep movsb
         }
 
-        private void EmitPathDirname(IrInstruction instruction)
+        /// <summary>process.cwd() → GetCurrentDirectoryW into a
+        /// runtime-string shaped wide buffer; empty string on failure
+        /// (TR-067 path.resolve support).</summary>
+        private void EmitProcessCwd(IrInstruction instruction)
         {
-            if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
-            IrOperand path = RequireFsStringOperand(instruction, 0);
-            LoadIntOperand(path, Rax, "$nodePathDirname");
-            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
-            EmitMovRegFromMemDisp(Rcx, Rax, 0);
-            EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rcx);
-            EmitTrimAndFindLastSep();
-
-            // Result length: len==0 or no sep -> "." (1); sep at 0 -> 1 (root char);
-            // sep at pos -> pos chars. All-separators input -> 1 char (the separator).
-            int totalSlot = SlotOffset("$pathTotal");
-            int startSlot = SlotOffset("$pathStart");
-            EmitXor32(Rax);
-            EmitMovMemFromReg(startSlot, Rax);
-            string lenDone = NewLocalLabel("path-dirname-len-done");
-            string noDot = NewLocalLabel("path-dirname-no-dot");
-            EmitMovRegFromMem(Rax, SlotOffset("$pathFound"));
+            if (instruction.Result is null || instruction.Arguments.Count != 0) throw Unsupported(instruction);
+            int bufSlot = SlotOffset("$pathBase");
+            string failLabel = NewLocalLabel("cwd-fail");
+            string doneLabel = NewLocalLabel("cwd-done");
+            EmitAllocRaw(0, 0, 1056);
+            EmitMovMemFromReg(bufSlot, Rax);
+            EmitMovRegImm64(Rcx, 1024);
+            EmitMovRegFromMem(Rdx, bufSlot);
+            Emit(0x48, 0x83, 0xC2, 0x10);      // add rdx, 16
+            Emit(0x48, 0x83, 0xEC, 0x20);
+            EmitBinderCall("GetCurrentDirectoryW");
+            Emit(0x48, 0x83, 0xC4, 0x20);
             EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x4, noDot);                // je noDot?? (found==0 -> dot path below)
-            EmitMovRegFromMem(Rax, SlotOffset("$pathSepPos"));
-            EmitMovMemFromReg(totalSlot, Rax);
-            string sepNonZero = NewLocalLabel("path-dirname-sep-nonzero");
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x5, sepNonZero);           // jne sepNonZero
-            EmitMovRegImm64(Rax, 1);
-            EmitMovMemFromReg(totalSlot, Rax);       // root: keep the separator char
-            MarkLocalLabel(sepNonZero);
-            EmitJmp(lenDone);
-            MarkLocalLabel(noDot);
-            EmitMovRegImm64(Rax, 1);
-            EmitMovMemFromReg(totalSlot, Rax);       // "." or empty-all-seps (len 1)
-            MarkLocalLabel(lenDone);
-            // $pathEff = total (chars from 0); dot case handled after allocation by
-            // checking $pathFound==0 and segLen==0-or-no-sep: copy a '.' instead.
-            EmitMovRegFromMem(Rax, totalSlot);
-            EmitMovMemFromReg(SlotOffset("$pathEff"), Rax);
-
-            EmitAllocPathResult(instruction);
-
-            // '.' when no separator was found, except for an all-separators input
-            // (dirname("/") == "/") and the empty string also yields ".".
-            string doCopy = NewLocalLabel("path-dirname-copy");
-            string doDot = NewLocalLabel("path-dirname-dot");
-            string endLabel = NewLocalLabel("path-dirname-end");
-            EmitMovRegFromMem(Rax, SlotOffset("$pathFound"));
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x5, doCopy);               // jne copy (separator found)
-            EmitMovRegFromMem(Rax, SlotOffset("$pathEnd"));
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x5, doDot);                // jne dot (end > 0: plain name)
-            EmitMovRegFromMem(Rax, SlotOffset("$pathSegLen"));
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x4, doDot);                // je dot (empty input)
-            EmitJmp(doCopy);                         // all-separators: copy first char
-            MarkLocalLabel(doCopy);
-            EmitCopyPathSlice();
-            EmitJmp(endLabel);
-            MarkLocalLabel(doDot);
-            EmitMovRegFromMem(Rax, SlotOffset("$pathDst"));
-            Emit(0x66, 0xC7, 0x00, (byte)'.', 0x00);
-            MarkLocalLabel(endLabel);
-        }
-
-        private void EmitPathBasename(IrInstruction instruction)
-        {
-            if (instruction.Arguments.Count != 1) throw Unsupported(instruction);
-            IrOperand path = RequireFsStringOperand(instruction, 0);
-            LoadIntOperand(path, Rax, "$nodePathBasename");
-            EmitMovMemFromReg(SlotOffset("$pathSeg"), Rax);
-            EmitMovRegFromMemDisp(Rcx, Rax, 0);
-            EmitMovMemFromReg(SlotOffset("$pathSegLen"), Rcx);
-            EmitTrimAndFindLastSep();
-
-            // start = found ? sepPos+1 : 0; eff = end - start.
-            string haveSep = NewLocalLabel("path-base-have-sep");
-            string startDone = NewLocalLabel("path-base-start-done");
-            EmitMovRegFromMem(Rax, SlotOffset("$pathFound"));
-            EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x5, haveSep);              // jne haveSep
-            EmitXor32(Rax);
-            EmitMovMemFromReg(SlotOffset("$pathStart"), Rax);
-            EmitJmp(startDone);
-            MarkLocalLabel(haveSep);
-            EmitMovRegFromMem(Rax, SlotOffset("$pathSepPos"));
-            Emit(0x48, 0xFF, 0xC0);                  // inc rax
-            EmitMovMemFromReg(SlotOffset("$pathStart"), Rax);
-            MarkLocalLabel(startDone);
-            EmitMovRegFromMem(Rax, SlotOffset("$pathEnd"));
-            EmitMovRegFromMem(Rcx, SlotOffset("$pathStart"));
-            EmitRegReg(0x29, Rax, Rcx);
-            EmitMovMemFromReg(SlotOffset("$pathTotal"), Rax);
-            EmitMovMemFromReg(SlotOffset("$pathEff"), Rax);
-
-            EmitAllocPathResult(instruction);
-            EmitCopyPathSlice();
+            EmitJccLocal(0x4, failLabel);      // je fail (returns 0)
+            EmitMovRegFromMem(Rcx, bufSlot);
+            EmitMovMemDispFromReg(0, Rcx, Rax);
+            EmitRegReg(0x89, Rdx, Rax);
+            EmitRegReg(0x01, Rdx, Rax);
+            EmitMovMemDispFromReg(8, Rcx, Rdx);
+            EmitMovRegFromMem(Rax, bufSlot);
+            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(failLabel);
+            EmitLeaString(Rax, internStringBlob(""));
+            EmitMovMemFromReg(SlotOffset(instruction.Result), Rax);
+            MarkLocalLabel(doneLabel);
         }
 
         // ---------- process.argv / env / exit (TR-026) ----------
@@ -423,6 +103,7 @@ public partial class WindowsX64CodeGenerator
                 case "$nodeProcessOn": EmitProcessOn(instruction); break;
                 case "$nodeProcessKill": EmitProcessKill(instruction); break;
                 case "$nodeProcessOff": EmitProcessOff(instruction); break;
+                case "$nodeProcessCwd": EmitProcessCwd(instruction); break;
                 default: throw Unsupported(target, instruction);
             }
         }
@@ -1177,16 +858,6 @@ public partial class WindowsX64CodeGenerator
             }
         }
 
-        private void EmitPathCall(IrInstruction instruction, string target)
-        {
-            switch (target)
-            {
-                case "$nodePathJoin": EmitPathJoin(instruction); break;
-                case "$nodePathDirname": EmitPathDirname(instruction); break;
-                case "$nodePathBasename": EmitPathBasename(instruction); break;
-                default: throw Unsupported(target, instruction);
-            }
-        }
 
     }
 }

@@ -69,6 +69,7 @@ internal static class LinuxThunks
         "GetSystemInfo" => GetSystemInfoThunk(),
         "GlobalMemoryStatusEx" => GlobalMemoryStatusExThunk(),
         "GetComputerNameW" => GetComputerNameWThunk(),
+        "GetCurrentDirectoryW" => GetCurrentDirectoryWThunk(),
         "RtlGetVersion" => ReturnImmThunk(-1),
         "RegOpenKeyExW" => ReturnImmThunk(2),
         "RegQueryValueExW" => ReturnImmThunk(2),
@@ -2208,6 +2209,49 @@ internal static class LinuxThunks
         w.MovRegImm32(RAX, 9);
         w.MovMemReg32(RDX, 0, RAX);          // *size = 9
         w.MovRegImm32(RAX, 1);               // TRUE
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>GetCurrentDirectoryW(nSize, buf): getcwd(79) ANSI widened
+    /// into buf; returns char count (TR-067 structural).</summary>
+    private static byte[] GetCurrentDirectoryWThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), doneL = w.NewLabel(), loop = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13);
+        w.MovRegReg(RBX, RDX);               // wide dst cursor
+        w.SubRegImm(RSP, 1024);              // ANSI tmp
+        w.MovRegReg(RDI, RSP);
+        w.MovRegReg(RSI, RCX);               // size cap
+        w.MovRegImm32(RAX, 79);              // getcwd
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0x8, fail);                    // js fail
+        string zeroFail = w.NewLabel();
+        w.Jcc(0x4, zeroFail);                // je fail (rax == 0)
+        w.XorReg32(R13);                     // count = 0
+        w.MovRegReg(R12, RSP);               // src cursor
+        w.Mark(loop);
+        w.MovzxByteMem(RAX, R12, 0);
+        w.TestSame(RAX);
+        string bodyDone = w.NewLabel();
+        w.Jcc(0x4, bodyDone);                // je done (NUL)
+        w.Emit(0x66, 0x89, 0x03);            // mov [rbx], ax
+        w.AddRegImm(RBX, 2);
+        w.AddRegImm(R12, 1);
+        w.IncReg(R13);
+        w.Jmp(loop);
+        w.Mark(bodyDone);
+        w.Emit(0x66, 0xC7, 0x03, 0x00, 0x00); // mov word [rbx], 0
+        w.MovRegReg(RAX, R13);
+        w.Jmp(doneL);
+        w.Mark(zeroFail);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.Mark(doneL);
+        w.AddRegImm(RSP, 1024);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
         w.Ret();
         return w.Build();
     }

@@ -75,6 +75,7 @@ public static class ModuleLinker
             string ambientPrefix = "";
             if (UsesAmbientName(program, context, "fs")) ambientPrefix += "import * as fs from 'fs';\n";
             if (UsesAmbientName(program, context, "os")) ambientPrefix += "import * as os from 'os';\n";
+            if (UsesAmbientName(program, context, "path")) ambientPrefix += "import * as path from 'path';\n";
             if (ambientPrefix.Length > 0)
             {
                 program = AstParser.Parse(ambientPrefix + sourceText);
@@ -493,7 +494,7 @@ public static class ModuleLinker
     /// </summary>
     private static readonly HashSet<string> CoreModuleNames = new(StringComparer.Ordinal)
     {
-        "fs-primitives", "crypto-primitives", "childprocess-primitives", "dgram-primitives", "dns-primitives", "os-primitives", "path", "process", "console", "net",
+        "fs-primitives", "crypto-primitives", "childprocess-primitives", "dgram-primitives", "dns-primitives", "os-primitives", "process", "console", "net",
     };
 
     /// <summary>True when any <c>fs</c> identifier in the program is

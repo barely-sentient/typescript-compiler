@@ -237,12 +237,6 @@ public partial class WindowsX64CodeGenerator
                 EmitOsCall(instruction, osTarget);
                 return;
             }
-            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }
-                && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
-            {
-                EmitPathCall(instruction, pathTarget);
-                return;
-            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } processTarget }
                 && ((processTarget.StartsWith("$nodeProcess", StringComparison.Ordinal)
                         && processTarget != "$nodeProcessNextTick")

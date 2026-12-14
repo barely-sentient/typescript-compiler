@@ -145,7 +145,7 @@ internal sealed class AstLowerer
             // SDK modules (layered SDK, TR-058/TR-056/TR-060) resolved by
             // the linker, not lowering special cases. "tls"/"net"/
             // "fs-primitives" are codegen providers behind stdlib files.
-            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "dns-primitives" or "os-primitives" or "path" or "process" or "console" or "tls" or "net")) continue;
+            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "dns-primitives" or "os-primitives" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5654,6 +5654,8 @@ internal sealed class AstLowerer
                 return dnLower(this, call);
             if (BuiltinModuleOf(oid) == "os-primitives" && OsPrimMethods.TryGetValue(prop, out var osLower))
                 return osLower(this, call);
+            if (BuiltinModuleOf(oid) == "process" && prop == "cwd")
+                return EmitFsSpecialCall("$nodeProcessCwd");
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -5714,11 +5716,6 @@ internal sealed class AstLowerer
             });
             return IrOperand.Register(pipeResult);
         }
-
-        // Ambient path surface (TR-024): win32 join/dirname/basename over runtime strings.
-        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode pathId } pathCallee
-            && pathCallee.PropertyName is { } pathProp && BuiltinModuleOf(pathId) == "path")
-            return LowerPathCall(call, pathProp);
 
         // Buffer statics (TR-043): Buffer.from / byteLength / isBuffer / alloc.
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode bufferId } bufferMember
@@ -6010,33 +6007,6 @@ internal sealed class AstLowerer
         return EmitFsSpecialCall(stderr ? "$nodeStderrWrite" : "$nodeStdoutWrite", data);
     }
 
-    private IrOperand LowerPathCall(CallExpressionNode call, string prop) => prop switch
-    {
-        "join" => LowerPathJoin(call),
-        "dirname" or "basename" => LowerPathUnary(call, prop),
-        _ => throw new IrLoweringException(call,
-            $"path.{prop} is not supported in this runtime slice (TR-024 supports join, dirname and basename)."),
-    };
-
-    private IrOperand LowerPathJoin(CallExpressionNode call)
-    {
-        var segments = new List<IrOperand>();
-        foreach (AstNode argument in call.Arguments)
-        {
-            if (argument is SpreadElementNode)
-                throw new IrLoweringException(call, "path.join spread arguments are not supported (TR-024).");
-            segments.Add(LowerExpression(argument));
-        }
-        return EmitFsSpecialCall("$nodePathJoin", segments.ToArray());
-    }
-
-    private IrOperand LowerPathUnary(CallExpressionNode call, string prop)
-    {
-        RequireArgumentCount(call, 1, 1, $"path.{prop}");
-        return EmitFsSpecialCall(prop == "dirname" ? "$nodePathDirname" : "$nodePathBasename",
-            LowerExpression(call.Arguments[0]));
-    }
-
     /// <summary>net provider (layered SDK composition root entry):
     /// method name → lowering, shared by member and named-import paths.</summary>
     private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> NetMethods = new()
@@ -6199,7 +6169,6 @@ internal sealed class AstLowerer
             return osLower(this, call);
         return (module, imported) switch
         {
-        ("path", _) => LowerPathCall(call, imported),
         ("console", "log") => LowerConsoleLogCall(call),
         ("console", "error") => LowerConsoleLogCall(call, stderr: true),
         ("console", _) => throw new IrLoweringException(call,
