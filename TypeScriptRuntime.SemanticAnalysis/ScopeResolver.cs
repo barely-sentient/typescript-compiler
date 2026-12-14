@@ -42,7 +42,7 @@ public static class ScopeResolver
         // references in driver-compiled programs (ModuleLinker.Visit).
         private static readonly string[] AmbientGlobals =
         [
-            "console", "process", "os", "path", "Buffer", "Promise", "Object",
+            "console", "process", "path", "Buffer", "Promise", "Object",
             "Error", "TypeError", "RangeError",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "require", "__dirname", "__filename",

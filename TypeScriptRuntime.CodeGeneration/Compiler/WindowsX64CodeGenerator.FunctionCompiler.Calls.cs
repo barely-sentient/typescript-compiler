@@ -231,6 +231,12 @@ public partial class WindowsX64CodeGenerator
                 EmitDnsCall(instruction, dnsTarget);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } osTarget }
+                && osTarget.StartsWith("$nodeOs", StringComparison.Ordinal))
+            {
+                EmitOsCall(instruction, osTarget);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }
                 && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
             {

@@ -189,13 +189,14 @@ public class ScopeResolverTests
             function f() { return console.log(process.pid) + os.platform().length + missing; }
             """);
 
-        // console/process/os resolve ambiently; only the truly unknown name diagnoses.
-        Assert.Equal(["missing"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
+        // console/process resolve ambiently. `os` (like `fs`, TR-060) is no
+        // longer an ambient global: the linker injects a stdlib import for
+        // unresolved bare `os` (TR-066), so at this layer it diagnoses like
+        // any unknown name. Compiler-level bare-os coverage: TR-022-B.
+        Assert.Equal(["os", "missing"], resolution.Diagnostics.Select(d => d.Node.Name).ToArray());
         Assert.All(ReferencesNamed(resolution, "console"),
             r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
         Assert.All(ReferencesNamed(resolution, "process"),
-            r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
-        Assert.All(ReferencesNamed(resolution, "os"),
             r => Assert.Equal(DeclarationKind.Variable, r.Declaration.Kind));
     }
 

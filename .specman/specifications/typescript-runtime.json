@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 102,
-  "updatedAt": "2026-12-14T18:13:59.3013761+00:00",
+  "revision": 104,
+  "updatedAt": "2026-12-14T18:37:43.2834907+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1803,7 +1803,7 @@
         },
         {
           "type": "requirement",
-          "description": "Specific sites fixed in TR-062 (LoadMember taint from receiver, slot-layout clearing on layout-less stores, Binary taint guards on string fast paths), but the general class remains: numeric call results (indexOf etc.) can carry string layouts and crash concat fast paths when inlined, and helper-function numeric returns have unreliable static types. Watch for regressions when touching Binary.cs or the typing pass.",
+          "description": "Specific sites fixed in TR-062 (LoadMember taint from receiver, slot-layout clearing on layout-less stores, Binary taint guards on string fast paths), but the general class remains: numeric call results (indexOf etc.) can carry string layouts and crash concat fast paths when inlined, and helper-function numeric returns have unreliable static types. Watch for regressions when touching Binary.cs or the typing pass.\n\nUPDATE (TR-066): layout-sensitive heisenbug observed \u00D4\u00C7\u00F6 passing image-blob wide-string pointers (subkey/value name) directly to RegOpenKeyExW/RegQueryValueExW failed deterministically depending on fail-block layout (real model vs fallback flipped with unrelated emitter changes; error codes 998/6 seen in debug builds), while arena-copied aligned buffers work reliably. Root cause unconfirmed (suspected alignment/contention on blob pointers); mitigation in place in EmitOsCopyWide. Related: slot loads emitted after \u0060sub rsp\u0060 read frame-relative offsets at wrong depth (garbage stack args) \u00D4\u00C7\u00F6 stage values in registers before subbing.",
           "acceptanceCriteria": [
             {
               "id": "TR-075-A",
@@ -1816,13 +1816,6 @@
         }
       ],
       "id": "grp-b52db25e",
-      "title": "Backlog and Known Issues"
-    },
-    {
-      "type": "group",
-      "description": "Known flakes, latent compiler bugs, and structural residuals recorded for follow-up. Criteria here have no passing evidence until the underlying issue is fixed with tagged tests; they intentionally remain uncovered. See projectRules notes for the full list.",
-      "children": [],
-      "id": "grp-7cd3c02f",
       "title": "Backlog and Known Issues"
     }
   ]

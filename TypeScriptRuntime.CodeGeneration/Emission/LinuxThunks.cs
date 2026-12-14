@@ -65,6 +65,14 @@ internal static class LinuxThunks
         "WSAGetLastError" => GetLastErrorThunk(),
         "getnameinfo" => GetNameInfoThunk(),
         "GetTickCount64" => GetTickCount64(),
+        // os prims (TR-066): structural stand-ins over syscalls.
+        "GetSystemInfo" => GetSystemInfoThunk(),
+        "GlobalMemoryStatusEx" => GlobalMemoryStatusExThunk(),
+        "GetComputerNameW" => GetComputerNameWThunk(),
+        "RtlGetVersion" => ReturnImmThunk(-1),
+        "RegOpenKeyExW" => ReturnImmThunk(2),
+        "RegQueryValueExW" => ReturnImmThunk(2),
+        "RegCloseKey" => ReturnImmThunk(2),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
         "snprintf" => Snprintf(),
@@ -2101,6 +2109,105 @@ internal static class LinuxThunks
         w.Mark(done);
         w.AddRegImm(RSP, 4112);
         w.Pop(RBP); w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>Constant-return thunk (TR-066 Linux stand-ins): RtlGetVersion
+    /// fails with -1 so the prim reports packed 0; Reg* fail with
+    /// ERROR_FILE_NOT_FOUND (2) so cpuModel falls back.</summary>
+    private static byte[] ReturnImmThunk(int value)
+    {
+        var w = new ThunkWriter();
+        w.MovRegImm32Sign(RAX, value);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>GetSystemInfo(si): writes dwNumberOfProcessors (+32) from
+    /// sched_getaffinity(204) popcount (TR-066 structural).</summary>
+    private static byte[] GetSystemInfoThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), store = w.NewLabel(), loop = w.NewLabel(), next = w.NewLabel();
+        w.Push(RBX); w.Push(R12); w.Push(R13);
+        w.MovRegReg(RBX, RCX);               // dst = si
+        w.SubRegImm(RSP, 128);               // affinity mask buffer
+        w.XorReg32(RDI);                     // pid = 0
+        w.MovRegImm32(RSI, 128);             // size
+        w.MovRegReg(RDX, RSP);               // mask
+        w.MovRegImm32(RAX, 204);             // sched_getaffinity
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0x8, fail);                    // js fail (negative return)
+        w.XorReg32(RCX);                     // count = 0
+        w.MovRegReg(R12, RSP);               // cursor
+        w.MovRegImm32(R13, 16);              // remaining qwords
+        w.Mark(loop);
+        w.MovRegMem(RAX, R12, 0);
+        w.Emit(0xF3, 0x48, 0x0F, 0xB7, 0xC0); // popcnt rax, rax
+        w.AddRegReg(RCX, RAX);
+        w.Mark(next);
+        w.AddRegImm(R12, 8);
+        w.DecReg(R13);
+        w.Jcc(0x5, loop);                    // jne loop
+        w.Jmp(store);
+        w.Mark(fail);
+        w.MovRegImm32(RCX, 1);
+        w.Mark(store);
+        w.MovMemReg32(RBX, 32, RCX);         // dwNumberOfProcessors
+        w.AddRegImm(RSP, 128);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>GlobalMemoryStatusEx(mEX): sysinfo(99) totalram/freeram into
+    /// ullTotalPhys (+8) / ullAvailPhys (+16) (TR-066 structural).</summary>
+    private static byte[] GlobalMemoryStatusExThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), doneL = w.NewLabel();
+        w.Push(RBX);
+        w.MovRegReg(RBX, RCX);               // dst = MEMORYSTATUSEX*
+        w.SubRegImm(RSP, 128);               // struct sysinfo scratch
+        w.MovRegReg(RDI, RSP);
+        w.MovRegImm32(RAX, 99);              // sysinfo
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0x5, fail);                    // jne fail
+        w.MovRegMem(RDX, RSP, 32);           // totalram
+        w.MovMemReg(RBX, 8, RDX);
+        w.MovRegMem(RDX, RSP, 40);           // freeram
+        w.MovMemReg(RBX, 16, RDX);
+        w.Jmp(doneL);
+        w.Mark(fail);
+        w.XorReg32(RDX);
+        w.MovMemReg(RBX, 8, RDX);
+        w.MovMemReg(RBX, 16, RDX);
+        w.Mark(doneL);
+        w.XorReg32(RAX);                     // TRUE
+        w.AddRegImm(RSP, 128);
+        w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>GetComputerNameW(buf, &size): writes "localhost" wide and
+    /// size 9 (TR-066 structural stand-in).</summary>
+    private static byte[] GetComputerNameWThunk()
+    {
+        var w = new ThunkWriter();
+        // mov dword [rcx], 'l','o' / 't','s' / 'h','a' / 'l','o'; word 'h'; byte 0
+        w.Emit(0xC7, 0x01, 0x6C, 0x00, 0x6F, 0x00);
+        w.Emit(0xC7, 0x41, 0x04, 0x74, 0x00, 0x73, 0x00);
+        w.Emit(0xC7, 0x41, 0x08, 0x68, 0x00, 0x61, 0x00);
+        w.Emit(0xC7, 0x41, 0x0C, 0x6C, 0x00, 0x6F, 0x00);
+        w.Emit(0x66, 0xC7, 0x41, 0x10, 0x68, 0x00);
+        w.Emit(0xC6, 0x41, 0x12, 0x00);
+        w.MovRegImm32(RAX, 9);
+        w.MovMemReg32(RDX, 0, RAX);          // *size = 9
+        w.MovRegImm32(RAX, 1);               // TRUE
         w.Ret();
         return w.Build();
     }

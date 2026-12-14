@@ -145,7 +145,7 @@ internal sealed class AstLowerer
             // SDK modules (layered SDK, TR-058/TR-056/TR-060) resolved by
             // the linker, not lowering special cases. "tls"/"net"/
             // "fs-primitives" are codegen providers behind stdlib files.
-            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "dns-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
+            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "dns-primitives" or "os-primitives" or "path" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5628,10 +5628,6 @@ internal sealed class AstLowerer
         if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false, Object: IdentifierNode oid } memberNode
             && memberNode.PropertyName is { } prop)
         {
-            if (BuiltinModuleOf(oid) == "os" && prop == "platform")
-                return EmitFsSpecialCall("$nodePlatform");
-            if (BuiltinModuleOf(oid) == "os" && prop == "arch")
-                return EmitConstantOperand(IrConstant.String("\"x64\""));
             if ((BuiltinModuleOf(oid) == "Object" || oid.Name == "$objectKeys") && prop == "keys")
             {
                 if (call.Arguments.Count != 1)
@@ -5656,6 +5652,8 @@ internal sealed class AstLowerer
                 return dgLower(this, call);
             if (BuiltinModuleOf(oid) == "dns-primitives" && DnsPrimMethods.TryGetValue(prop, out var dnLower))
                 return dnLower(this, call);
+            if (BuiltinModuleOf(oid) == "os-primitives" && OsPrimMethods.TryGetValue(prop, out var osLower))
+                return osLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6165,6 +6163,22 @@ internal sealed class AstLowerer
         ["reverseLookup"] = static (self, call) => self.LowerFsp(call, "$nodeDnsReverseLookup", 1, 1),
     };
 
+    /// <summary>os-primitives provider (TR-066): GetTickCount64/GetSystemInfo/
+    /// GlobalMemoryStatusEx/registry cpu model/RtlGetVersion/GetComputerNameW
+    /// behind stdlib/os.ts. releasePacked packs (major*100+minor)*100000+build.</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> OsPrimMethods = new()
+    {
+        ["platform"] = static (self, call) => self.LowerFsp(call, "$nodeOsPlatform", 0, 0),
+        ["arch"] = static (self, call) => self.LowerFsp(call, "$nodeOsArch", 0, 0),
+        ["uptimeMs"] = static (self, call) => self.LowerFsp(call, "$nodeOsUptimeMs", 0, 0),
+        ["cpuCount"] = static (self, call) => self.LowerFsp(call, "$nodeOsCpuCount", 0, 0),
+        ["cpuModel"] = static (self, call) => self.LowerFsp(call, "$nodeOsCpuModel", 0, 0),
+        ["totalMem"] = static (self, call) => self.LowerFsp(call, "$nodeOsTotalMem", 0, 0),
+        ["freeMem"] = static (self, call) => self.LowerFsp(call, "$nodeOsFreeMem", 0, 0),
+        ["releasePacked"] = static (self, call) => self.LowerFsp(call, "$nodeOsReleasePacked", 0, 0),
+        ["hostname"] = static (self, call) => self.LowerFsp(call, "$nodeOsHostname", 0, 0),
+    };
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
     {
         if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
@@ -6181,12 +6195,10 @@ internal sealed class AstLowerer
             return dgLower(this, call);
         if (module == "dns-primitives" && DnsPrimMethods.TryGetValue(imported, out var dnLower))
             return dnLower(this, call);
+        if (module == "os-primitives" && OsPrimMethods.TryGetValue(imported, out var osLower))
+            return osLower(this, call);
         return (module, imported) switch
         {
-        ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
-        ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),
-        ("os", _) => throw new IrLoweringException(call,
-            $"os.{imported} is not supported in this runtime slice (TR-022 supports platform/arch)."),
         ("path", _) => LowerPathCall(call, imported),
         ("console", "log") => LowerConsoleLogCall(call),
         ("console", "error") => LowerConsoleLogCall(call, stderr: true),

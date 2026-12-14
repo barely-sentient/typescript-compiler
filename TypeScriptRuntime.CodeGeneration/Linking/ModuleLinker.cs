@@ -72,9 +72,12 @@ public static class ModuleLinker
             // keeps working while the implementation lives in TypeScript
             // (TR-060). Real Node apps import explicitly; the injection
             // only fires for otherwise-unresolved `fs` identifiers.
-            if (UsesAmbientFs(program, context))
+            string ambientPrefix = "";
+            if (UsesAmbientName(program, context, "fs")) ambientPrefix += "import * as fs from 'fs';\n";
+            if (UsesAmbientName(program, context, "os")) ambientPrefix += "import * as os from 'os';\n";
+            if (ambientPrefix.Length > 0)
             {
-                program = AstParser.Parse("import * as fs from 'fs';\n" + sourceText);
+                program = AstParser.Parse(ambientPrefix + sourceText);
                 context = new IrLoweringContext(program);
                 new ScopeResolutionPass().Execute(context);
             }
@@ -484,27 +487,27 @@ public static class ModuleLinker
     /// Core module names that always resolve through the lowerer's
     /// built-in providers, never through <c>node_modules</c> — the same
     /// precedence Node gives its core modules. <c>fs</c>/<c>http</c>/
-    /// <c>https</c> are absent on purpose: they are bundled stdlib
+    /// <c>https</c>/<c>os</c> are absent on purpose: they are bundled stdlib
     /// TypeScript (TR-060/TR-058/TR-056) resolved from embedded sources
     /// ahead of any <c>node_modules</c> package of the same name.
     /// </summary>
     private static readonly HashSet<string> CoreModuleNames = new(StringComparer.Ordinal)
     {
-        "fs-primitives", "crypto-primitives", "childprocess-primitives", "dgram-primitives", "dns-primitives", "os", "path", "process", "console", "net",
+        "fs-primitives", "crypto-primitives", "childprocess-primitives", "dgram-primitives", "dns-primitives", "os-primitives", "path", "process", "console", "net",
     };
 
     /// <summary>True when any <c>fs</c> identifier in the program is
     /// unresolved (no import or local binding — the pre-TR-060 ambient
     /// global, removed from ScopeResolver.AmbientGlobals), so
     /// <see cref="Visit"/> can inject the stdlib import (TR-060).</summary>
-    private static bool UsesAmbientFs(ProgramNode program, IrLoweringContext context)
+    private static bool UsesAmbientName(ProgramNode program, IrLoweringContext context, string name)
     {
         if (context.Scopes is not { } scopes) return false;
         return Walk(program);
         bool Walk(AstNode node)
         {
-            if (node is IdentifierNode { Name: "fs" }
-                && !scopes.TryResolve((IdentifierNode)node, out _))
+            if (node is IdentifierNode idNode && idNode.Name == name
+                && !scopes.TryResolve(idNode, out _))
                 return true;
             foreach (AstNode child in node.Children)
                 if (Walk(child)) return true;
