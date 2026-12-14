@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 91,
-  "updatedAt": "2026-12-14T14:25:00.9302494+00:00",
+  "revision": 93,
+  "updatedAt": "2026-12-14T15:36:54.346455+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1492,7 +1492,7 @@
       "children": [
         {
           "type": "requirement",
-          "description": "stdlib/fs.ts implements the Node fs surface (sync, callback, fs.promises, createReadStream/createWriteStream, stat objects, error objects with code/path/syscall) over a small codegen fs provider (open/read/write/close/stat/readdir/mkdir/remove plus the shared dyn-stream pump). The per-variant emitters ($nodeFsReadCb, $nodeFsWritePromise, ...) and LowerFs* lowerer special-casing are deleted. Linux uses open/read/write/close/fstat/getdents64/mkdir/unlink/rmdir thunks. Compat contract: the existing fs suites (TR-023, TR-043, TR-044) pass unmodified.",
+          "description": "stdlib/fs.ts implements the Node fs surface (sync, callback, fs.promises, createReadStream/createWriteStream, stat objects, error objects with code/path/syscall) over a small codegen fs provider (open/read/write/close/stat/readdir/mkdir/remove plus the shared dyn-stream pump). The per-variant emitters ($nodeFsReadCb, $nodeFsWritePromise, ...) and LowerFs* lowerer special-casing are deleted. Linux uses open/read/write/close/fstat/getdents64/mkdir/unlink/rmdir thunks. Compat contract: the existing fs suites (TR-023, TR-043, TR-044) pass unmodified.\n\nUPDATE 2026-12-14 (slice executed): fs.ts \u002B $nodeFsp* prims landed; LowerFs*/per-variant emitters deleted (FsStreams.cs 1853-\u003E~1100 lines incl. retained stream kernel). Harness migration: raw-pipeline fs tests (ExpandedFsTests, NodeApiTests, PromiseRuntimeTests, StdioStreamTests, ElfEmissionTests) now compile via CompilerDriver (sources/assertions unchanged; ambient bare-fs preserved by linker import injection in ModuleLinker.Visit). ElfEmissionTests thunk expectation updated: readFileSync no longer uses GetFileSizeEx (chunked TS reads). Compiler quirk found\u002Bworked around (not fixed here): \u0060obj \u0026\u0026 x\u0060 mis-evaluates for object operands and string indexing yields char codes \u00D4\u00C7\u00F6 fs.ts uses stepwise option checks (optFlag) and charAt. Follow-up compiler fix candidate. Linux errno fidelity deferred: GetLastError thunk returns ENOENT placeholder (thunks do not stash errno).",
           "acceptanceCriteria": [
             {
               "id": "TR-060-A",
@@ -1707,6 +1707,27 @@
           "verificationMode": "automated",
           "id": "TR-069",
           "title": "http2 over TLS with ALPN (TypeScript framing)"
+        },
+        {
+          "type": "requirement",
+          "description": "EmitDrainMicrotasks/EmitDrainEventLoop bodies are currently inlined into every function epilogue in promise/timer modules (~26KB microtask / ~61KB event-loop copies per function; linked http\u002Bfs images ~8MB, codegen ~380ms per program). Under Specman\u0027s parallel runner this truncates CodeGeneration.Tests evidence nondeterministically (partial runs recorded as passed). Emit each drain body once as a shared synthetic function per module program; epilogues keep their depth/draining guards and CALL the shared body. Semantics identical (blob-resident queues); only emission changes. Follow-up to TR-060; unblocks reliable Specman gates for all linked-module slices.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-070-A",
+              "description": "A linked http\u002Bfs program image is under 2MB total and no single function exceeds 32KB (structural size check)"
+            },
+            {
+              "id": "TR-070-B",
+              "description": "Codegen of the same fs-linked program averages under 150ms in-process (measured test, vs ~380ms baseline at TR-060)"
+            },
+            {
+              "id": "TR-070-C",
+              "description": "Promise/timer/socket drain semantics unchanged: full suite passes with zero regressions"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-070",
+          "title": "Shared epilogue drain functions (codegen size/time)"
         }
       ],
       "id": "grp-2a5949ee",

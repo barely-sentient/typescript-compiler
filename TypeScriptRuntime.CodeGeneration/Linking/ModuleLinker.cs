@@ -62,9 +62,22 @@ public static class ModuleLinker
             indexByPath[full] = index;
             if (sourceOverride is null && !File.Exists(full))
                 throw new InvalidOperationException($"Module file not found: '{full}'.");
-            var program = AstParser.Parse(sourceOverride ?? File.ReadAllText(full));
+            string sourceText = sourceOverride ?? File.ReadAllText(full);
+            var program = AstParser.Parse(sourceText);
             var context = new IrLoweringContext(program);
             new ScopeResolutionPass().Execute(context);
+            // Ambient `fs` (pre-TR-060 convenience surface): a program
+            // referencing bare `fs` without importing it gets an injected
+            // namespace import of the stdlib fs module, so bare `fs.` code
+            // keeps working while the implementation lives in TypeScript
+            // (TR-060). Real Node apps import explicitly; the injection
+            // only fires for otherwise-unresolved `fs` identifiers.
+            if (UsesAmbientFs(program, context))
+            {
+                program = AstParser.Parse("import * as fs from 'fs';\n" + sourceText);
+                context = new IrLoweringContext(program);
+                new ScopeResolutionPass().Execute(context);
+            }
             new FunctionDiscoveryPass().Execute(context);
             var module = new LoadedModule(full, program, context);
             modules.Add(module);
@@ -470,14 +483,34 @@ public static class ModuleLinker
     /// <summary>
     /// Core module names that always resolve through the lowerer's
     /// built-in providers, never through <c>node_modules</c> — the same
-    /// precedence Node gives its core modules. <c>https</c> is absent on
-    /// purpose: it has no implementation yet, so a user package of that
-    /// name should still resolve.
+    /// precedence Node gives its core modules. <c>fs</c>/<c>http</c>/
+    /// <c>https</c> are absent on purpose: they are bundled stdlib
+    /// TypeScript (TR-060/TR-058/TR-056) resolved from embedded sources
+    /// ahead of any <c>node_modules</c> package of the same name.
     /// </summary>
     private static readonly HashSet<string> CoreModuleNames = new(StringComparer.Ordinal)
     {
-        "fs", "os", "path", "process", "console", "net",
+        "fs-primitives", "os", "path", "process", "console", "net",
     };
+
+    /// <summary>True when any <c>fs</c> identifier in the program is
+    /// unresolved (no import or local binding — the pre-TR-060 ambient
+    /// global, removed from ScopeResolver.AmbientGlobals), so
+    /// <see cref="Visit"/> can inject the stdlib import (TR-060).</summary>
+    private static bool UsesAmbientFs(ProgramNode program, IrLoweringContext context)
+    {
+        if (context.Scopes is not { } scopes) return false;
+        return Walk(program);
+        bool Walk(AstNode node)
+        {
+            if (node is IdentifierNode { Name: "fs" }
+                && !scopes.TryResolve((IdentifierNode)node, out _))
+                return true;
+            foreach (AstNode child in node.Children)
+                if (Walk(child)) return true;
+            return false;
+        }
+    }
 
     /// <summary>
     /// Minimal Node-like <c>node_modules</c> walk-up for a bare specifier

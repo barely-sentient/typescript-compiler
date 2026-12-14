@@ -11,7 +11,7 @@ public class ExpandedFsTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     private static string TempDir(string label) =>
         Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}").Replace('\\', '/');

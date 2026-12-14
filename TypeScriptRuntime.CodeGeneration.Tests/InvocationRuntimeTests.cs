@@ -10,6 +10,12 @@ public class InvocationRuntimeTests
         new WindowsX64CodeGenerator().Compile(
             new IrLoweringPipeline().Lower(AstParser.Parse(source)));
 
+    // Driver-linked compile for the one fs-using test below (TR-060):
+    // bare `fs` needs the linker's ambient-import injection.
+    private static MachineCodeImage CompileLinked(string source) =>
+        new WindowsX64CodeGenerator().Compile(
+            new CompilerDriver().CompileModuleFromText(source));
+
     [Fact]
     [SpecificationTest("TR-018-A")]
     public void MethodCallExecutesWithReceiverBound()
@@ -177,7 +183,7 @@ public class InvocationRuntimeTests
         string output = Path.Combine(Path.GetTempPath(), $"tsrt-float-ret-{Guid.NewGuid():N}.txt").Replace('\\', '/');
         try
         {
-            var image = Compile(
+            var image = CompileLinked(
                 "function g(a: number): number { return a * 1000 + 0.5; }\n" +
                 "function run() {\n" +
                 "    const f = g;\n" +

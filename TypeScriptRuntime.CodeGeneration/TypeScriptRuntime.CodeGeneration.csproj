@@ -9,6 +9,7 @@
        is the stable lookup key used by StdlibSources ("stdlib/<name>.ts");
        add one item per stdlib module. -->
   <ItemGroup>
+    <EmbeddedResource Include="..\stdlib\fs.ts" LogicalName="stdlib/fs.ts" />
     <EmbeddedResource Include="..\stdlib\http.ts" LogicalName="stdlib/http.ts" />
     <EmbeddedResource Include="..\stdlib\http-shared.ts" LogicalName="stdlib/http-shared.ts" />
     <EmbeddedResource Include="..\stdlib\https.ts" LogicalName="stdlib/https.ts" />

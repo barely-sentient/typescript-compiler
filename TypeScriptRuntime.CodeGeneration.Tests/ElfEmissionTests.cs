@@ -11,7 +11,7 @@ namespace TypeScriptRuntime.CodeGeneration.Tests;
 public class ElfEmissionTests
 {
     private static IrModule Lower(string source) =>
-        new IrLoweringPipeline().Lower(AstParser.Parse(source));
+        new CompilerDriver().CompileModuleFromText(source);
 
     private static byte[] EmitLinux(string source) =>
         new CompilerDriver().EmitExecutable(Lower(source), "linux");
@@ -177,7 +177,8 @@ public class ElfEmissionTests
         (string Source, string[] Expected)[] cases =
         [
             ("console.log(fs.readFileSync(\"/tmp/x.txt\", \"utf8\"));",
-                ["$thunk$CreateFileW", "$thunk$ReadFile", "$thunk$GetFileSizeEx", "$thunk$CloseHandle"]),
+                // TR-060: chunked TS reads replace GetFileSizeEx sizing.
+                ["$thunk$CreateFileW", "$thunk$ReadFile", "$thunk$CloseHandle"]),
             ("fs.writeFileSync(\"/tmp/x.txt\", \"data\");",
                 ["$thunk$CreateFileW", "$thunk$WriteFile", "$thunk$CloseHandle"]),
             ("console.log(fs.statSync(\"/tmp/x.txt\").size);",

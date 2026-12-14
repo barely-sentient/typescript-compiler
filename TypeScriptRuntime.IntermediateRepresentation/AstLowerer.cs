@@ -141,11 +141,11 @@ internal sealed class AstLowerer
             if (statement is not ImportDeclarationNode import || import.IsTypeOnly) continue;
             string module = UnquoteModuleSpecifier(import.ModuleSpecifier.Text);
             if (module.StartsWith("node:", StringComparison.Ordinal)) module = module[5..];
-            // "http"/"https" are deliberately absent: they are bundled SDK
-            // modules (layered SDK, TR-058/TR-056) resolved by the linker,
-            // not lowering special cases. "tls" is a codegen provider like
-            // "net" (WinHTTP/Schannel primitives behind stdlib/https.ts).
-            if (module is not ("fs" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
+            // "http"/"https"/"fs" are deliberately absent: they are bundled
+            // SDK modules (layered SDK, TR-058/TR-056/TR-060) resolved by
+            // the linker, not lowering special cases. "tls"/"net"/
+            // "fs-primitives" are codegen providers behind stdlib files.
+            if (module is not ("fs-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -553,7 +553,6 @@ internal sealed class AstLowerer
             EmitReturn(UndefinedOperand());
             FinishFunction();
         }
-        if (_statHelpersNeeded) EmitStatHelpers();
         _context.Module = new IrModule(_functions);
     }
 
@@ -5647,6 +5646,8 @@ internal sealed class AstLowerer
                 return netLower(this, call);
             if (BuiltinModuleOf(oid) == "tls" && TlsMethods.TryGetValue(prop, out var tlsLower))
                 return tlsLower(this, call);
+            if (BuiltinModuleOf(oid) == "fs-primitives" && FsPrimMethods.TryGetValue(prop, out var fspLower))
+                return fspLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -5680,20 +5681,6 @@ internal sealed class AstLowerer
                 Arguments = [new IrArgument(src)],
             });
             return IrOperand.Register(pipeResult);
-        }
-
-        // Ambient fs surface (TR-023): sync forms, fs.promises forms, callback readFile.
-        if (!isNew && call.Callee is MemberExpressionNode { IsComputed: false } fsCallee && fsCallee.PropertyName is { } fsProp)
-        {
-            if (fsCallee.Object is MemberExpressionNode { IsComputed: false, PropertyName: "promises", Object: IdentifierNode promisesFs } promisesMember
-                && BuiltinModuleOf(promisesFs) == "fs")
-                return LowerFsPromisesCall(call, fsProp);
-            if (fsCallee.Object is IdentifierNode namedPromises
-                && TryNamedBuiltinImport(namedPromises, out string promisesModule, out string promisesImported)
-                && promisesModule == "fs" && promisesImported == "promises")
-                return LowerFsPromisesCall(call, fsProp);
-            if (fsCallee.Object is IdentifierNode fsId && BuiltinModuleOf(fsId) == "fs")
-                return LowerFsCall(call, fsProp);
         }
 
         // Ambient path surface (TR-024): win32 join/dirname/basename over runtime strings.
@@ -6074,15 +6061,42 @@ internal sealed class AstLowerer
             call.Arguments.Select(a => LowerExpression(a)).ToArray());
     }
 
+    /// <summary>fs-primitives provider (TR-060): raw syscall-shaped ops
+    /// behind stdlib/fs.ts — method name → lowering, shared by member and
+    /// named-import paths. Every op returns its value or a negative Win32
+    /// errno; all Node policy (errors, options, recursion) lives in TS.</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> FsPrimMethods = new()
+    {
+        ["open"] = static (self, call) => self.LowerFsp(call, "$nodeFspOpen", 2, 2),
+        ["readInto"] = static (self, call) => self.LowerFsp(call, "$nodeFspReadInto", 4, 4),
+        ["write"] = static (self, call) => self.LowerFsp(call, "$nodeFspWrite", 4, 4),
+        ["close"] = static (self, call) => self.LowerFsp(call, "$nodeFspClose", 1, 1),
+        ["stat"] = static (self, call) => self.LowerFsp(call, "$nodeFspStat", 1, 1),
+        ["readdir"] = static (self, call) => self.LowerFsp(call, "$nodeFspReaddir", 1, 1),
+        ["mkdir"] = static (self, call) => self.LowerFsp(call, "$nodeFspMkdir", 1, 1),
+        ["remove"] = static (self, call) => self.LowerFsp(call, "$nodeFspRemove", 1, 1),
+        ["exists"] = static (self, call) => self.LowerFsp(call, "$nodeFspExists", 1, 1),
+        ["createReadStream"] = static (self, call) => self.LowerFsp(call, "$nodeFspCreateReadStream", 2, 2),
+        ["createWriteStream"] = static (self, call) => self.LowerFsp(call, "$nodeFspCreateWriteStream", 1, 1),
+    };
+
+    private IrOperand LowerFsp(CallExpressionNode call, string target, int min, int max)
+    {
+        RequireArgumentCount(call, min, max, target);
+        return EmitFsSpecialCall(target,
+            call.Arguments.Select(a => LowerExpression(a)).ToArray());
+    }
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
     {
         if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
             return netLower(this, call);
         if (module == "tls" && TlsMethods.TryGetValue(imported, out var tlsLower))
             return tlsLower(this, call);
+        if (module == "fs-primitives" && FsPrimMethods.TryGetValue(imported, out var fspLower))
+            return fspLower(this, call);
         return (module, imported) switch
         {
-        ("fs", _) => LowerFsCall(call, imported),
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
         ("os", "arch") => EmitConstantOperand(IrConstant.String("\"x64\"")),
         ("os", _) => throw new IrLoweringException(call,
@@ -6097,7 +6111,7 @@ internal sealed class AstLowerer
         };
     }
 
-    // ---------- ambient fs surface (TR-023) ----------
+    // ---------- special-call emission helpers ----------
 
     private IrOperand EmitFsSpecialCall(string target, params IrOperand[] arguments)
     {
@@ -6123,91 +6137,6 @@ internal sealed class AstLowerer
             throw new IrLoweringException(call,
                 $"{api} expects {(min == max ? min.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{min}..{max}")} argument(s) but got {call.Arguments.Count} (TR-023).");
     }
-
-    private static void RequireUtf8Encoding(AstNode node, CallExpressionNode call, string api)
-    {
-        string? inner = node is LiteralNode { LiteralKind: LiteralKind.String } literal
-            ? (literal.Text.Length >= 2 && (literal.Text[0] is '"' or '\'') && literal.Text[^1] == literal.Text[0]
-                ? literal.Text[1..^1]
-                : literal.Text)
-            : null;
-        if (inner is null || !(string.Equals(inner, "utf8", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(inner, "utf-8", StringComparison.OrdinalIgnoreCase)))
-            throw new IrLoweringException(call,
-                $"{api} requires a string literal 'utf8' encoding argument in this runtime slice (TR-023); other encodings and Buffer results are not supported yet.");
-    }
-
-    private IrOperand LowerFsCall(CallExpressionNode call, string prop) => prop switch
-    {
-        "existsSync" => LowerFsExists(call),
-        "writeFileSync" => LowerFsWrite(call, argumentOffset: 0, "fs.writeFileSync"),
-        "readFileSync" => LowerFsReadSync(call),
-        "readFile" => LowerFsReadCallback(call),
-        "appendFileSync" => LowerFsAppend(call, "fs.appendFileSync", "$nodeFsAppend"),
-        "statSync" => LowerFsStat(call, "fs.statSync", "$nodeFsStat"),
-        "readdirSync" => LowerFsReaddir(call, "fs.readdirSync", "$nodeFsReaddir"),
-        "mkdirSync" => LowerFsMkdir(call, "fs.mkdirSync", "$nodeFsMkdir"),
-        "rmSync" => LowerFsRm(call, "fs.rmSync", "$nodeFsRm"),
-        "appendFile" => LowerFsAppendCallback(call),
-        "createReadStream" => LowerFsCreateReadStream(call),
-        "createWriteStream" => LowerFsCreateWriteStream(call),
-        "stat" => LowerFsStatCallback(call),
-        "readdir" => LowerFsReaddirCallback(call),
-        "mkdir" => LowerFsMkdirCallback(call),
-        "rm" => LowerFsRmCallback(call),
-        _ => throw new IrLoweringException(call,
-            $"fs.{prop} is not supported in this runtime slice (TR-023/TR-044 support existsSync, readFileSync, writeFileSync, appendFileSync, statSync, readdirSync, mkdirSync, rmSync and callback forms)."),
-    };
-
-    private IrOperand LowerFsPromisesCall(CallExpressionNode call, string prop) => prop switch
-    {
-        // fs.promises operations settle a real promise; failures reject with
-        // an Error object rather than throwing synchronously (TR-044).
-        "writeFile" => LowerFsWrite(call, argumentOffset: 0, "fs.promises.writeFile", "$nodeFsWritePromise"),
-        "readFile" => LowerFsReadSync(call, "fs.promises.readFile", "$nodeFsReadPromise"),
-        "appendFile" => LowerFsAppend(call, "fs.promises.appendFile", "$nodeFsAppendPromise"),
-        "stat" => LowerFsStat(call, "fs.promises.stat", "$nodeFsStatPromise"),
-        "readdir" => LowerFsReaddir(call, "fs.promises.readdir", "$nodeFsReaddirPromise"),
-        "mkdir" => LowerFsMkdir(call, "fs.promises.mkdir", "$nodeFsMkdirPromise"),
-        "rm" => LowerFsRm(call, "fs.promises.rm", "$nodeFsRmPromise"),
-        _ => throw new IrLoweringException(call,
-            $"fs.promises.{prop} is not supported in this runtime slice (TR-023/TR-044 support readFile, writeFile, appendFile, stat, readdir, mkdir and rm)."),
-    };
-
-    // ---------- expanded fs ops (TR-044) ----------
-
-    private bool _statHelpersNeeded;
-
-    private IrOperand EmitFsNamedSpecialCall(string target, string? name, params IrOperand[] arguments)
-    {
-        string result = _builder.NewRegister();
-        _builder.Emit(new IrInstruction
-        {
-            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function(target), Name = name,
-            Arguments = arguments.Select(a => new IrArgument(a)).ToList(),
-        });
-        return IrOperand.Register(result);
-    }
-
-    private static bool OptionsHasTrue(AstNode? node, string name)
-    {
-        if (node is not ObjectLiteralNode obj) return false;
-        foreach (AstNode prop in obj.Properties)
-        {
-            if (prop is not PropertyAssignmentNode pa || pa.Value is not LiteralNode { LiteralKind: LiteralKind.True })
-                continue;
-            string? key = pa.Key switch
-            {
-                IdentifierNode id => id.Name,
-                LiteralNode { LiteralKind: LiteralKind.String } lit => StringLiteralInner(lit),
-                _ => null,
-            };
-            if (key == name) return true;
-        }
-        return false;
-    }
-
-    // ---------- timers and process.nextTick (TR-045) ----------
 
     private IrOperand LowerTimerSchedule(CallExpressionNode call, string target)
     {
@@ -6243,178 +6172,6 @@ internal sealed class AstLowerer
         return IrOperand.Register(result);
     }
 
-    private IrOperand LowerFsStat(CallExpressionNode call, string api, string special)
-    {
-        RequireArgumentCount(call, 1, 2, api);
-        _statHelpersNeeded = true;
-        return EmitFsSpecialCall(special, LowerExpression(call.Arguments[0]));
-    }
-
-    private IrOperand LowerFsReaddir(CallExpressionNode call, string api, string special)
-    {
-        RequireArgumentCount(call, 1, 2, api);
-        return EmitFsSpecialCall(special, LowerExpression(call.Arguments[0]));
-    }
-
-    private IrOperand LowerFsMkdir(CallExpressionNode call, string api, string special)
-    {
-        RequireArgumentCount(call, 1, 2, api);
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        string? tag = call.Arguments.Count == 2 && OptionsHasTrue(call.Arguments[1], "recursive")
-            ? "fsmkdir:recursive" : null;
-        return EmitFsNamedSpecialCall(special, tag, path);
-    }
-
-    private IrOperand LowerFsAppend(CallExpressionNode call, string api, string special)
-    {
-        RequireArgumentCount(call, 2, 3, api);
-        if (call.Arguments.Count == 3 && call.Arguments[2] is not LiteralNode { LiteralKind: LiteralKind.Null })
-        {
-            string? inner = StringLiteralInner(call.Arguments[2]);
-            if (inner is null || NormalizeBufferEncoding(inner) != "utf8")
-                throw new IrLoweringException(call,
-                    $"{api} requires a string literal 'utf8' encoding argument in this slice (TR-044).");
-        }
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        IrOperand data = LowerExpression(call.Arguments[1]);
-        return EmitFsSpecialCall(special, path, data);
-    }
-
-    private IrOperand LowerFsRm(CallExpressionNode call, string api, string special)
-    {
-        RequireArgumentCount(call, 1, 2, api);
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        var flags = new List<string>();
-        if (call.Arguments.Count == 2)
-        {
-            if (OptionsHasTrue(call.Arguments[1], "recursive")) flags.Add("recursive");
-            if (OptionsHasTrue(call.Arguments[1], "force")) flags.Add("force");
-        }
-        string? tag = flags.Count > 0 ? "fsrm:" + string.Join(",", flags) : null;
-        return EmitFsNamedSpecialCall(special, tag, path);
-    }
-
-    /// <summary>Error-first callback invocation shared by the fs callback
-    /// forms (TR-044): the special call leaves err in $fsErr and data as its
-    /// result; the callback receives (err, data).</summary>
-    private IrOperand LowerFsErrCallback(CallExpressionNode call, AstNode callbackNode, Func<IrOperand> emitData)
-    {
-        if (callbackNode is SpreadElementNode)
-            throw new IrLoweringException(call, "fs callback may not be a spread element (TR-044).");
-        IrOperand data = emitData();
-        IrOperand callback = LowerExpression(callbackNode);
-        string callbackResult = _builder.NewRegister();
-        _builder.Emit(new IrInstruction
-        {
-            Opcode = IrOpcode.Call, Result = callbackResult, Left = callback, CalleeIsClosure = _needsClosures,
-            Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
-        });
-        return UndefinedOperand();
-    }
-
-    private IrOperand LowerFsCreateWriteStream(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 1, 2, "fs.createWriteStream");
-        if (call.Arguments.Count == 2 && call.Arguments[1] is not ObjectLiteralNode)
-            throw new IrLoweringException(call, "fs.createWriteStream options must be an object literal in this slice.");
-        return EmitFsSpecialCall("$nodeFsCreateWriteStream", LowerExpression(call.Arguments[0]));
-    }
-
-    private IrOperand LowerFsCreateReadStream(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 1, 2, "fs.createReadStream");
-        // Encoding option (P3.11): string-literal `encoding` in an object
-        // literal selects utf8 string chunks; default (and anything else)
-        // delivers Buffer chunks like Node. Travels as Name "bufsenc:<mode>".
-        string enc = "buffer";
-        if (call.Arguments.Count == 2)
-        {
-            if (call.Arguments[1] is not ObjectLiteralNode opts)
-                throw new IrLoweringException(call, "fs.createReadStream options must be an object literal in this slice.");
-            foreach (AstNode prop in opts.Properties)
-            {
-                if (prop is not PropertyAssignmentNode { IsComputed: false } pa) continue;
-                bool isEncoding = (pa.Key is IdentifierNode kid && kid.Name == "encoding")
-                    || (pa.Key is LiteralNode { LiteralKind: LiteralKind.String } kl && UnquoteModuleSpecifier(kl.Text) == "encoding");
-                if (!isEncoding) continue;
-                string? inner = StringLiteralInner(pa.Value);
-                if (inner is null)
-                    throw new IrLoweringException(call, "fs.createReadStream encoding requires a string literal in this slice.");
-                enc = NormalizeBufferEncoding(inner) == "utf8" ? "utf8" : "buffer";
-                if (NormalizeBufferEncoding(inner) is null)
-                    throw new IrLoweringException(call, $"fs.createReadStream encoding '{inner}' is not supported in this slice (use 'utf8').");
-            }
-        }
-        string result = _builder.NewRegister();
-        _builder.Emit(new IrInstruction
-        {
-            Opcode = IrOpcode.Call, Result = result, Left = IrOperand.Function("$nodeFsCreateReadStream"),
-            Name = "bufsenc:" + enc, Arguments = [new IrArgument(LowerExpression(call.Arguments[0]))],
-        });
-        return IrOperand.Register(result);
-    }
-
-    private IrOperand LowerFsStatCallback(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 1, 2, "fs.stat");
-        _statHelpersNeeded = true;
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsSpecialCall("$nodeFsStatCb", path));
-    }
-
-    private IrOperand LowerFsReaddirCallback(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 1, 2, "fs.readdir");
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsSpecialCall("$nodeFsReaddirCb", path));
-    }
-
-    private IrOperand LowerFsMkdirCallback(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 2, 3, "fs.mkdir");
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        string? tag = call.Arguments.Count == 3 && OptionsHasTrue(call.Arguments[1], "recursive")
-            ? "fsmkdir:recursive" : null;
-        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsNamedSpecialCall("$nodeFsMkdirCb", tag, path));
-    }
-
-    private IrOperand LowerFsAppendCallback(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 3, 4, "fs.appendFile");
-        if (call.Arguments.Count == 4 && call.Arguments[2] is not LiteralNode { LiteralKind: LiteralKind.Null })
-        {
-            string? inner = StringLiteralInner(call.Arguments[2]);
-            if (inner is null || NormalizeBufferEncoding(inner) != "utf8")
-                throw new IrLoweringException(call,
-                    "fs.appendFile requires a string literal 'utf8' encoding argument in this slice (TR-044).");
-        }
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        IrOperand data = LowerExpression(call.Arguments[1]);
-        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsSpecialCall("$nodeFsAppendCb", path, data));
-    }
-
-    private IrOperand LowerFsRmCallback(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 2, 3, "fs.rm");
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        var flags = new List<string>();
-        if (call.Arguments.Count == 3)
-        {
-            if (OptionsHasTrue(call.Arguments[1], "recursive")) flags.Add("recursive");
-            if (OptionsHasTrue(call.Arguments[1], "force")) flags.Add("force");
-        }
-        string? tag = flags.Count > 0 ? "fsrm:" + string.Join(",", flags) : null;
-        return LowerFsErrCallback(call, call.Arguments[^1], () => EmitFsNamedSpecialCall("$nodeFsRmCb", tag, path));
-    }
-
-    /// <summary>Stat helper methods (TR-044): $statIsFile/$statIsDirectory
-    /// read the stat object's mode field (0 = file, 1 = directory).</summary>
-    private void EmitStatHelpers()
-    {
-        EmitStatHelper("$statIsFile", modeValue: 0);
-        EmitStatHelper("$statIsDirectory", modeValue: 1);
-    }
-
     private void EmitStatHelper(string name, int modeValue)
     {
         if (_functions.Any(f => f.Name == name)) return;
@@ -6440,70 +6197,6 @@ internal sealed class AstLowerer
         IrOperand promise = EmitFsSpecialCall("$promiseNew");
         EmitFsSpecialCall("$promiseSettleResolve", promise, value);
         return promise;
-    }
-
-    private IrOperand LowerFsExists(CallExpressionNode call)
-    {
-        RequireArgumentCount(call, 1, 1, "fs.existsSync");
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        return EmitFsSpecialCall("$nodeFsExists", path);
-    }
-
-    private IrOperand LowerFsWrite(CallExpressionNode call, int argumentOffset, string api, string special = "$nodeFsWrite")
-    {
-        RequireArgumentCount(call, argumentOffset + 2, argumentOffset + 3, api);
-        if (call.Arguments.Count == argumentOffset + 3)
-            RequireUtf8Encoding(call.Arguments[argumentOffset + 2], call, api);
-        IrOperand path = LowerExpression(call.Arguments[argumentOffset]);
-        IrOperand data = LowerExpression(call.Arguments[argumentOffset + 1]);
-        return EmitFsSpecialCall(special, path, data);
-    }
-
-    private IrOperand LowerFsReadSync(CallExpressionNode call, string api = "fs.readFileSync", string special = "$nodeFsReadUtf8")
-    {
-        RequireArgumentCount(call, 1, 2, api);
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        // No (or null/undefined) encoding: the result is a Buffer (TR-043).
-        string bufferSpecial = special == "$nodeFsReadPromise" ? "$nodeFsReadBufferPromise" : "$nodeFsReadBuffer";
-        if (call.Arguments.Count == 1) return EmitFsSpecialCall(bufferSpecial, path);
-        if (call.Arguments[1] is LiteralNode { LiteralKind: LiteralKind.Null })
-            return EmitFsSpecialCall(bufferSpecial, path);
-        RequireUtf8Encoding(call.Arguments[1], call, api);
-        return EmitFsSpecialCall(special, path);
-    }
-
-    private IrOperand LowerFsReadCallback(CallExpressionNode call)
-    {
-        AstNode callbackNode;
-        string readSpecial = "$nodeFsReadCbBuffer"; // no encoding -> Buffer data (TR-043)
-        if (call.Arguments.Count == 2)
-        {
-            callbackNode = call.Arguments[1];
-        }
-        else if (call.Arguments.Count == 3)
-        {
-            RequireUtf8Encoding(call.Arguments[1], call, "fs.readFile");
-            readSpecial = "$nodeFsReadCb";
-            callbackNode = call.Arguments[2];
-        }
-        else
-        {
-            throw new IrLoweringException(call,
-                $"fs.readFile expects (path, callback) or (path, 'utf8', callback) but got {call.Arguments.Count} argument(s) (TR-023).");
-        }
-        if (callbackNode is SpreadElementNode)
-            throw new IrLoweringException(call, "fs.readFile callback may not be a spread element (TR-023).");
-
-        IrOperand path = LowerExpression(call.Arguments[0]);
-        IrOperand callback = LowerExpression(callbackNode);
-        IrOperand data = EmitFsSpecialCall(readSpecial, path);
-        string callbackResult = _builder.NewRegister();
-        _builder.Emit(new IrInstruction
-        {
-            Opcode = IrOpcode.Call, Result = callbackResult, Left = callback, CalleeIsClosure = _needsClosures,
-            Arguments = [new IrArgument(IrOperand.Variable("$fsErr")), new IrArgument(data)],
-        });
-        return UndefinedOperand(); // fs.readFile itself returns undefined in Node
     }
 
     private IrOperand LowerPromiseThen(CallExpressionNode call, MemberExpressionNode callee, string prop)

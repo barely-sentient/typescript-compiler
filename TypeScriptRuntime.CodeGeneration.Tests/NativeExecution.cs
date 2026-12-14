@@ -37,7 +37,27 @@ internal static class NativeExecution
         try
         {
             Marshal.Copy(image.Bytes, 0, memory, image.Bytes.Length);
-            IntPtr entry = memory + image.GetFunctionOffset(functionName);
+            // Linked multi-module images rename functions m{index}$name:
+            // fall back to a unique $-suffixed match (TR-060 harness).
+            // Linked images also need $main's initialization (handler blob,
+            // module envs) before direct entry — run it once first. Exact
+            // (unlinked) images keep the legacy direct-entry behaviour.
+            int offset;
+            if (!image.FunctionOffsets.TryGetValue(functionName, out offset))
+            {
+                string suffix = "$" + functionName;
+                var matches = image.FunctionOffsets.Keys
+                    .Where(k => k.EndsWith(suffix, StringComparison.Ordinal)).ToList();
+                if (matches.Count != 1)
+                    throw new KeyNotFoundException($"No function '{functionName}' in machine code image.");
+                offset = image.FunctionOffsets[matches[0]];
+                if (image.FunctionOffsets.TryGetValue("$main", out int mainOffset))
+                {
+                    var init = Marshal.GetDelegateForFunctionPointer<Int64Func>(memory + mainOffset);
+                    init();
+                }
+            }
+            IntPtr entry = memory + offset;
             var function = Marshal.GetDelegateForFunctionPointer<TDelegate>(entry);
             return invoke(function);
         }

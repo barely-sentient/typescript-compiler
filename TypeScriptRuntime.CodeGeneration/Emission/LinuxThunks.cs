@@ -42,6 +42,7 @@ internal static class LinuxThunks
         "FindFirstFileW" => FindFirstFileW(),
         "FindNextFileW" => FindNextFileW(),
         "FindClose" => FindClose(),
+        "GetLastError" => GetLastErrorThunk(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
@@ -84,6 +85,19 @@ internal static class LinuxThunks
     {
         var w = new ThunkWriter();
         w.XorReg32(RAX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>GetLastError placeholder (TR-060): Linux thunks normalize
+    /// failures to BOOL/-1 without stashing errno, so the last-error value
+    /// is not recoverable yet; returns ERROR_FILE_NOT_FOUND (2), the most
+    /// common fs failure the prims surface. Real errno stashing is a
+    /// deferred residual (Linux runtime is structurally verified only).</summary>
+    private static byte[] GetLastErrorThunk()
+    {
+        var w = new ThunkWriter();
+        w.MovRegImm32(RAX, 2);
         w.Ret();
         return w.Build();
     }

@@ -10,7 +10,7 @@ public class NodeApiTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     [Fact]
     [SpecificationTest("TR-022-D")]
@@ -133,7 +133,7 @@ public class NodeApiTests
         try
         {
             byte[] pe = new CompilerDriver().EmitExecutable(
-                new IrLoweringPipeline().Lower(AstParser.Parse($"fs.writeFileSync(\"{path}\", \"from-exe\");")),
+                new CompilerDriver().CompileModuleFromText($"fs.writeFileSync(\"{path}\", \"from-exe\");"),
                 "windows");
 
             RunExecutable(pe);
@@ -363,8 +363,8 @@ public class NodeApiTests
         try
         {
             byte[] pe = new CompilerDriver().EmitExecutable(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
-                    "fs.writeFileSync(\"" + output + "\", process.argv[2]);\n")),
+                new CompilerDriver().CompileModuleFromText(
+                    "fs.writeFileSync(\"" + output + "\", process.argv[2]);\n"),
                 "windows");
 
             RunExecutableWithArgs(pe, ["hello-arg"]);
@@ -388,8 +388,8 @@ public class NodeApiTests
                 var prefix = new System.Text.StringBuilder();
                 for (int i = 0; i < extra; i++) prefix.Append($"const a{i} = {i};\n");
                 byte[] pe = new CompilerDriver().EmitExecutable(
-                    new IrLoweringPipeline().Lower(AstParser.Parse(
-                        prefix + "fs.writeFileSync(\"" + output + "\", process.argv[2]);\n")),
+                    new CompilerDriver().CompileModuleFromText(
+                        prefix + "fs.writeFileSync(\"" + output + "\", process.argv[2]);\n"),
                     "windows");
 
                 int exit = RunExecutableWithArgs(pe, ["hello-arg"]);
@@ -409,10 +409,10 @@ public class NodeApiTests
         try
         {
             byte[] pe = new CompilerDriver().EmitExecutable(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "fs.writeFileSync(\"" + output + "\", process.env.TSRRT_TEST_VALUE);\n" +
                     "if (process.env.TSRRT_MISSING_XYZ) { fs.writeFileSync(\"" + missingOutput + "\", \"present\"); }\n" +
-                    "else { fs.writeFileSync(\"" + missingOutput + "\", \"absent\"); }\n")),
+                    "else { fs.writeFileSync(\"" + missingOutput + "\", \"absent\"); }\n"),
                 "windows");
 
             RunExecutableWithArgs(pe, [], new Dictionary<string, string> { ["TSRRT_TEST_VALUE"] = "from-parent" });

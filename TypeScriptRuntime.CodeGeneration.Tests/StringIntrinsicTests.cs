@@ -8,7 +8,7 @@ public class StringIntrinsicTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     [Fact]
     [SpecificationTest("TR-038-A")]

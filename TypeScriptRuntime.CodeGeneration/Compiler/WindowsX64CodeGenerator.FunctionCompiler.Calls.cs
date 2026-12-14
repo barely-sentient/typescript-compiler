@@ -205,7 +205,7 @@ public partial class WindowsX64CodeGenerator
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } fsTarget }
                 && fsTarget.StartsWith("$nodeFs", StringComparison.Ordinal))
             {
-                EmitFsCall(instruction, fsTarget);
+                EmitFsPrimCall(instruction, fsTarget);
                 return;
             }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }

@@ -13,7 +13,7 @@ public class StdioStreamTests
 {
     private static byte[] EmitPe(string source) =>
         new CompilerDriver().EmitExecutable(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)),
+            new CompilerDriver().CompileModuleFromText(source),
             "windows");
 
     [Fact]
@@ -60,13 +60,13 @@ public class StdioStreamTests
         {
             File.WriteAllText(data, "stream-content-123");
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\")\n" +
                     $"        .on('data', (chunk) => {{ fs.appendFileSync(\"{output}\", chunk.toString()); }})\n" +
                     $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
                     "    return 1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -87,13 +87,13 @@ public class StdioStreamTests
         try
         {
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    const s = fs.createReadStream(\"{missing}\");\n" +
                     $"    s.on('data', (chunk: string) => {{ fs.writeFileSync(\"{output}\", \"DATA\"); }});\n" +
                     $"    s.on('error', (e) => {{ fs.writeFileSync(\"{output}\", `${{e.code}},${{e.name}}`); }});\n" +
                     "    return 1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -115,13 +115,13 @@ public class StdioStreamTests
             string content = string.Concat(Enumerable.Range(0, 10000).Select(_ => "0123456789"));
             File.WriteAllText(data, content);
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\")\n" +
                     $"        .on('data', (chunk) => {{ fs.appendFileSync(\"{output}\", `${{chunk.length}};`); fs.appendFileSync(\"{output}\", chunk.toString()); }})\n" +
                     $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
                     "    return 1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -147,13 +147,13 @@ public class StdioStreamTests
         {
             File.WriteAllText(data, "");
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\")\n" +
                     $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", \"DATA\"); }})\n" +
                     $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
                     "    return 1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -175,13 +175,13 @@ public class StdioStreamTests
         {
             File.WriteAllText(data, "stream-content-123");
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\", {{ encoding: 'utf8' }})\n" +
                     $"        .on('data', (chunk: string) => {{ fs.appendFileSync(\"{output}\", chunk); }})\n" +
                     $"        .on('end', () => {{ fs.appendFileSync(\"{output}\", \"|END\"); }});\n" +
                     "    return 1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -203,14 +203,14 @@ public class StdioStreamTests
         {
             File.WriteAllText(data, "pipe-content-456");
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     "    const dest: any = { data: \"\" };\n" +
                     $"    dest.write = function (c: any) {{ this.data += c.toString(); }};\n" +
                     $"    dest.end = function () {{ fs.writeFileSync(\"{output}\", this.data + \"|ENDED\"); }};\n" +
                     $"    fs.createReadStream(\"{data}\").pipe(dest);\n" +
                     "    return 1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -250,7 +250,7 @@ public class StdioStreamTests
         try
         {
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    const w = fs.createWriteStream(\"{output}\");\n" +
                     "    const r1 = w.write(\"hello \");\n" +
@@ -259,7 +259,7 @@ public class StdioStreamTests
                     "    w.end();\n" +
                     "    w.end();\n" +
                     "    return r1;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(1, ran);
@@ -281,11 +281,11 @@ public class StdioStreamTests
         {
             File.WriteAllText(data, "piped-file-data-456");
             var image = new WindowsX64CodeGenerator().Compile(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function run() {\n" +
                     $"    fs.createReadStream(\"{data}\").pipe(fs.createWriteStream(\"{output}\"));\n" +
                     "    return 7;\n" +
-                    "}\n")));
+                    "}\n"));
 
             long ran = NativeExecution.Execute<Int64Func, long>(image, "run", f => f());
             Assert.Equal(7, ran);

@@ -37,9 +37,12 @@ public static class ScopeResolver
 
         // Ambient Node.js globals (TR-022): declared in the global scope when the
         // program does not declare them itself (user declarations shadow them).
+        // "fs" is deliberately absent since TR-060: it is a bundled stdlib
+        // module; the linker injects the import for ambient-style bare `fs`
+        // references in driver-compiled programs (ModuleLinker.Visit).
         private static readonly string[] AmbientGlobals =
         [
-            "console", "process", "os", "fs", "path", "Buffer", "Promise", "Object",
+            "console", "process", "os", "path", "Buffer", "Promise", "Object",
             "Error", "TypeError", "RangeError",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "require", "__dirname", "__filename",

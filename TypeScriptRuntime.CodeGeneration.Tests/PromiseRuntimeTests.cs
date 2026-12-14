@@ -10,7 +10,7 @@ public class PromiseRuntimeTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     private static string TempPath(string label) =>
         Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}.txt").Replace('\\', '/');
@@ -74,9 +74,9 @@ public class PromiseRuntimeTests
         try
         {
             byte[] pe = new CompilerDriver().EmitExecutable(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "function cb(d: string) { fs.writeFileSync(\"" + output + "\", d); }\n" +
-                    "Promise.resolve(\"pe-data\").then(cb);\n")),
+                    "Promise.resolve(\"pe-data\").then(cb);\n"),
                 "windows");
 
             RunExecutable(pe);

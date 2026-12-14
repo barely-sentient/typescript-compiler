@@ -698,9 +698,8 @@ public partial class WindowsX64CodeGenerator
             string doneLabel = NewLocalLabel("http-listen-done");
             EmitJmp(doneLabel);
             MarkLocalLabel(errLabel);
-            EmitFsErrorBlock(instruction.Result is { } errResult ? SlotOffset(errResult) : ArrResSlot,
-                promiseMode: false, callbackMode: false,
-                "EADDRINUSE", "listen EADDRINUSE: address already in use");
+            EmitFsErrorObject("EADDRINUSE", "listen EADDRINUSE: address already in use");
+            EmitFsThrowError();
             MarkLocalLabel(doneLabel);
         }
 

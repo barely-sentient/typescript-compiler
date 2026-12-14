@@ -11,7 +11,7 @@ public class GeneratorRuntimeTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     private static string TempPath(string label) =>
         Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}.txt").Replace('\\', '/');

@@ -14,7 +14,7 @@ public class TimerRuntimeTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     private static string TempPath(string label) =>
         Path.Combine(Path.GetTempPath(), $"tsrt-{label}-{Guid.NewGuid():N}.txt").Replace('\\', '/');
@@ -135,7 +135,7 @@ public class TimerRuntimeTests
     public void UncaughtTimerExceptionReportsAndExitsNonzeroInExecutable()
     {
         byte[] pe = new CompilerDriver().EmitExecutable(
-            new IrLoweringPipeline().Lower(AstParser.Parse("setTimeout(() => { throw \"timer-boom\"; }, 1);")),
+            new CompilerDriver().CompileModuleFromText("setTimeout(() => { throw \"timer-boom\"; }, 1);"),
             "windows");
 
         var (stdout, stderr, exitCode) = RunExecutableCapturingBoth(pe);

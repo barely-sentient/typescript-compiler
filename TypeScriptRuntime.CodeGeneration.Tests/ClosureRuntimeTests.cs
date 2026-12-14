@@ -9,7 +9,7 @@ public class ClosureRuntimeTests
 {
     private static MachineCodeImage Compile(string source) =>
         new WindowsX64CodeGenerator().Compile(
-            new IrLoweringPipeline().Lower(AstParser.Parse(source)));
+            new CompilerDriver().CompileModuleFromText(source));
 
     [Fact]
     [SpecificationTest("TR-036-A")]
@@ -40,12 +40,12 @@ public class ClosureRuntimeTests
         try
         {
             byte[] pe = new CompilerDriver().EmitExecutable(
-                new IrLoweringPipeline().Lower(AstParser.Parse(
+                new CompilerDriver().CompileModuleFromText(
                     "let shared = 10;\n" +
                     "function bump() { shared += 5; }\n" +
                     "function read() { return shared; }\n" +
                     "bump();\n" +
-                    "fs.writeFileSync(\"" + output + "\", read() === 15 ? \"fifteen\" : \"other\");\n")),
+                    "fs.writeFileSync(\"" + output + "\", read() === 15 ? \"fifteen\" : \"other\");\n"),
                 "windows");
 
             RunExecutable(pe);
