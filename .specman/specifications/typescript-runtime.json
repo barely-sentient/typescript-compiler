@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 94,
-  "updatedAt": "2026-12-14T15:48:31.8096893+00:00",
+  "revision": 102,
+  "updatedAt": "2026-12-14T18:13:59.3013761+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -28,7 +28,7 @@
       "dotnet-testing",
       "dotnet-operations"
     ],
-    "notes": "Spec in .specman/ is source of truth; amend only via Specman tools. Modules in order: TR-001..005 tokenisation/parsing, TR-006..011 type/IR, TR-012..016 Windows codegen/SDK. Each slice: tagged tests \u002B verify_target gate.\n\nHANDOFF 2026-12-13 (HTTPS slice): TR-056 client complete \u002B green locally, TR-057 server in progress \u00D4\u00C7\u00F6 see the TR-057 description for the exact remaining steps (pump status dispatch/decrypt bodies are placeholders, EmitTlsCreateServer still a stub). Working tree is uncommitted on top of 5e9ab51 and contains the incomplete EmitTlsServerPump skeleton \u00D4\u00C7\u00F6 do not commit until the server slice is finished (or strip the skeleton and checkpoint the client slice). Probes: %TEMP%/opencode/pedebug (in-process VEH) and peprobe (PE) https modes."
+    "notes": "Spec in .specman/ is source of truth; amend only via Specman tools. Each slice: tagged tests ([SpecificationTest] with exact criterion ID) \u002B fresh run_tests \u002B verify_target gate (passed=true, zero regressions) \u002B one git commit; checkpoint commit before starting a new slice when the tree is dirty. Push via normal git push authorized; do NOT invoke GitHub CI/actions via API (user runs workflows). docs/ was deleted intentionally \u00D4\u00C7\u00F6 do not recreate; decisions live in requirement text \u002B in-source comments. Test-server firewall directive: HTTP/HTTPS PE tests share ONE fixed exe path (%TEMP%\\tsrt-http-server.exe) under serialized collection HttpServerSerial and one persisted cert (%TEMP%\\tsrt-https-test.pfx, password testpw) \u00D4\u00C7\u00F6 no unique-path probe exes.\n\nSTATE 2026-12-14: TR-001..065 complete (incl. TR-060 fs minimisation, TR-061 crypto, TR-062 child_process, TR-063 signals, TR-064 dgram, TR-065 dns). Open: TR-066 os, TR-067 stdlib utilities\u002Bpath migration, TR-068 fs.watch, TR-069 http2, TR-070 A/B (image \u003C2MB, codegen \u003C150ms; drain extraction landed, per-function bloat remains). macOS target deferred until after TR-069. Linux (TR-049) is structural-only (no Linux host available).\n\nKNOWN FLAKES / RESIDUALS (see Backlog group):\n- Specman run_tests nondeterministically truncates CodeGeneration.Tests under parallel load; complete runs land on retry. Local serialized dotnet test (serial.runsettings in %TEMP%/opencode) is authoritative for counts when Specman truncates.\n- Full-suite test-host crashes at varying points (pre-existing on clean tree; worsened by stale dotnet build servers and orphaned ping/cmd children \u00D4\u00C7\u00F6 kill stale dotnet/ping/cmd processes, then serialized run passes).\n- Throwing event callbacks can hit the ud2 unhandled-throw trap instead of the invoke-record catch (observed: Buffer.trim() misuse in a data callback). Node would exit nonzero; ours dies abruptly.\n- Latent argv slot-parity bug: adding frame slots re-triggered ProcessArgv PE crashes (root cause unknown); child_process emitters alias existing slots instead of adding new ones. Do not add fixed frame slots casually.\n- Linux structural residuals: child exit codes always 0; getnameinfo returns the IP itself; GetLastError thunk returns ENOENT placeholder (2); getaddrinfo thunk is a single-entry localhost/dotted-quad fake.\n- conhost may hold pipe write ends after child death, so PeekNamedPipe EOF may never fire; child/dgram steps treat exited\u002Bdrained as EOF.\n- String typing weaknesses remain in places (indexOf-result concats, call-result layouts); specific sites fixed via taint propagation \u002B slot-layout clearing \u002B Binary taint guards \u00D4\u00C7\u00F6 watch for regressions when touching Binary.cs/typing pass."
   },
   "nodes": [
     {
@@ -1732,6 +1732,98 @@
       ],
       "id": "grp-2a5949ee",
       "title": "Primitive Minimisation and Expansion"
+    },
+    {
+      "type": "group",
+      "description": "Known flakes, latent compiler bugs, and structural residuals recorded for follow-up. Criteria here have no passing evidence until the underlying issue is fixed with tagged tests; they intentionally remain uncovered. See projectRules notes for the full list.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "Specman run_tests nondeterministically truncates CodeGeneration.Tests under parallel load (complete runs land on retry; local serialized dotnet test is authoritative for counts). Full parallel runs also crash the test host at varying points (pre-existing on clean tree; worsened by stale dotnet build servers and orphaned ping/cmd children \u00D4\u00C7\u00F6 kill stale processes, then a serialized run passes).",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-071-A",
+              "description": "Specman run_tests reliably records complete CodeGeneration.Tests results without truncation"
+            },
+            {
+              "id": "TR-071-B",
+              "description": "Full parallel test runs complete without test-host crashes caused by runner state"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-071",
+          "title": "Test-runner flakes: Specman truncation and test-host crashes"
+        },
+        {
+          "type": "requirement",
+          "description": "A throw inside a drain-invoked callback (timers/nextTick/signals/child/dgram data handlers) can reach the ud2 unhandled-throw trap instead of the invoke-record catch (observed with a Buffer.trim() misuse in a data callback). Node reports the exception and exits nonzero; ours may die abruptly or swallow inconsistently depending on frame layout.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-072-A",
+              "description": "A callback that throws during drain invocation is caught by the invoke record (stderr report in standalone, swallowed in-process) instead of trapping ud2"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-072",
+          "title": "Throwing event callbacks hit ud2 instead of invoke-record catch"
+        },
+        {
+          "type": "requirement",
+          "description": "Adding fixed frame slots (child_process scratch slots) re-triggered ProcessArgv PE crashes (UD2) that the slot-count parity sweep (TR-026) guards against; root cause unknown. Workaround in place: child/dgram emitters alias existing slots with zero net slot growth. Do not add fixed frame slots casually until root-caused.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-073-A",
+              "description": "ProcessArgv PE programs run correctly at every fixed-slot count (sweep 0..16 extra slots) with no UD2 crashes"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-073",
+          "title": "Latent argv slot-parity bug in frame layout"
+        },
+        {
+          "type": "requirement",
+          "description": "Linux target is verified structurally only (no Linux host). Known residuals: child exit codes always 0 (wait4 status discarded), getnameinfo returns the dotted IP instead of a hostname, GetLastError thunk returns ENOENT placeholder (2), getaddrinfo thunk is a single-entry fake (localhost/dotted-quad only), conhost-style pipe EOF relies on exited\u002Bdrained heuristic.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-074-A",
+              "description": "Linux child exit codes propagate through wait4 status"
+            },
+            {
+              "id": "TR-074-B",
+              "description": "Linux reverse lookup resolves hostnames via /etc/hosts or DNS"
+            },
+            {
+              "id": "TR-074-C",
+              "description": "Linux GetLastError returns the real errno from thunks"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-074",
+          "title": "Linux structural residuals"
+        },
+        {
+          "type": "requirement",
+          "description": "Specific sites fixed in TR-062 (LoadMember taint from receiver, slot-layout clearing on layout-less stores, Binary taint guards on string fast paths), but the general class remains: numeric call results (indexOf etc.) can carry string layouts and crash concat fast paths when inlined, and helper-function numeric returns have unreliable static types. Watch for regressions when touching Binary.cs or the typing pass.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-075-A",
+              "description": "Concatenating numeric call results (indexOf, charCodeAt, helper returns) never dereferences the number as a string pointer"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-075",
+          "title": "String typing weaknesses (call-result layouts)"
+        }
+      ],
+      "id": "grp-b52db25e",
+      "title": "Backlog and Known Issues"
+    },
+    {
+      "type": "group",
+      "description": "Known flakes, latent compiler bugs, and structural residuals recorded for follow-up. Criteria here have no passing evidence until the underlying issue is fixed with tagged tests; they intentionally remain uncovered. See projectRules notes for the full list.",
+      "children": [],
+      "id": "grp-7cd3c02f",
+      "title": "Backlog and Known Issues"
     }
   ]
 }
