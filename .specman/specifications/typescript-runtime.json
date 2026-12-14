@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 80,
-  "updatedAt": "2026-12-14T13:48:01.4187581+00:00",
+  "revision": 91,
+  "updatedAt": "2026-12-14T14:25:00.9302494+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1485,6 +1485,232 @@
       ],
       "id": "grp-f7e9e4c2",
       "title": "Node.js HTTP and HTTPS Networking"
+    },
+    {
+      "type": "group",
+      "description": "Shrink the codegen-only surface to raw kernel primitives (like TR-058 did for http): fs logic moves to bundled TypeScript over a small syscall provider, and each remaining Node builtin that genuinely needs kernel objects (processes, signals, watch handles, random source, UDP, ALPN) gets a minimal codegen provider with all logic in stdlib TypeScript. Rule: codegen only where a kernel object has no file/socket equivalent; everything bytes-and-strings is TypeScript.",
+      "children": [
+        {
+          "type": "requirement",
+          "description": "stdlib/fs.ts implements the Node fs surface (sync, callback, fs.promises, createReadStream/createWriteStream, stat objects, error objects with code/path/syscall) over a small codegen fs provider (open/read/write/close/stat/readdir/mkdir/remove plus the shared dyn-stream pump). The per-variant emitters ($nodeFsReadCb, $nodeFsWritePromise, ...) and LowerFs* lowerer special-casing are deleted. Linux uses open/read/write/close/fstat/getdents64/mkdir/unlink/rmdir thunks. Compat contract: the existing fs suites (TR-023, TR-043, TR-044) pass unmodified.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-060-A",
+              "description": "stdlib/fs.ts implements the fs surface and no $nodeFs* per-variant special targets remain in the lowerer or codegen (structural check)"
+            },
+            {
+              "id": "TR-060-B",
+              "description": "Existing fs suites pass unmodified when executed (TR-023 NodeApiTests fs cases, ExpandedFsTests, fs.promises and callback cases): file contents, existsSync booleans and throw/rejection shapes match Node"
+            },
+            {
+              "id": "TR-060-C",
+              "description": "Errors carry code/path/syscall fields and stat results expose isFile()/isDirectory()/isSymbolicLink() plus size when executed"
+            },
+            {
+              "id": "TR-060-D",
+              "description": "A Linux fs program emits the file-syscall thunk set (open/read/write/close/fstat/getdents/mkdir/unlink/rmdir) (structural)"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-060",
+          "title": "fs as bundled TypeScript over a minimal syscall provider"
+        },
+        {
+          "type": "requirement",
+          "description": "The codegen crypto provider exposes randomBytes (BCryptGenRandom on Windows, getrandom syscall thunk on Linux). stdlib/crypto.ts implements createHash (md5/sha1/sha256/sha512), createHmac, pbkdf2/pbkdf2Sync, randomInt, randomUUID, timingSafeEqual and getHashes in pure TypeScript over Buffer. Unsupported APIs (ciphers, key generation, signing) throw naming the API instead of silently succeeding.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-061-A",
+              "description": "randomBytes returns buffers of the requested length, distinct across calls, when executed"
+            },
+            {
+              "id": "TR-061-B",
+              "description": "createHash digests match published known-answer vectors (md5/sha1/sha256/sha512) when executed"
+            },
+            {
+              "id": "TR-061-C",
+              "description": "createHmac and pbkdf2Sync match published known-answer vectors when executed"
+            },
+            {
+              "id": "TR-061-D",
+              "description": "randomUUID returns RFC 4122 v4-shaped identifiers and timingSafeEqual compares correctly when executed"
+            },
+            {
+              "id": "TR-061-E",
+              "description": "Unsupported crypto APIs throw naming the API (executed)"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-061",
+          "title": "crypto module in TypeScript over a random-bytes primitive"
+        },
+        {
+          "type": "requirement",
+          "description": "Codegen provider: CreateProcessW, anonymous pipe stdio handles, epilogue exit polling, kill via TerminateProcess. stdlib/child_process.ts implements spawn, exec, execFile and fork (spawn of own executable), stdio pipe/inherit/ignore, spawn/error/exit/close events and stdout/stderr data events, mapping SIGTERM/SIGKILL onto TerminateProcess. Linux equivalents (posix_spawn/fork\u002Bexec thunks, waitpid polling) behind the same provider shapes.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-062-A",
+              "description": "spawn runs a child, delivers stdout data and fires the exit event with code 0 when executed"
+            },
+            {
+              "id": "TR-062-B",
+              "description": "exec delivers (error, stdout, stderr) to its callback and fails on nonzero child exit when executed"
+            },
+            {
+              "id": "TR-062-C",
+              "description": "stdio:\u0027inherit\u0027 passes child output to the parent stdio and kill() terminates the child (exit event observed) when executed"
+            },
+            {
+              "id": "TR-062-D",
+              "description": "A missing executable surfaces via the error event / exec error instead of crashing the parent when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-062",
+          "title": "child_process over process-creation primitives"
+        },
+        {
+          "type": "requirement",
+          "description": "SetConsoleCtrlHandler (Windows) \u002B epilogue flag check; process.on() registers SIGINT/SIGTERM/SIGBREAK/SIGHUP handlers; process.kill(pid, signal) via OpenProcess/TerminateProcess for self and spawned children. Unsupported signal names throw naming the signal.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-063-A",
+              "description": "A SIGINT handler registered via process.on fires when the process raises SIGINT to itself via process.kill(process.pid, \u0027SIGINT\u0027) when executed"
+            },
+            {
+              "id": "TR-063-B",
+              "description": "Registering an unsupported signal name throws naming the signal when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-063",
+          "title": "Process signal events over a console-control primitive"
+        },
+        {
+          "type": "requirement",
+          "description": "sendto/recvfrom binder additions to the existing net socket provider (Winsock; Linux sendto/recvfrom syscalls). stdlib/dgram.ts implements createSocket (udp4), bind, send (string/Buffer), address(), close(), and message/listening/error events over those primitives.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-064-A",
+              "description": "A UDP datagram round-trips between two sockets on loopback when executed"
+            },
+            {
+              "id": "TR-064-B",
+              "description": "address() reports the bound port after bind and close() stops delivery when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-064",
+          "title": "dgram (UDP) as TypeScript over socket primitives"
+        },
+        {
+          "type": "requirement",
+          "description": "stdlib/dns.ts over the existing getaddrinfo socket primitive (plus getnameinfo for reverse lookups): lookup, resolve/resolve4/resolve6 with family filtering, reverse, getServers (returns configured servers or empty), and pure-TS isIP/isIPv4/isIPv6.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-065-A",
+              "description": "dns.lookup(\u0027localhost\u0027) resolves to a loopback address with family reported when executed"
+            },
+            {
+              "id": "TR-065-B",
+              "description": "dns.resolve4/resolve6 return address arrays for resolvable names and isIP/isIPv4/isIPv6 classify literal IPs correctly when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-065",
+          "title": "dns module in TypeScript over getaddrinfo"
+        },
+        {
+          "type": "requirement",
+          "description": "stdlib logic over process.env plus two binder additions (GetSystemInfo, GlobalMemoryStatusEx; GetTickCount64 already bound): homedir, tmpdir, uptime, cpus, totalmem, freemem, release, loadavg (zeros on Windows, matching Node), networkInterfaces throws naming itself until GetAdaptersAddresses is bound.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-066-A",
+              "description": "os.homedir() and os.tmpdir() return the environment-configured paths when executed"
+            },
+            {
+              "id": "TR-066-B",
+              "description": "os.cpus() returns at least one entry with a model string and os.totalmem() \u003E 0 when executed"
+            },
+            {
+              "id": "TR-066-C",
+              "description": "os.uptime() returns a non-negative number when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-066",
+          "title": "os module expansion in TypeScript"
+        },
+        {
+          "type": "requirement",
+          "description": "Bundled TS with no new codegen: url (URL, URLSearchParams), events (EventEmitter), util (format, promisify, types, basic inspect), querystring, assert, stream base classes (Readable/Writable/Transform/PassThrough \u002B pipe over the dyn-stream shape), readline, and the path module migrated from LowerPathCall into stdlib/path.ts (lowerer special-casing deleted).",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-067-A",
+              "description": "URL parses and serialises http(s) URLs and URLSearchParams round-trips entries when executed"
+            },
+            {
+              "id": "TR-067-B",
+              "description": "EventEmitter emit/on/once deliver in registration order and removeListener stops delivery when executed"
+            },
+            {
+              "id": "TR-067-C",
+              "description": "util.format substitutes %s/%d/%j, util.promisify adapts a callback API to a promise, and querystring parse/stringify round-trip when executed"
+            },
+            {
+              "id": "TR-067-D",
+              "description": "Stream pipe chains data through a Transform to a writable destination when executed"
+            },
+            {
+              "id": "TR-067-E",
+              "description": "path.join/dirname/basename/isAbsolute match Node results for representative inputs via the TS module when executed (TR-024 cases)"
+            },
+            {
+              "id": "TR-067-F",
+              "description": "assert passes silently on success and throws AssertionError on failure when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-067",
+          "title": "Pure-TypeScript stdlib utility modules"
+        },
+        {
+          "type": "requirement",
+          "description": "ReadDirectoryChangesW handle (Windows) polled from the epilogue driver; stdlib/fs.ts watcher surface: \u0027change\u0027 events with eventType change/rename and filename, listener form fs.watch(path, listener), and watcher.close(). Linux inotify deferred \u00D4\u00C7\u00F6 Linux mode emits a clear unsupported diagnostic until implemented.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-068-A",
+              "description": "Creating and modifying a file in a watched directory fires the listener (rename for creation, change for modification) when executed on Windows"
+            },
+            {
+              "id": "TR-068-B",
+              "description": "watcher.close() stops further events when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-068",
+          "title": "fs.watch over a directory-change primitive"
+        },
+        {
+          "type": "requirement",
+          "description": "Negotiate \u0027h2\u0027 via ALPN in the Schannel credential/context (small tls-provider extension). stdlib/http2.ts implements minimal HTTP/2 framing (connection preface, SETTINGS, HEADERS/DATA, stream state) and the Node subset: http2.connect, createSecureServer, session request streams with headers/data/end events. Windows-executed; Linux follows the tls provider diagnostic until libssl exists.",
+          "acceptanceCriteria": [
+            {
+              "id": "TR-069-A",
+              "description": "An http2 client session against the server exchanges a request/response stream over TLS when executed on Windows"
+            },
+            {
+              "id": "TR-069-B",
+              "description": "ALPN negotiation selects h2 with an h2 peer and fails clearly (diagnostic/error event) when the peer offers only http/1.1 when executed"
+            }
+          ],
+          "verificationMode": "automated",
+          "id": "TR-069",
+          "title": "http2 over TLS with ALPN (TypeScript framing)"
+        }
+      ],
+      "id": "grp-2a5949ee",
+      "title": "Primitive Minimisation and Expansion"
     }
   ]
 }
