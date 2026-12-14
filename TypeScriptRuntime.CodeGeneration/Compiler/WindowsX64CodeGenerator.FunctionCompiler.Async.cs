@@ -1482,6 +1482,10 @@ public partial class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rcx, Rax, 176);  // socket list head (layered SDK)
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(sockStepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 168);  // tls socket list head
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(sockStepLabel);
             EmitJmp(doneLabel);
             MarkLocalLabel(timerWorkLabel);
             Emit(0x48, 0x83, 0xEC, 0x20);
@@ -1521,6 +1525,10 @@ public partial class WindowsX64CodeGenerator
             EmitJccNotEqual(sockStepLabel);
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 176);  // client head? (TR-055)
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(sockStepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 168);  // tls socket list head
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(sockStepLabel);
             EmitLeaString(Rax, 0);

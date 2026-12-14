@@ -291,6 +291,16 @@ public partial class WindowsX64CodeGenerator
                 EmitNetConnect(instruction);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeTlsConnect" })
+            {
+                EmitTlsConnect(instruction);
+                return;
+            }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeTlsCreateServer" })
+            {
+                EmitTlsCreateServer(instruction);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeStreamPipeStdout" })
             {
                 EmitStreamPipeStd(instruction, stderr: false);
@@ -1371,6 +1381,38 @@ public partial class WindowsX64CodeGenerator
                             }
                             MarkLocalLabel(missLabel);
                         }
+                        // TlsServer receivers (TR-057): listen/close/address
+                        // reuse the http server emitters (same prop conventions);
+                        // accepted sockets take the Schannel path in SocketStep.
+                        if (!linuxMode && moduleUsesTls)
+                        {
+                            string missLabel = NewLocalLabel("method-tlsserver-miss");
+                            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                            EmitJumpIfNotHeapShaped(missLabel);
+                            EmitRegReg(0x89, Rcx, Rax);
+                            Emit(0x48, 0x83, 0xE1, 0x07); // and rcx, 7
+                            EmitJccLocal(0x5, missLabel);
+                            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                            EmitMovRegImm64(Rdx, TlsServerMagic);
+                            EmitRegReg(0x39, Rcx, Rdx);
+                            EmitJccLocal(0x5, missLabel); // header8 != tls-server magic
+                            if (instruction.MethodName == "listen")
+                            {
+                                EmitHttpListen(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "close")
+                            {
+                                EmitHttpClose(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "address")
+                            {
+                                EmitHttpAddress(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            MarkLocalLabel(missLabel);
+                        }
                         // NetSocket receivers (layered SDK): write/end/on.
                         {
                             string missLabel = NewLocalLabel("method-netsocket-miss");
@@ -1396,6 +1438,37 @@ public partial class WindowsX64CodeGenerator
                             if (instruction.MethodName == "on")
                             {
                                 EmitNetSocketOn(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            MarkLocalLabel(missLabel);
+                        }
+                        // TlsSocket receivers: write/end/on over the WinHTTP
+                        // transport (same surface as net sockets). Emitted
+                        // only for tls-using Windows builds (see Net.cs pump gate).
+                        if (!linuxMode && moduleUsesTls) {
+                            string missLabel = NewLocalLabel("method-tlssocket-miss");
+                            LoadIntOperand(objOperand, Rax, OperationName(instruction));
+                            EmitJumpIfNotHeapShaped(missLabel);
+                            EmitRegReg(0x89, Rcx, Rax);
+                            Emit(0x48, 0x83, 0xE1, 0x07); // and rcx, 7
+                            EmitJccLocal(0x5, missLabel);
+                            EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                            EmitMovRegImm64(Rdx, TlsSocketMagic);
+                            EmitRegReg(0x39, Rcx, Rdx);
+                            EmitJccLocal(0x5, missLabel); // header8 != tls-socket magic
+                            if (instruction.MethodName == "write")
+                            {
+                                EmitTlsSocketWrite(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "end")
+                            {
+                                EmitTlsSocketEnd(instruction, objOperand);
+                                EmitJmp(callDoneLabel);
+                            }
+                            if (instruction.MethodName == "on")
+                            {
+                                EmitTlsSocketOn(instruction, objOperand);
                                 EmitJmp(callDoneLabel);
                             }
                             MarkLocalLabel(missLabel);

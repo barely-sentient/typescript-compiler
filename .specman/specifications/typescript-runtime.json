@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 72,
-  "updatedAt": "2026-12-13T21:26:40.9563649+00:00",
+  "revision": 80,
+  "updatedAt": "2026-12-14T13:48:01.4187581+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -28,7 +28,7 @@
       "dotnet-testing",
       "dotnet-operations"
     ],
-    "notes": "Spec in .specman/ is source of truth; amend only via Specman tools. Modules in order: TR-001..005 tokenisation/parsing, TR-006..011 type/IR, TR-012..016 Windows codegen/SDK. Each slice: tagged tests \u002B verify_target gate."
+    "notes": "Spec in .specman/ is source of truth; amend only via Specman tools. Modules in order: TR-001..005 tokenisation/parsing, TR-006..011 type/IR, TR-012..016 Windows codegen/SDK. Each slice: tagged tests \u002B verify_target gate.\n\nHANDOFF 2026-12-13 (HTTPS slice): TR-056 client complete \u002B green locally, TR-057 server in progress \u00D4\u00C7\u00F6 see the TR-057 description for the exact remaining steps (pump status dispatch/decrypt bodies are placeholders, EmitTlsCreateServer still a stub). Working tree is uncommitted on top of 5e9ab51 and contains the incomplete EmitTlsServerPump skeleton \u00D4\u00C7\u00F6 do not commit until the server slice is finished (or strip the skeleton and checkpoint the client slice). Probes: %TEMP%/opencode/pedebug (in-process VEH) and peprobe (PE) https modes."
   },
   "nodes": [
     {
@@ -1272,7 +1272,7 @@
           ],
           "verificationMode": "automated",
           "id": "TR-050",
-          "title": "http server: createServer, listen, request/response over sockets"
+          "title": "http server: createServer, listen, request/response over sockets [duplicate of TR-054 \u00D4\u00C7\u00F6 superseded]"
         },
         {
           "type": "requirement",
@@ -1301,7 +1301,7 @@
           ],
           "verificationMode": "automated",
           "id": "TR-051",
-          "title": "http client: get/request with streamed response bodies"
+          "title": "http client: get/request with streamed response bodies [duplicate of TR-055 \u00D4\u00C7\u00F6 superseded]"
         },
         {
           "type": "requirement",
@@ -1326,7 +1326,7 @@
           ],
           "verificationMode": "automated",
           "id": "TR-052",
-          "title": "https client via WinHTTP (Windows) and OpenSSL (Linux)"
+          "title": "https client via WinHTTP (Windows) and OpenSSL (Linux) [duplicate of TR-056 \u00D4\u00C7\u00F6 superseded]"
         },
         {
           "type": "requirement",
@@ -1351,7 +1351,7 @@
           ],
           "verificationMode": "automated",
           "id": "TR-053",
-          "title": "https server: TLS termination for createServer"
+          "title": "https server: TLS termination for createServer [duplicate of TR-057 \u00D4\u00C7\u00F6 superseded]"
         },
         {
           "type": "requirement",
@@ -1413,7 +1413,7 @@
         },
         {
           "type": "requirement",
-          "description": "https.get/https.request perform TLS client connections: WinHTTP on Windows (certificate-error tolerance for self-signed development servers via security flags, SNI hostname pass-through) and OpenSSL libssl via dynamic linking on Linux where available, with the same response surface as the http client.",
+          "description": "https.get/https.request perform TLS client connections: WinHTTP on Windows (certificate-error tolerance for self-signed development servers via security flags, SNI hostname pass-through) and OpenSSL libssl via dynamic linking on Linux where available, with the same response surface as the http client.\n\nImplementation status (2026-12-13): COMPLETE on Windows \u00D4\u00C7\u00F6 WinHTTP client (WinHttpOpen/Connect at connect, OpenRequest SECURE-only \u002B WinHttpSetOption(31) ignore-cert bits when rejectUnauthorized=false, SendRequest from buffered head parse, QueryHeaders RAW_HEADERS_CRLF=22 synthesized head, ReadData chunks) verified end-to-end in-process and as PE (200|hello); HttpsClientTests TR-056-A/B/C/D pass via dotnet test. Linux = clear unsupported-target diagnostic (TR-056-C). NOT YET gated/committed: Specman run_tests \u002B verify_target pending, bundled into the single HTTPS slice commit with TR-057 server. Key gotchas recorded in code: slot loads must precede EmitSubRsp (frame-relative offsets), WINHTTP_QUERY_RAW_HEADERS_CRLF=22, https.ts detects rejectUnauthorized by key presence (false reads as 0 like undefined).",
           "acceptanceCriteria": [
             {
               "id": "TR-056-A",
@@ -1438,7 +1438,7 @@
         },
         {
           "type": "requirement",
-          "description": "https.createServer(options, handler) terminates TLS (Schannel on Windows with credential from user PFX/PEM options or an embedded development certificate; OpenSSL on Linux via the dynamic-linking path) and serves the same IncomingMessage/ServerResponse surface over the decrypted stream.",
+          "description": "https.createServer(options, handler) terminates TLS (Schannel on Windows with credential from user PFX options or an embedded development certificate; OpenSSL on Linux via the dynamic-linking path) and serves the same IncomingMessage/ServerResponse surface over the decrypted stream.\n\nUPDATE 2026-12-14 (HTTPS slice complete): stdlib/https.ts createServer(options, handler) normalizes options (pfx as path string or Buffer \u002B passphrase; other keys incl. PEM key/cert throw \u0022Unsupported https option \u0027\u003Ck\u003E\u0027\u0022) and calls tls.createServer(pfx, passphrase, connCb); no pfx = embedded dev certificate (DevCert.b64 embedded resource, PFX password \u0022tsexe-dev\u0022, CN=localhost\u002BSAN, decoded at runtime via CryptStringToBinaryA). Codegen: EmitTlsCreateServer (PFXImportCertStore -\u003E CertEnumCertificatesInStore -\u003E AcquireCredentialsHandleW inbound, JS Error throws on any failure), EmitTlsAcceptSocket, EmitTlsServerPump (Schannel handshake state machine \u002B decrypt loop presenting the net-socket surface to http-shared serveConnection; accepted sockets branch in the tls pump by _fd != 0; server listen reuses EmitHttpListen on blob\u002B160). Key Schannel contracts (probe-verified against .NET SslStreamPal): DecryptMessage layout is DATA \u002B 3xEMPTY and Schannel repopulates the buffers \u00D4\u00C7\u00F6 plaintext is found by scanning for the SECBUFFER_DATA buffer; MessageSeqNo must be 0 for both EncryptMessage and DecryptMessage; cbBuffer fields must be read as dwords. Linux = clear unsupported-target diagnostic (no PT_DYNAMIC/libssl yet). Evidence: HttpsServerTests TR-057-A/B/C/D pass (dev-cert serving, user-PFX thumbprint honour \u002B ENOENT diagnostic, http semantics over TLS, Linux diagnostic); HttpsClientTests TR-056-A/B/C/D pass (WinHTTP client, default validation, SNI \u002B rejectUnauthorized:false, Linux/option diagnostics).",
           "acceptanceCriteria": [
             {
               "id": "TR-057-A",

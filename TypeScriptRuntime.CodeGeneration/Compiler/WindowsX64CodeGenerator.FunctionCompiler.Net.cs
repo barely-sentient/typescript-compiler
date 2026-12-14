@@ -1099,6 +1099,7 @@ public partial class WindowsX64CodeGenerator
             string nextFdLabel = NewLocalLabel("sock-step-nextfd");
             string acceptFoundLabel = NewLocalLabel("sock-step-accept");
             string socketWalkLabel = NewLocalLabel("sock-step-sockwalk");
+            string tlsWalkLabel = NewLocalLabel("sock-step-tlswalk");
             string socketProcessLabel = NewLocalLabel("sock-step-sockproc");
             int fdSetSlot = SlotOffset("$pathBase");       // heap fd_set buffer (640B)
             int countSlot = SlotOffset("$pathTotal");
@@ -1107,7 +1108,6 @@ public partial class WindowsX64CodeGenerator
             int remainSlot = SlotOffset("$fsSize");
             int matchCursorSlot = ArrTmp2Slot;
             int fdSlot = SlotOffset("$concatL");
-
             EmitNetDeliverPending();
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 160);
@@ -1115,6 +1115,10 @@ public partial class WindowsX64CodeGenerator
             EmitJccLocal(0x5, haveWorkLabel);        // jne haveWork
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 176);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x5, haveWorkLabel);        // jne haveWork
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 168);    // tls socket list head
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccLocal(0x4, noWorkLabel);          // je noWork
             EmitJmp(haveWorkLabel);
@@ -1176,7 +1180,7 @@ public partial class WindowsX64CodeGenerator
             MarkLocalLabel(swalkLoopLabel);
             EmitMovRegFromMem(Rax, cursorSlot);
             EmitRegReg(0x85, Rax, Rax);
-            EmitJccLocal(0x4, builtLabel);           // je built
+            EmitJccLocal(0x4, tlsWalkLabel);         // je tlsWalk (net walk exhausted)
             EmitMovRegFromMem(Rax, cursorSlot);
             EmitMovRegFromMemDisp(Rax, Rax, 16);     // obj
             EmitMovMemFromReg(SlotOffset("$concatR"), Rax);
@@ -1210,6 +1214,44 @@ public partial class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rax, Rax, 24);     // next node
             EmitMovMemFromReg(cursorSlot, Rax);
             EmitJmp(swalkLoopLabel);
+            // TLS walk: server-side tls sockets (blob+168) with raw fds.
+            MarkLocalLabel(tlsWalkLabel);
+            if (!linuxMode && moduleUsesTls)
+            {
+                string twLoop = NewLocalLabel("sock-step-twloop");
+                string twNext = NewLocalLabel("sock-step-twnext");
+                EmitLeaString(Rax, 0);
+                EmitMovRegFromMemDisp(Rcx, Rax, 168);
+                EmitMovMemFromReg(cursorSlot, Rcx);
+                MarkLocalLabel(twLoop);
+                EmitMovRegFromMem(Rax, cursorSlot);
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, builtLabel);       // je built
+                EmitMovRegFromMem(Rax, cursorSlot);
+                EmitMovRegFromMemDisp(Rax, Rax, 16); // obj
+                EmitMovMemFromReg(SlotOffset("$concatR"), Rax);
+                EmitStreamLoadProp(SlotOffset("$concatR"), "_fd", SlotOffset("$fsSize"));
+                EmitMovRegFromMem(Rax, SlotOffset("$fsSize"));
+                EmitRegReg(0x85, Rax, Rax);
+                EmitJccLocal(0x4, twNext);           // je next (client socket, no fd)
+                EmitMovRegFromMem(Rax, countSlot);
+                Emit(0x48, 0x83, 0xF8, 0x40);        // cmp rax, 64
+                EmitJccLocal(0x3, builtLabel);       // jae built (fd_set full)
+                EmitMovRegFromMem(Rax, fdSetSlot);
+                Emit(0x48, 0x83, 0xC0, 0x08);
+                EmitMovRegFromMem(Rcx, countSlot);
+                EmitRegReg(0x01, Rax, Rcx);
+                EmitMovRegFromMem(Rcx, SlotOffset("$fsSize"));
+                Emit(0x48, 0x89, 0x08);              // mov [rax], rcx
+                EmitMovRegFromMem(Rax, countSlot);
+                Emit(0x48, 0x83, 0xC0, 0x01);
+                EmitMovMemFromReg(countSlot, Rax);
+                MarkLocalLabel(twNext);
+                EmitMovRegFromMem(Rax, cursorSlot);
+                EmitMovRegFromMemDisp(Rax, Rax, 24);
+                EmitMovMemFromReg(cursorSlot, Rax);
+                EmitJmp(twLoop);
+            }
             MarkLocalLabel(builtLabel);
             // store count dword at fd_set+0 (buffer MEMORY, not the slot holding its ptr)
             EmitMovRegFromMem(Rax, countSlot);
@@ -1258,6 +1300,12 @@ public partial class WindowsX64CodeGenerator
             EmitRegReg(0x89, Rax, Rcx);
             EmitMovMemFromReg(SlotOffset("$concatR"), Rax);
             MarkLocalLabel(timeoutPtrLabel);
+            // TLS-only programs have no fds to wait on: select with an empty
+            // fd_set and NULL timeout would block forever (tls pumping is
+            // synchronous WinHTTP, driven below at socketProcessLabel).
+            EmitMovRegFromMem(Rax, countSlot);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x4, socketProcessLabel);   // je socketProcess (no fds)
             // select(0, fdset, NULL, NULL, timeoutPtr)
             EmitXor32(Rcx);
             EmitMovRegFromMem(Rdx, fdSetSlot);
@@ -1327,6 +1375,19 @@ public partial class WindowsX64CodeGenerator
             EmitCmpRegImm8ForHttp(Rax, 0);
             EmitJccLocal(0xC, timeoutDoneLabel);     // jl timeoutDone
             // server = [matchNode+16] is in $concatR already (from match loop).
+            if (!linuxMode && moduleUsesTls)
+            {
+                // TlsServer receivers: Schannel accept instead of net socket.
+                string netPath = NewLocalLabel("sock-accept-netpath");
+                EmitMovRegFromMem(Rax, SlotOffset("$concatR"));
+                EmitMovRegFromMemDisp(Rcx, Rax, 8);
+                EmitMovRegImm64(Rdx, TlsServerMagic);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, netPath);            // jne net path
+                EmitTlsAcceptSocket(SlotOffset("$concatR"), SlotOffset("$fsHandle"), SlotOffset("$strArg"));
+                EmitJmp(socketProcessLabel);
+                MarkLocalLabel(netPath);
+            }
             {
                 int sockObjSlot = SlotOffset("$strArg");
                 int serverSlot2 = SlotOffset("$concatR");
@@ -1344,6 +1405,11 @@ public partial class WindowsX64CodeGenerator
                 MarkLocalLabel(skipConn);
             }
             MarkLocalLabel(socketProcessLabel);
+            // EmitNetProcessSockets ends in an unconditional jump back to
+            // the drain loop, so the tls pump must run before it. The pump
+            // is emitted only for tls-using Windows builds (its WinHTTP
+            // binder calls must not leak Linux thunks or PE imports).
+            if (!linuxMode && moduleUsesTls) EmitTlsProcessSockets();
             EmitNetProcessSockets(fdSetSlot, loopLabel);
             MarkLocalLabel(timeoutDoneLabel);
             EmitJmp(loopLabel);

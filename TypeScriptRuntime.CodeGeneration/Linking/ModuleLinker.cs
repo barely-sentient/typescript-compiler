@@ -109,6 +109,21 @@ public static class ModuleLinker
                     }
                     continue;
                 }
+                // Stdlib-internal relative imports (http.ts importing
+                // ./http-shared.ts, https.ts likewise): resolved inside the
+                // embedded stdlib, keyed by base name without extension.
+                if (full.StartsWith("<stdlib:", StringComparison.Ordinal) && IsRelativeSpecifier(specifier))
+                {
+                    string sharedName = Path.GetFileNameWithoutExtension(specifier);
+                    if (StdlibSources.TryGetSource(sharedName, out string? sharedSource))
+                    {
+                        string pseudo = $"<stdlib:{sharedName}>";
+                        if (statement is ImportDeclarationNode sharedImport)
+                            module.Imports.Add((sharedImport, pseudo));
+                        Visit(pseudo, sharedSource);
+                        continue;
+                    }
+                }
                 string resolved = ResolveSibling(full, specifier);
                 if (statement is ImportDeclarationNode importDecl)
                     module.Imports.Add((importDecl, resolved));

@@ -95,6 +95,27 @@ public sealed class SdkExternBinder
         ["WinHttpQueryHeaders"] = ("winhttp.dll", "WinHttpQueryHeaders"),
         ["WinHttpCrackUrl"] = ("winhttp.dll", "WinHttpCrackUrl"),
         ["WinHttpSetTimeouts"] = ("winhttp.dll", "WinHttpSetTimeouts"),
+        ["WinHttpQueryDataAvailable"] = ("winhttp.dll", "WinHttpQueryDataAvailable"),
+        ["WinHttpSetOption"] = ("winhttp.dll", "WinHttpSetOption"),
+        ["GetLastError"] = ("kernel32.dll", "GetLastError"),
+        // Schannel (TR-057): TLS server termination (credentials, handshake,
+        // record encrypt/decrypt) behind the tls provider.
+        ["AcquireCredentialsHandleW"] = ("secur32.dll", "AcquireCredentialsHandleW"),
+        ["FreeCredentialsHandle"] = ("secur32.dll", "FreeCredentialsHandle"),
+        ["AcceptSecurityContext"] = ("secur32.dll", "AcceptSecurityContext"),
+        ["DeleteSecurityContext"] = ("secur32.dll", "DeleteSecurityContext"),
+        ["EncryptMessage"] = ("secur32.dll", "EncryptMessage"),
+        ["DecryptMessage"] = ("secur32.dll", "DecryptMessage"),
+        ["QueryContextAttributesW"] = ("secur32.dll", "QueryContextAttributesW"),
+        ["ioctlsocket"] = ("ws2_32.dll", "ioctlsocket"),
+        // CryptoAPI certificate handling for PFX credentials (TR-057-B).
+        ["PFXImportCertStore"] = ("crypt32.dll", "PFXImportCertStore"),
+        ["CertEnumCertificatesInStore"] = ("crypt32.dll", "CertEnumCertificatesInStore"),
+        ["CertDuplicateCertificateContext"] = ("crypt32.dll", "CertDuplicateCertificateContext"),
+        ["CertFreeCertificateContext"] = ("crypt32.dll", "CertFreeCertificateContext"),
+        ["CertCloseStore"] = ("crypt32.dll", "CertCloseStore"),
+        ["CryptStringToBinaryW"] = ("crypt32.dll", "CryptStringToBinaryW"),
+        ["CryptStringToBinaryA"] = ("crypt32.dll", "CryptStringToBinaryA"),
     };
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;

@@ -194,8 +194,13 @@ public sealed partial class WindowsX64CodeGenerator
             .SelectMany(f => f.AllInstructions)
             .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" });
         // HTTP servers/clients (TR-054/TR-055) and net (layered SDK) keep the
-        // epilogue alive on sockets.
-        bool moduleUsesHttpServer = module.Functions
+        // epilogue alive on sockets. TLS (TR-056/057) additionally gates the
+        // WinHTTP/Schannel pump emission: its binder calls must not leak
+        // thunks/imports into programs (or Linux builds) that never use tls.
+        bool moduleUsesTls = module.Functions
+            .SelectMany(f => f.AllInstructions)
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeTlsConnect" or "$nodeTlsCreateServer" });
+        bool moduleUsesHttpServer = moduleUsesTls || module.Functions
             .SelectMany(f => f.AllInstructions)
             .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeNetCreateServer" or "$nodeNetConnect" });
         // Canonical heap-environment field list (TR-036): every captured/global
@@ -245,7 +250,7 @@ public sealed partial class WindowsX64CodeGenerator
         var signatureByFunction = new Dictionary<string, (bool ExpectsThisParam, bool ExpectsThisAny, NumType[] Classes, bool ReturnsFloat)>(StringComparer.Ordinal);
         var compilers = module.Functions.Select(function => new FunctionCompiler(
             function, returnTypes, externBindings, _importExternCalls, _linuxMode, _binder, classLayouts,
-            thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers || moduleUsesHttpServer, moduleUsesTimers || moduleUsesHttpServer, envFields, envValueTypes, protoSlotByClass,
+            thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers || moduleUsesHttpServer, moduleUsesTimers || moduleUsesHttpServer, moduleUsesTls, envFields, envValueTypes, protoSlotByClass,
             envFieldLayouts, stringReturningFunctions, signatureByFunction)).ToList();
         foreach (var analysing in compilers) analysing.AnalyseLayouts();
         for (int fi = 0; fi < compilers.Count; fi++)
@@ -471,6 +476,7 @@ public sealed partial class WindowsX64CodeGenerator
             if (target.StartsWith("$nodeBuffer", StringComparison.Ordinal)) { Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("VirtualAlloc"); continue; } // Buffer conversions (TR-043)
             if (target == "$nodeObjectKeys") { Bind("VirtualAlloc"); continue; } // Object.keys enumeration (residual cleanup)
             if (target is "$nodeNetCreateServer" or "$nodeNetConnect") { Bind("VirtualAlloc"); Bind("WideCharToMultiByte"); Bind("WSAStartup"); Bind("socket"); Bind("bind"); Bind("listen"); Bind("accept"); Bind("connect"); Bind("getaddrinfo"); Bind("freeaddrinfo"); Bind("send"); Bind("recv"); Bind("select"); Bind("closesocket"); Bind("setsockopt"); Bind("getsockname"); Bind("inet_addr"); Bind("inet_ntop"); continue; } // net primitives (layered SDK)
+            if (target is "$nodeTlsConnect" or "$nodeTlsCreateServer") { Bind("VirtualAlloc"); Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("WinHttpOpen"); Bind("WinHttpConnect"); Bind("WinHttpOpenRequest"); Bind("WinHttpSendRequest"); Bind("WinHttpReceiveResponse"); Bind("WinHttpReadData"); Bind("WinHttpQueryHeaders"); Bind("WinHttpQueryDataAvailable"); Bind("WinHttpCloseHandle"); Bind("WinHttpSetOption"); Bind("AcquireCredentialsHandleW"); Bind("FreeCredentialsHandle"); Bind("AcceptSecurityContext"); Bind("DeleteSecurityContext"); Bind("EncryptMessage"); Bind("DecryptMessage"); Bind("QueryContextAttributesW"); Bind("PFXImportCertStore"); Bind("CertEnumCertificatesInStore"); Bind("CertDuplicateCertificateContext"); Bind("CertFreeCertificateContext"); Bind("CertCloseStore"); Bind("CryptStringToBinaryW"); Bind("CryptStringToBinaryA"); Bind("ioctlsocket"); Bind("CreateFileW"); Bind("GetFileSizeEx"); Bind("ReadFile"); Bind("CloseHandle"); continue; } // tls transport (layered SDK)
             if (target is "$nodeStreamPipeStdout" or "$nodeStreamPipeStderr") { Bind("GetStdHandle"); Bind("WriteFile"); Bind("CreateFileW"); Bind("GetFileSizeEx"); Bind("ReadFile"); Bind("CloseHandle"); Bind("VirtualAlloc"); Bind("MultiByteToWideChar"); continue; } // stream pipe to stdio (P3.11)
             if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
@@ -644,6 +650,7 @@ public sealed partial class WindowsX64CodeGenerator
         Func<string, int> internStringBlob,
         bool emitMicrotaskDrain,
         bool emitEventLoop,
+        bool moduleUsesTls,
         IReadOnlyList<string> envFields,
         IReadOnlyDictionary<string, NumType> envValueTypes,
         IReadOnlyDictionary<string, string> protoSlotByClass,

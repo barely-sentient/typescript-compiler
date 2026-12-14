@@ -141,10 +141,11 @@ internal sealed class AstLowerer
             if (statement is not ImportDeclarationNode import || import.IsTypeOnly) continue;
             string module = UnquoteModuleSpecifier(import.ModuleSpecifier.Text);
             if (module.StartsWith("node:", StringComparison.Ordinal)) module = module[5..];
-            // "http" is deliberately absent: it is a bundled SDK module
-            // (layered SDK, TR-058) resolved by the linker, not a lowering
-            // special case. "https" stays until its SDK module lands.
-            if (module is not ("fs" or "os" or "path" or "process" or "console" or "https" or "net")) continue;
+            // "http"/"https" are deliberately absent: they are bundled SDK
+            // modules (layered SDK, TR-058/TR-056) resolved by the linker,
+            // not lowering special cases. "tls" is a codegen provider like
+            // "net" (WinHTTP/Schannel primitives behind stdlib/https.ts).
+            if (module is not ("fs" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5644,6 +5645,8 @@ internal sealed class AstLowerer
                 return LowerConsoleLogCall(call, stderr: true);
             if (BuiltinModuleOf(oid) == "net" && NetMethods.TryGetValue(prop, out var netLower))
                 return netLower(this, call);
+            if (BuiltinModuleOf(oid) == "tls" && TlsMethods.TryGetValue(prop, out var tlsLower))
+                return tlsLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6040,10 +6043,43 @@ internal sealed class AstLowerer
             call.Arguments.Select(a => LowerExpression(a)).ToArray());
     }
 
+    /// <summary>tls provider (layered SDK composition root entry):
+    /// method name → lowering, shared by member and named-import paths.
+    /// The surface is byte-stream shaped like <see cref="NetMethods"/> so
+    /// stdlib/http-shared.ts can compose over either transport.</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> TlsMethods = new()
+    {
+        ["connect"] = static (self, call) => self.LowerTlsConnect(call),
+        ["createServer"] = static (self, call) => self.LowerTlsCreateServer(call),
+    };
+
+    /// <summary>tls.connect(host, port, serverName, rejectUnauthorized):
+    /// opens a WinHTTP TLS socket (Windows); Linux mode fails in codegen
+    /// with a clear unsupported-target diagnostic (TR-056-C).</summary>
+    private IrOperand LowerTlsConnect(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 4, 4, "tls.connect");
+        return EmitFsSpecialCall("$nodeTlsConnect",
+            call.Arguments.Select(a => LowerExpression(a)).ToArray());
+    }
+
+    /// <summary>tls.createServer(pfx, passphrase, connectionListener):
+    /// Schannel listener (PFX bytes/path or null for the embedded
+    /// development certificate) whose accepted sockets present the
+    /// net-socket surface decrypted (TR-057).</summary>
+    private IrOperand LowerTlsCreateServer(CallExpressionNode call)
+    {
+        RequireArgumentCount(call, 3, 3, "tls.createServer");
+        return EmitFsSpecialCall("$nodeTlsCreateServer",
+            call.Arguments.Select(a => LowerExpression(a)).ToArray());
+    }
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
     {
         if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
             return netLower(this, call);
+        if (module == "tls" && TlsMethods.TryGetValue(imported, out var tlsLower))
+            return tlsLower(this, call);
         return (module, imported) switch
         {
         ("fs", _) => LowerFsCall(call, imported),

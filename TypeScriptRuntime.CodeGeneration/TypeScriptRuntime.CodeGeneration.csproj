@@ -10,6 +10,15 @@
        add one item per stdlib module. -->
   <ItemGroup>
     <EmbeddedResource Include="..\stdlib\http.ts" LogicalName="stdlib/http.ts" />
+    <EmbeddedResource Include="..\stdlib\http-shared.ts" LogicalName="stdlib/http-shared.ts" />
+    <EmbeddedResource Include="..\stdlib\https.ts" LogicalName="stdlib/https.ts" />
+  </ItemGroup>
+
+  <!-- Embedded development certificate (TR-057): PFX (password "tsexe-dev",
+       CN=localhost + SAN, self-signed CA) base64-encoded; used when an
+       https.createServer call supplies no pfx option. -->
+  <ItemGroup>
+    <EmbeddedResource Include="DevCert.b64" LogicalName="devcert.b64" />
   </ItemGroup>
 
   <PropertyGroup>

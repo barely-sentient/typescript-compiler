@@ -602,6 +602,16 @@ public partial class WindowsX64CodeGenerator
                 EmitRegReg(0x89, Rcx, Rax);                // mov rcx, rax (alignment: -1-sized values)
                 Emit(0x48, 0x83, 0xE1, 0x07);                  // and rcx, 7
                 EmitJccLocal(0x5, notGetterLabel);           // jne notGetter
+                // Wrapper-shape check first: tag@32 is only meaningful on a
+                // 3-field layout wrapper {code,env,tag} (header 3,3); on a
+                // 32-byte dyn object [32] is the next bump allocation.
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);        // header[0] == 3
+                EmitMovRegImm64(Rdx, 3);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notGetterLabel);                // jne notWrapper
+                EmitMovRegFromMemDisp(Rcx, Rax, 8);        // header[8] == 3
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notGetterLabel);                // jne notWrapper
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
                 EmitMovRegImm64(Rdx, 5);
                 EmitRegReg(0x39, Rcx, Rdx);
@@ -716,6 +726,16 @@ public partial class WindowsX64CodeGenerator
                 EmitRegReg(0x89, Rcx, Rax);                // mov rcx, rax (alignment: -1-sized values)
                 Emit(0x48, 0x83, 0xE1, 0x07);                  // and rcx, 7
                 EmitJccLocal(0x5, noSetterLabel);            // jne noSetter
+                // Wrapper-shape check first: tag@32 is only meaningful on a
+                // 3-field layout wrapper {code,env,tag} (header 3,3); on a
+                // 32-byte dyn object [32] is the next bump allocation.
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);        // header[0] == 3
+                EmitMovRegImm64(Rdx, 3);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, noSetterLabel);                // jne notWrapper
+                EmitMovRegFromMemDisp(Rcx, Rax, 8);        // header[8] == 3
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, noSetterLabel);                // jne notWrapper
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
                 EmitMovRegImm64(Rdx, 6);
                 EmitRegReg(0x39, Rcx, Rdx);
@@ -870,6 +890,16 @@ public partial class WindowsX64CodeGenerator
                 EmitRegReg(0x89, Rcx, Rax);                // mov rcx, rax (alignment: -1-sized values)
                 Emit(0x48, 0x83, 0xE1, 0x07);                  // and rcx, 7
                 EmitJccLocal(0x5, notGetterLabel2);          // jne notGetter
+                // Wrapper-shape check first: tag@32 is only meaningful on a
+                // 3-field layout wrapper {code,env,tag} (header 3,3); on a
+                // 32-byte dyn object [32] is the next bump allocation.
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);        // header[0] == 3
+                EmitMovRegImm64(Rdx, 3);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notGetterLabel2);                // jne notWrapper
+                EmitMovRegFromMemDisp(Rcx, Rax, 8);        // header[8] == 3
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, notGetterLabel2);                // jne notWrapper
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);       // wrapper tag field
                 EmitMovRegImm64(Rdx, 5);
                 EmitRegReg(0x39, Rcx, Rdx);
@@ -1011,6 +1041,16 @@ public partial class WindowsX64CodeGenerator
                 EmitRegReg(0x89, Rcx, Rax);                  // mov rcx, rax (alignment: -1-sized values)
                 Emit(0x48, 0x83, 0xE1, 0x07);                // and rcx, 7
                 EmitJccLocal(0x5, noSetterLabel);            // jne noSetter
+                // Wrapper-shape check first: tag@32 is only meaningful on a
+                // 3-field layout wrapper {code,env,tag} (header 3,3); on a
+                // 32-byte dyn object [32] is the next bump allocation.
+                EmitMovRegFromMemDisp(Rcx, Rax, 0);        // header[0] == 3
+                EmitMovRegImm64(Rdx, 3);
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, noSetterLabel);                // jne notWrapper
+                EmitMovRegFromMemDisp(Rcx, Rax, 8);        // header[8] == 3
+                EmitRegReg(0x39, Rcx, Rdx);
+                EmitJccLocal(0x5, noSetterLabel);                // jne notWrapper
                 EmitMovRegFromMemDisp(Rcx, Rax, 32);         // wrapper tag field
                 EmitMovRegImm64(Rdx, 6);
                 EmitRegReg(0x39, Rcx, Rdx);
