@@ -203,6 +203,16 @@ public sealed partial class WindowsX64CodeGenerator
         bool moduleUsesHttpServer = moduleUsesTls || module.Functions
             .SelectMany(f => f.AllInstructions)
             .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeNetCreateServer" or "$nodeNetConnect" });
+        // TR-070: drain bodies are emitted once as shared synthetic
+        // functions instead of inline per-function epilogue copies
+        // (linked images were ~8MB at ~26-61KB of drain per function).
+        bool emitMicrotaskDrain = moduleUsesPromises || moduleUsesTimers || moduleUsesHttpServer;
+        bool emitEventLoop = moduleUsesTimers || moduleUsesHttpServer;
+        var functions = module.Functions.ToList();
+        if (emitEventLoop)
+            functions.Add(new IrFunction("$drainEventLoop", [], null, [new IrBasicBlock("entry", [])]));
+        else if (emitMicrotaskDrain)
+            functions.Add(new IrFunction("$drainMicrotasks", [], null, [new IrBasicBlock("entry", [])]));
         // Canonical heap-environment field list (TR-036): every captured/global
         // slot name appearing in member accesses or env allocations, sorted.
         var envFieldSet = new SortedSet<string>(StringComparer.Ordinal);
@@ -248,14 +258,14 @@ public sealed partial class WindowsX64CodeGenerator
         // sites (residual cleanup P1.2): filled after analysis from each
         // function's inferred slot types.
         var signatureByFunction = new Dictionary<string, (bool ExpectsThisParam, bool ExpectsThisAny, NumType[] Classes, bool ReturnsFloat)>(StringComparer.Ordinal);
-        var compilers = module.Functions.Select(function => new FunctionCompiler(
+        var compilers = functions.Select(function => new FunctionCompiler(
             function, returnTypes, externBindings, _importExternCalls, _linuxMode, _binder, classLayouts,
-            thisLayoutsByFunction, InternString, moduleUsesPromises || moduleUsesTimers || moduleUsesHttpServer, moduleUsesTimers || moduleUsesHttpServer, moduleUsesTls, envFields, envValueTypes, protoSlotByClass,
+            thisLayoutsByFunction, InternString, emitMicrotaskDrain, emitEventLoop, moduleUsesTls, envFields, envValueTypes, protoSlotByClass,
             envFieldLayouts, stringReturningFunctions, signatureByFunction)).ToList();
         foreach (var analysing in compilers) analysing.AnalyseLayouts();
         for (int fi = 0; fi < compilers.Count; fi++)
         {
-            IrFunction fn = module.Functions[fi];
+            IrFunction fn = functions[fi];
             var classes = fn.Parameters
                 .Select(p => compilers[fi].SlotTypesSnapshot.TryGetValue(p.Slot, out var t) ? t : TypeOfRuntime(p.Type))
                 .ToArray();
@@ -271,7 +281,7 @@ public sealed partial class WindowsX64CodeGenerator
         for (int fi = 0; fi < compilers.Count; fi++)
         {
             var compiler = compilers[fi];
-            var function = module.Functions[fi];
+            var function = functions[fi];
             if (function.ReturnType is PrimitiveRuntimeType { PrimitiveKind: PrimitiveKind.String })
             {
                 stringReturningFunctions.Add(function.Name);
@@ -331,7 +341,7 @@ public sealed partial class WindowsX64CodeGenerator
                 for (int fi = 0; fi < compilers.Count; fi++)
                 {
                     var compiler = compilers[fi];
-                    foreach (IrInstruction instruction in module.Functions[fi].AllInstructions)
+                    foreach (IrInstruction instruction in functions[fi].AllInstructions)
                     {
                         if (instruction.Opcode == IrOpcode.StoreMember && instruction.Name == "value"
                             && instruction.Left is { Kind: IrOperandKind.Register, Name: { } cellReg }
@@ -353,7 +363,7 @@ public sealed partial class WindowsX64CodeGenerator
         {
             var compiler = compilers[fi];
             byte[] bytes = compiler.Compile(out var calls);
-            offsets[module.Functions[fi].Name] = total;
+            offsets[functions[fi].Name] = total;
             compiled.Add((bytes, calls, compiler.StringFixups));
             foreach (ExternCallSite site in compiler.ExternCallSites)
                 externCallSites.Add(new ExternCallSite(site.ExternName, site.DispOffset + total));
@@ -738,6 +748,16 @@ public sealed partial class WindowsX64CodeGenerator
             InferTypes();
             EmitPrologue();
             EmitParameterStores();
+            // TR-070: shared drain bodies (synthetic functions with no IR).
+            if (function.Name is "$drainEventLoop" or "$drainMicrotasks")
+            {
+                if (function.Name == "$drainEventLoop") EmitDrainEventLoop();
+                else EmitDrainMicrotasks();
+                Emit(0xC9, 0xC3); // leave; ret (depth/draining owned by caller epilogue)
+                PatchBlockFixups();
+                calls = _callFixups;
+                return _code.ToArray();
+            }
             foreach (IrBasicBlock block in function.Blocks)
             {
                 _blockOffsets[block.Label] = _code.Count;
@@ -1600,7 +1620,9 @@ public sealed partial class WindowsX64CodeGenerator
             if (_slotOffsets.TryGetValue("$this", out int thisSlot)
                 && function.Parameters.All(p => p.Slot != "$this"))
                 EmitMovMemFromReg(thisSlot, Rcx);
-            if (emitMicrotaskDrain)
+            // Shared drain functions (TR-070) are entered from an epilogue
+            // that already decremented depth and set draining: no inc here.
+            if (emitMicrotaskDrain && function.Name is not ("$drainEventLoop" or "$drainMicrotasks"))
             {
                 EmitLeaString(Rax, 0);
                 Emit(0x48, 0xFF, 0x40, 0x20);  // inc qword [rax+32] (blob.depth++, TR-033)
@@ -1630,8 +1652,8 @@ public sealed partial class WindowsX64CodeGenerator
             Emit(0x48, 0x83, 0x78, 0x28, 0x00);      // cmp qword [rax+40], 0 (draining)
             EmitJccNotEqual(skipLabel);
             Emit(0x48, 0xC7, 0x40, 0x28); EmitInt32(1); // draining = 1
-            if (emitEventLoop) EmitDrainEventLoop();
-            else EmitDrainMicrotasks();
+            if (emitEventLoop) EmitCallSharedDrain("$drainEventLoop");
+            else EmitCallSharedDrain("$drainMicrotasks");
             EmitReportUnhandledRejections();
             EmitLeaString(Rax, 0);
             Emit(0x48, 0xC7, 0x40, 0x28); EmitInt32(0); // draining = 0

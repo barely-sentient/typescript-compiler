@@ -525,7 +525,7 @@ public partial class WindowsX64CodeGenerator
             EmitJccLocal(0x5, drainMtLabel);           // jne drainMt
             if (emitEventLoop)
             {
-                EmitDrainEventLoop();
+                EmitCallSharedDrain("$drainEventLoop");
                 LoadIntOperand(operand, Rax, OperationName(instruction));
                 EmitMovRegFromMemDisp(Rcx, Rax, 16);   // state
                 EmitRegReg(0x85, Rcx, Rcx);
@@ -534,7 +534,7 @@ public partial class WindowsX64CodeGenerator
             else EmitJmp(trapLabel);
             EmitJmp(loopLabel);
             MarkLocalLabel(drainMtLabel);
-            EmitDrainMicrotasks();
+            EmitCallSharedDrain("$drainMicrotasks");
             EmitJmp(loopLabel);
 
             MarkLocalLabel(fulfilledLabel);

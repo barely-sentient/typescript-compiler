@@ -3,8 +3,8 @@
   "id": "typescript-runtime",
   "title": "TypeScript Runtime",
   "description": "",
-  "revision": 93,
-  "updatedAt": "2026-12-14T15:36:54.346455+00:00",
+  "revision": 94,
+  "updatedAt": "2026-12-14T15:48:31.8096893+00:00",
   "projectRules": {
     "runtimes": [
       ".NET 10 (SDK 10.0.302)",
@@ -1710,7 +1710,7 @@
         },
         {
           "type": "requirement",
-          "description": "EmitDrainMicrotasks/EmitDrainEventLoop bodies are currently inlined into every function epilogue in promise/timer modules (~26KB microtask / ~61KB event-loop copies per function; linked http\u002Bfs images ~8MB, codegen ~380ms per program). Under Specman\u0027s parallel runner this truncates CodeGeneration.Tests evidence nondeterministically (partial runs recorded as passed). Emit each drain body once as a shared synthetic function per module program; epilogues keep their depth/draining guards and CALL the shared body. Semantics identical (blob-resident queues); only emission changes. Follow-up to TR-060; unblocks reliable Specman gates for all linked-module slices.",
+          "description": "EmitDrainMicrotasks/EmitDrainEventLoop bodies are currently inlined into every function epilogue in promise/timer modules (~26KB microtask / ~61KB event-loop copies per function; linked http\u002Bfs images ~8MB, codegen ~380ms per program). Under Specman\u0027s parallel runner this truncates CodeGeneration.Tests evidence nondeterministically (partial runs recorded as passed). Emit each drain body once as a shared synthetic function per module program; epilogues keep their depth/draining guards and CALL the shared body. Semantics identical (blob-resident queues); only emission changes. Follow-up to TR-060; unblocks reliable Specman gates for all linked-module slices.\n\nUPDATE 2026-12-14 (extraction landed, criteria A/B still open): drain bodies now emitted once as $drainMicrotasks/$drainEventLoop synthetic functions; epilogues and await sites call them (shared EmitCallSharedDrain). Measured: fs-linked image 8.44MB -\u003E 6.11MB, http-linked 8.1MB -\u003E 3.1MB, drain copies gone (26KB/61KB once). Semantics verified: full suite 423/423 zero regressions. Criteria A/B NOT yet met: remaining ~75KB/function is linked-mode per-function overhead (env/handler emission, also present in pre-TR-070 http images) \u00D4\u00C7\u00F6 needs its own investigation; codegen ~340ms (was ~380ms). Gate stays open until A/B pass.",
           "acceptanceCriteria": [
             {
               "id": "TR-070-A",

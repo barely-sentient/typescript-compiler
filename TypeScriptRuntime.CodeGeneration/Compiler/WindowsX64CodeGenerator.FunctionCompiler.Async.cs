@@ -1072,7 +1072,20 @@ public partial class WindowsX64CodeGenerator
             MarkLocalLabel(doneLabel);
         }
 
-        /// <summary>Drain the microtask queue until empty (called from the epilogue).</summary>
+        /// <summary>Call a shared drain function (TR-070): the drain bodies
+        /// are emitted once per program as synthetic functions instead of
+        /// inline in every epilogue/await site. Shadow-space sub preserves
+        /// the frame's 16-byte alignment at the call, like binder calls.</summary>
+        private void EmitCallSharedDrain(string target)
+        {
+            EmitSubRsp(32);
+            Emit(0xE8); // call rel32
+            _callFixups.Add((_code.Count, target));
+            EmitInt32(0);
+            EmitAddRsp(32);
+        }
+
+        /// <summary>Drain the microtask queue until empty (shared $drainMicrotasks body).</summary>
         private void EmitDrainMicrotasks()
         {
             string loopLabel = NewLocalLabel("mt-loop");
