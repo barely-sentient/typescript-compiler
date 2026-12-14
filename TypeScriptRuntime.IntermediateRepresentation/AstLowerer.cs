@@ -145,7 +145,7 @@ internal sealed class AstLowerer
             // SDK modules (layered SDK, TR-058/TR-056/TR-060) resolved by
             // the linker, not lowering special cases. "tls"/"net"/
             // "fs-primitives" are codegen providers behind stdlib files.
-            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
+            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "dgram-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5652,6 +5652,8 @@ internal sealed class AstLowerer
                 return cpLower(this, call);
             if (BuiltinModuleOf(oid) == "childprocess-primitives" && ChildPrimMethods.TryGetValue(prop, out var chLower))
                 return chLower(this, call);
+            if (BuiltinModuleOf(oid) == "dgram-primitives" && DgramPrimMethods.TryGetValue(prop, out var dgLower))
+                return dgLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6138,6 +6140,20 @@ internal sealed class AstLowerer
         ["getExitCode"] = static (self, call) => self.LowerFsp(call, "$nodeChildGetExitCode", 1, 1),
     };
 
+    /// <summary>dgram-primitives provider (TR-064): UDP socket ops behind
+    /// stdlib/dgram.ts. Returns are 0/-errno (except createSocket → socket
+    /// object or negative errno, send → bytes or negative errno).</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> DgramPrimMethods = new()
+    {
+        ["createSocket"] = static (self, call) => self.LowerFsp(call, "$nodeDgramCreateSocket", 0, 0),
+        ["bind"] = static (self, call) => self.LowerFsp(call, "$nodeDgramBind", 3, 3),
+        ["send"] = static (self, call) => self.LowerFsp(call, "$nodeDgramSend", 4, 4),
+        ["close"] = static (self, call) => self.LowerFsp(call, "$nodeDgramClose", 1, 1),
+        ["setCallback"] = static (self, call) => self.LowerFsp(call, "$nodeDgramSetCallback", 3, 3),
+        ["getBoundPort"] = static (self, call) => self.LowerFsp(call, "$nodeDgramGetBoundPort", 1, 1),
+        ["getAddress"] = static (self, call) => self.LowerFsp(call, "$nodeDgramGetAddress", 1, 1),
+    };
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
     {
         if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
@@ -6150,6 +6166,8 @@ internal sealed class AstLowerer
             return cpLower(this, call);
         if (module == "childprocess-primitives" && ChildPrimMethods.TryGetValue(imported, out var chLower))
             return chLower(this, call);
+        if (module == "dgram-primitives" && DgramPrimMethods.TryGetValue(imported, out var dgLower))
+            return dgLower(this, call);
         return (module, imported) switch
         {
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),

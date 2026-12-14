@@ -31,12 +31,12 @@ public partial class WindowsX64CodeGenerator
             EmitAddRsp(416);
         }
 
-        /// <summary>socket(AF_INET=2, SOCK_STREAM=1, 0) into sockSlot;
-        /// jumps to errLabel on INVALID_SOCKET.</summary>
-        private void EmitSocketCreate(int sockSlot, string errLabel)
+        /// <summary>socket(AF_INET=2, type (1=STREAM, 2=DGRAM), 0) into
+        /// sockSlot; jumps to errLabel on INVALID_SOCKET.</summary>
+        private void EmitSocketCreate(int sockSlot, string errLabel, long sockType = 1)
         {
             EmitMovRegImm64(Rcx, 2);
-            EmitMovRegImm64(Rdx, 1);
+            EmitMovRegImm64(Rdx, sockType);
             EmitXor32(R8);
             Emit(0x48, 0x83, 0xEC, 0x20);
             EmitBinderCall("socket");
@@ -1086,7 +1086,7 @@ public partial class WindowsX64CodeGenerator
         private void EmitCmpRegImm8ForHttp(int reg, int imm) =>
             Emit(0x48, 0x83, (byte)(0xF8 + (reg & 7)), (byte)imm);
 
-        private void EmitSocketStep(string loopLabel, string doneLabel, string? childStepLabel = null)
+        private void EmitSocketStep(string loopLabel, string doneLabel, string? childStepLabel = null, string? dgramStepLabel = null)
         {
             string noWorkLabel = NewLocalLabel("sock-step-nowork");
             string haveWorkLabel = NewLocalLabel("sock-step-havework");
@@ -1129,6 +1129,14 @@ public partial class WindowsX64CodeGenerator
                 EmitMovRegFromMemDisp(Rcx, Rax, 192); // child list head?
                 EmitRegReg(0x85, Rcx, Rcx);
                 EmitJccLocal(0x5, childStepLabel);    // jne childStep
+            }
+            if (dgramStepLabel is not null)
+            {
+                // Dgram sockets (TR-064) may still keep the loop alive.
+                EmitLeaString(Rax, 0);
+                EmitMovRegFromMemDisp(Rcx, Rax, 200); // dgram list head?
+                EmitRegReg(0x85, Rcx, Rcx);
+                EmitJccLocal(0x5, dgramStepLabel);    // jne dgramStep
             }
             EmitJmp(doneLabel);
             MarkLocalLabel(haveWorkLabel);

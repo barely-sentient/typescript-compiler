@@ -58,6 +58,11 @@ internal static class LinuxThunks
         "WaitForSingleObject" => WaitForSingleObjectThunk(),
         "GetExitCodeProcess" => GetExitCodeProcessThunk(),
         "PeekNamedPipe" => PeekNamedPipeThunk(),
+        // dgram (TR-064): 6-arg sendto/recvfrom (44/45) + FIONBIO via fcntl.
+        "sendto" => SendtoRecvfromThunk(44),
+        "recvfrom" => SendtoRecvfromThunk(45),
+        "ioctlsocket" => IoctlsocketThunk(),
+        "WSAGetLastError" => GetLastErrorThunk(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
@@ -760,6 +765,52 @@ internal static class LinuxThunks
         w.MovRegImm32(RAX, 1);
         w.AddRegImm(RSP, 32);
         w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>sendto/recvfrom (nr 44/45): 6-arg Win64→SysV shuffle then
+    /// syscall; errors normalize to -1 (SOCKET_ERROR shape) (TR-064).</summary>
+    private static byte[] SendtoRecvfromThunk(int nr)
+    {
+        var w = new ThunkWriter();
+        string ok = w.NewLabel();
+        EmitWin64Shuffle(w, takeStackArg4: true, takeStackArg5: true);
+        w.MovRegImm32(RAX, nr);
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xD, ok);                      // jge ok
+        w.MovRegImm32Sign(RAX, -1);
+        w.Ret();
+        w.Mark(ok);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>ioctlsocket(fd, FIONBIO, &arg): fcntl(F_SETFL) with
+    /// O_NONBLOCK toggled by *arg (TR-064). Returns 0 / -1.</summary>
+    private static byte[] IoctlsocketThunk()
+    {
+        var w = new ThunkWriter();
+        string zeroL = w.NewLabel(), doL = w.NewLabel(), failL = w.NewLabel();
+        w.MovRegMem32(RAX, R8, 0);           // *arg
+        w.TestSame(RAX);
+        w.Jcc(0x4, zeroL);                   // je zero
+        w.MovRegImm32(RDX, 2048);            // O_NONBLOCK
+        w.Jmp(doL);
+        w.Mark(zeroL);
+        w.XorReg32(RDX);
+        w.Mark(doL);
+        w.MovRegReg(RDI, RCX);
+        w.MovRegImm32(RSI, 4);               // F_SETFL
+        w.MovRegImm32(RAX, 72);              // fcntl
+        w.Syscall();
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, failL);                   // jl fail
+        w.XorReg32(RAX);
+        w.Ret();
+        w.Mark(failL);
+        w.MovRegImm32Sign(RAX, -1);
         w.Ret();
         return w.Build();
     }

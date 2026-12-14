@@ -94,7 +94,7 @@ public sealed partial class WindowsX64CodeGenerator
     /// nextTick queue head/tail, timer list head and next timer id (TR-045),
     /// promise registry head and initial-stack pointer (TR-048/TR-049),
     /// http listen/connection list heads (TR-054).</summary>
-    public const int HandlerBlobSize = 200;
+    public const int HandlerBlobSize = 208;
 
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
@@ -192,7 +192,7 @@ public sealed partial class WindowsX64CodeGenerator
         // Timers/nextTick (TR-045) drive the event-loop drain at the epilogue.
         bool moduleUsesTimers = module.Functions
             .SelectMany(f => f.AllInstructions)
-            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" or "$nodeProcessOn" or "$nodeProcessKill" or "$nodeProcessOff" or "$nodeChildSpawn" or "$nodeChildSetCallback" or "$nodeChildGetPid" or "$nodeChildTerminate" or "$nodeChildWriteStdin" or "$nodeChildCloseStdin" or "$nodeChildGetExitCode" });
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" or "$nodeProcessOn" or "$nodeProcessKill" or "$nodeProcessOff" or "$nodeChildSpawn" or "$nodeChildSetCallback" or "$nodeChildGetPid" or "$nodeChildTerminate" or "$nodeChildWriteStdin" or "$nodeChildCloseStdin" or "$nodeChildGetExitCode" or "$nodeDgramCreateSocket" or "$nodeDgramBind" or "$nodeDgramSend" or "$nodeDgramClose" or "$nodeDgramSetCallback" or "$nodeDgramGetBoundPort" or "$nodeDgramGetAddress" });
         // HTTP servers/clients (TR-054/TR-055) and net (layered SDK) keep the
         // epilogue alive on sockets. TLS (TR-056/057) additionally gates the
         // WinHTTP/Schannel pump emission: its binder calls must not leak
@@ -490,6 +490,7 @@ public sealed partial class WindowsX64CodeGenerator
             if (target is "$nodeStreamPipeStdout" or "$nodeStreamPipeStderr") { Bind("GetStdHandle"); Bind("WriteFile"); Bind("CreateFileW"); Bind("GetFileSizeEx"); Bind("ReadFile"); Bind("CloseHandle"); Bind("VirtualAlloc"); Bind("MultiByteToWideChar"); continue; } // stream pipe to stdio (P3.11)
             if (target == "$nodeCryptoPrimRandomBytes") { Bind("VirtualAlloc"); Bind("BCryptGenRandom"); Bind("BCryptOpenAlgorithmProvider"); continue; } // crypto primitive (TR-061)
             if (target is "$nodeChildSpawn" or "$nodeChildSetCallback" or "$nodeChildGetPid" or "$nodeChildTerminate" or "$nodeChildWriteStdin" or "$nodeChildCloseStdin" or "$nodeChildGetExitCode") { Bind("VirtualAlloc"); Bind("CreateProcessW"); Bind("CreatePipe"); Bind("SetHandleInformation"); Bind("GetStdHandle"); Bind("CloseHandle"); Bind("GetLastError"); Bind("TerminateProcess"); Bind("WriteFile"); Bind("WaitForSingleObject"); Bind("GetExitCodeProcess"); Bind("PeekNamedPipe"); Bind("ReadFile"); Bind("Sleep"); continue; } // child_process prims (TR-062)
+            if (target is "$nodeDgramCreateSocket" or "$nodeDgramBind" or "$nodeDgramSend" or "$nodeDgramClose" or "$nodeDgramSetCallback" or "$nodeDgramGetBoundPort" or "$nodeDgramGetAddress") { Bind("VirtualAlloc"); Bind("WSAStartup"); Bind("socket"); Bind("bind"); Bind("sendto"); Bind("recvfrom"); Bind("ioctlsocket"); Bind("getsockname"); Bind("inet_addr"); Bind("inet_ntop"); Bind("closesocket"); Bind("WSAGetLastError"); Bind("Sleep"); continue; } // dgram prims (TR-064)
             if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
             {

@@ -46,6 +46,9 @@ public sealed class SdkExternBinder
         ["WaitForSingleObject"] = ("kernel32.dll", "WaitForSingleObject"),
         ["GetExitCodeProcess"] = ("kernel32.dll", "GetExitCodeProcess"),
         ["PeekNamedPipe"] = ("kernel32.dll", "PeekNamedPipe"),
+        // dgram prims (TR-064): UDP sendto/recvfrom over Winsock.
+        ["sendto"] = ("ws2_32.dll", "sendto"),
+        ["recvfrom"] = ("ws2_32.dll", "recvfrom"),
         ["GetCurrentThreadId"] = ("kernel32.dll", "GetCurrentThreadId"),
         ["GetTickCount64"] = ("kernel32.dll", "GetTickCount64"),
         ["GetLastError"] = ("kernel32.dll", "GetLastError"),

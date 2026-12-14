@@ -1473,6 +1473,7 @@ public partial class WindowsX64CodeGenerator
             string sockStepLabel = NewLocalLabel("ev-sockstep");
             string sigLabel = NewLocalLabel("ev-sig");
             string childStepLabel = NewLocalLabel("ev-childstep");
+            string dgramStepLabel = NewLocalLabel("ev-dgramstep");
             int nowSlot = SlotOffset("$fsSize");
             MarkLocalLabel(loopLabel);
             EmitLeaString(Rax, 0);
@@ -1510,6 +1511,10 @@ public partial class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rcx, Rax, 192);  // child process list head?
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(childStepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 200);  // dgram socket list head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(dgramStepLabel);
             EmitJmp(doneLabel);
             MarkLocalLabel(timerWorkLabel);
             Emit(0x48, 0x83, 0xEC, 0x20);
@@ -1559,6 +1564,10 @@ public partial class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rcx, Rax, 192);  // child process list head?
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(childStepLabel);
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 200);  // dgram socket list head?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(dgramStepLabel);
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 112);
             EmitMovRegFromMemDisp(Rax, Rcx, 8);    // head.expiry
@@ -1650,11 +1659,14 @@ public partial class WindowsX64CodeGenerator
             // Child step (TR-062): poll spawned children (pipe reads + exit).
             MarkLocalLabel(childStepLabel);
             EmitChildStep(loopLabel);
+            // Dgram step (TR-064): non-blocking recvfrom per bound socket.
+            MarkLocalLabel(dgramStepLabel);
+            EmitDgramStep(loopLabel);
             // Socket step (TR-054): reached only via jumps from the loop
             // head / sleep branch. doneLabel (the exit) must come AFTER the
             // step code, or its no-work jump falls back into the step.
             MarkLocalLabel(sockStepLabel);
-            EmitSocketStep(loopLabel, doneLabel, childStepLabel);
+            EmitSocketStep(loopLabel, doneLabel, childStepLabel, dgramStepLabel);
             MarkLocalLabel(doneLabel);
         }
 

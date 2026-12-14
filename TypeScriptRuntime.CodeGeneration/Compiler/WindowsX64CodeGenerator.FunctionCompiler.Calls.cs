@@ -219,6 +219,12 @@ public partial class WindowsX64CodeGenerator
                 EmitChildCall(instruction, childTarget);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } dgramTarget }
+                && dgramTarget.StartsWith("$nodeDgram", StringComparison.Ordinal))
+            {
+                EmitDgramCall(instruction, dgramTarget);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }
                 && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
             {
