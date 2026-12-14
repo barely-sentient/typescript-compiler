@@ -1,0 +1,2631 @@
+{
+  "id": "5e516059f81b49318ab7b6490f7c32b7",
+  "startedAt": "2026-12-14T16:04:07.6335885+00:00",
+  "finishedAt": "2026-12-14T16:05:05.7507013+00:00",
+  "results": [
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.CliCompilesEntryFileToRunnableExecutable",
+      "outcome": "passed",
+      "durationSeconds": 0.2136245,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.NextTickRunsBeforeTimersWithArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.8890167,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdlibResolutionTests.NodeModulesWalkUpExecutesFixturePackages",
+      "outcome": "passed",
+      "durationSeconds": 1.5793841,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.ArrowFunctionsCaptureLexicalThis",
+      "outcome": "passed",
+      "durationSeconds": 0.0531206,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.IndirectMethodCallsDispatchMixedSignaturesByIdentity",
+      "outcome": "passed",
+      "durationSeconds": 0.0113795,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.WriteThenReadSyncRoundTrips",
+      "outcome": "passed",
+      "durationSeconds": 1.1741013,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeStringTests.StringLengthIsReadableAtRuntime",
+      "outcome": "passed",
+      "durationSeconds": 0.0969439,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ProcessExitTerminatesWithCode",
+      "outcome": "passed",
+      "durationSeconds": 0.0773292,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorThrowThroughFinallyRethrowsAfterFinallyYields",
+      "outcome": "passed",
+      "durationSeconds": 0.7852162,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeQualityTests.EveryLibrarySourceFileCarriesAnExplanatoryHeader",
+      "outcome": "passed",
+      "durationSeconds": 0.0098484,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.PrototypeAddedMethodIsVisibleThroughInstances",
+      "outcome": "passed",
+      "durationSeconds": 0.0403712,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.AsyncGeneratorYieldsAwaitedValuesInOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.6732236,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.PlainFunctionsAndArrowsCalledAsMethodsDoNotShiftArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.046166,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitRejectedDeliversReasonToCatchBlock",
+      "outcome": "passed",
+      "durationSeconds": 1.6634183,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExpandedFsTests.MkdirAppendAndRmLifecycle",
+      "outcome": "passed",
+      "durationSeconds": 1.2980591,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ClosureRuntimeTests.GlobalWrittenInOneFunctionReadsBackInAnother",
+      "outcome": "passed",
+      "durationSeconds": 1.4492912,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.ObjectSpreadPreservesInsertionOrder",
+      "outcome": "passed",
+      "durationSeconds": 1.2732586,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsInsideForOfOverArray",
+      "outcome": "passed",
+      "durationSeconds": 0.0897563,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.PushBeyondCapacityGrowsArray",
+      "outcome": "passed",
+      "durationSeconds": 0.00248,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsServerTests.HttpSemanticsPreservedOverTls",
+      "outcome": "passed",
+      "durationSeconds": 0.9004262,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.FsPromisesReadFileReturnsRealPromise",
+      "outcome": "passed",
+      "durationSeconds": 0.3498655,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.PromisesAwaitedRoundTrip",
+      "outcome": "passed",
+      "durationSeconds": 0.9991943,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsClientTests.HttpsDefaultValidationRejectsUntrustedSelfSigned",
+      "outcome": "passed",
+      "durationSeconds": 2.8727362,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.FsMinimisationTests.ErrorsCarryCodePathSyscallAndStatExposesLinkCheck",
+      "outcome": "passed",
+      "durationSeconds": 1.3022964,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.InstanceofReportsInstancesAndStrangers",
+      "outcome": "passed",
+      "durationSeconds": 0.0036843,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitRejectionInsideSegmentedTryIsCaught",
+      "outcome": "passed",
+      "durationSeconds": 1.2713887,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.ReExportChainResolvesThroughMiddleModule",
+      "outcome": "passed",
+      "durationSeconds": 0.5844843,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.CreateWriteStreamBuffersWritesAndFlushesOnEnd",
+      "outcome": "passed",
+      "durationSeconds": 1.6049081,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeStringTests.StringEqualityYieldsExpectedBoolean",
+      "outcome": "passed",
+      "durationSeconds": 0.0089634,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpClientTests.ContentLengthBodyArrivesViaDataAndEndEvents",
+      "outcome": "passed",
+      "durationSeconds": 0.85576,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.UnannotatedArrayParameterSupportsReadsLengthPushAndStores",
+      "outcome": "passed",
+      "durationSeconds": 0.0083332,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.ClearTimeoutPreventsFiring",
+      "outcome": "passed",
+      "durationSeconds": 1.5236733,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CryptoTests.LinuxRandomBytesEmitsGetrandomThunk",
+      "outcome": "passed",
+      "durationSeconds": 1.2122745,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.ExtremeMagnitudesFormatExactShortestRoundTrip",
+      "outcome": "passed",
+      "durationSeconds": 1.1258672,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.MethodCallExecutesWithReceiverBound",
+      "outcome": "passed",
+      "durationSeconds": 0.0049317,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.PrivateFieldReadableInsideClass",
+      "outcome": "passed",
+      "durationSeconds": 0.0115885,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.SetTimeoutPassesMoreThanFourArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.7621753,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorReturnInsideTryAndCatchRunsFinally",
+      "outcome": "passed",
+      "durationSeconds": 0.0986371,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExecutableEmissionTests.PeEmissionCataloguesFallbackExternCallSites",
+      "outcome": "passed",
+      "durationSeconds": 0.0282359,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.LayeredSdkTests.ServerAndClientShareIdenticalSocketPrimitiveThunks",
+      "outcome": "passed",
+      "durationSeconds": 1.5235724,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.DirectCallBetweenFunctionsExecutes",
+      "outcome": "passed",
+      "durationSeconds": 0.0012265,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideSwitchCaseInSegmentedAsync",
+      "outcome": "passed",
+      "durationSeconds": 0.5006827,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.PathDirnameAndBasenameReturnComponents",
+      "outcome": "passed",
+      "durationSeconds": 0.0022457,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.PlainFunctionCalledDirectlyBindsArgumentsAfterUndefinedThis",
+      "outcome": "passed",
+      "durationSeconds": 0.0013652,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.ObjectSpreadCopiesOwnPropertiesWithOverrideOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.0153386,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.UnknownLinuxExternFailsNamingIt",
+      "outcome": "passed",
+      "durationSeconds": 0.0959464,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsServerTests.UserSuppliedPfxIsHonoured",
+      "outcome": "passed",
+      "durationSeconds": 1.0377981,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.FsProgramsEmitExpectedThunks",
+      "outcome": "passed",
+      "durationSeconds": 6.3267735,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ErrorObjectTests.ErrorConstructorsExposeNameAndMessage",
+      "outcome": "passed",
+      "durationSeconds": 0.0130128,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.TransformStringMethodsReturnNodeResults",
+      "outcome": "passed",
+      "durationSeconds": 0.0226157,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.InheritedMethodsAndFieldInitializersWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0130292,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.TopLevelAnnotatedFloatVariableFormats",
+      "outcome": "passed",
+      "durationSeconds": 1.0667555,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeQualityTests.GeneratorStaysSplitIntoDocumentedPartialFiles",
+      "outcome": "passed",
+      "durationSeconds": 0.0149991,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpServerTests.LinuxServerEmitsSocketSyscallThunks",
+      "outcome": "passed",
+      "durationSeconds": 0.4283801,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.StaticMethodsAndFieldsWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0072355,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldInsideSwitchCaseTest",
+      "outcome": "passed",
+      "durationSeconds": 0.0603798,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.MapFilterReduceProduceExpectedValues",
+      "outcome": "passed",
+      "durationSeconds": 0.0202572,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsInsideSwitchWithFallthroughAndDefault",
+      "outcome": "passed",
+      "durationSeconds": 0.0772093,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.AsyncGeneratorThrowInsideTryIsCaught",
+      "outcome": "passed",
+      "durationSeconds": 0.9948835,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdlibResolutionTests.UnresolvablePackageDirectoryFailsWithClearDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0095748,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ErrorObjectTests.ThrownErrorCaughtByCallerWithIdentityPreserved",
+      "outcome": "passed",
+      "durationSeconds": 0.012736,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitAndThrowInsideSegmentedTryCatchFinally",
+      "outcome": "passed",
+      "durationSeconds": 0.8759709,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompilationTargetTests.RegisteringNewBackendMakesItsTargetSelectableThroughDriver",
+      "outcome": "passed",
+      "durationSeconds": 0.0020002,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.FloatDivisionExecutesWithExpectedResult",
+      "outcome": "passed",
+      "durationSeconds": 0.0008951,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExecutableEmissionTests.EmittedExecutableRunsOnWindowsWithoutJavaScriptRuntime",
+      "outcome": "passed",
+      "durationSeconds": 0.0549451,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.FsMinimisationTests.LinuxFsProgramEmitsProviderThunks",
+      "outcome": "passed",
+      "durationSeconds": 1.24861,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.DynamicAccessOnPrimitivesMissesSafely",
+      "outcome": "passed",
+      "durationSeconds": 0.0240385,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExpandedFsTests.ReaddirSyncListsCreatedEntries",
+      "outcome": "passed",
+      "durationSeconds": 1.3437728,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompilationTargetTests.SelectingWindowsTargetInvokesWindowsBackend",
+      "outcome": "passed",
+      "durationSeconds": 0.0077615,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.CircularImportsLinkAndExecute",
+      "outcome": "passed",
+      "durationSeconds": 0.0601901,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideFinallyRunsOnThrowAndNormalExits",
+      "outcome": "passed",
+      "durationSeconds": 0.2930371,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.FinallyRunsAndOriginalValuePropagates",
+      "outcome": "passed",
+      "durationSeconds": 0.7494668,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.CreateReadStreamDeliversDataAndEnd",
+      "outcome": "passed",
+      "durationSeconds": 0.8076529,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.IndirectCallThroughFunctionValuedVariableExecutes",
+      "outcome": "passed",
+      "durationSeconds": 0.001589,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.NamespaceImportsExecuteBuiltinOperations",
+      "outcome": "passed",
+      "durationSeconds": 1.4864088,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.PlainFunctionUsingThisBindsReceiverBeforeArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.0088759,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ExistsSyncReportsBothWays",
+      "outcome": "passed",
+      "durationSeconds": 0.9399543,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ProcessArgvWriteSurvivesSlotCountParitySweep",
+      "outcome": "passed",
+      "durationSeconds": 5.8049554,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.OutOfRangeReadsYieldUndefinedInsteadOfTrapping",
+      "outcome": "passed",
+      "durationSeconds": 0.0134758,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.SyncReadMissingFileThrowsCatchableError",
+      "outcome": "passed",
+      "durationSeconds": 0.3433903,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ConsoleLogWritesNumberDecimalToStdout",
+      "outcome": "passed",
+      "durationSeconds": 0.5929761,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ProcessArgvSecondElementIsFirstUserArgument",
+      "outcome": "passed",
+      "durationSeconds": 0.5276781,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StackArgumentTests.MixedArgumentsBeyondFourRegistersAreDeliveredCorrectly",
+      "outcome": "passed",
+      "durationSeconds": 0.096742,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpClientTests.LinuxClientEmitsSocketSyscallThunks",
+      "outcome": "passed",
+      "durationSeconds": 0.2685698,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideForOfOverArrayAccumulates",
+      "outcome": "passed",
+      "durationSeconds": 0.3886057,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.BufferRuntimeTests.BufferFromArrayCopiesElementBytes",
+      "outcome": "passed",
+      "durationSeconds": 0.0240338,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.CallbackReadFileDeliversContents",
+      "outcome": "passed",
+      "durationSeconds": 0.3715631,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeObjectTests.ArrayDynamicIndexLoadsInGeneratedCode",
+      "outcome": "passed",
+      "durationSeconds": 0.018738,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.AnnotatedNumberLoopVariableUsedAsIndexExecutes",
+      "outcome": "passed",
+      "durationSeconds": 0.0124229,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.CreateReadStreamEmptyFileFiresEndWithoutData",
+      "outcome": "passed",
+      "durationSeconds": 1.2155413,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpClientTests.ConnectionFailureSurfacesThroughErrorEvent",
+      "outcome": "passed",
+      "durationSeconds": 2.9080858,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExceptionRuntimeTests.ThrowInCalleeIsCaughtByCallersCatchBlock",
+      "outcome": "passed",
+      "durationSeconds": 0.0035219,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExpandedFsTests.CallbackReadMissingFileDeliversErrorFirst",
+      "outcome": "passed",
+      "durationSeconds": 1.1594884,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.ShiftUnshiftAndPredicateAndSearchMethodsWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0200865,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.RejectionSkipsOnFulfilledAndReachesCatch",
+      "outcome": "passed",
+      "durationSeconds": 0.2164552,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.ReturnedClassMethodsCaptureDefiningEnvironment",
+      "outcome": "passed",
+      "durationSeconds": 0.0116002,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.SpreadCallsConvertElementsForFloatParametersByIdentity",
+      "outcome": "passed",
+      "durationSeconds": 0.0102072,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.WriteSyncInExecutableCreatesFile",
+      "outcome": "passed",
+      "durationSeconds": 1.2955038,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.ConsoleErrorWritesToStderrWhileLogWritesToStdout",
+      "outcome": "passed",
+      "durationSeconds": 0.042484,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.ArraySpreadCopiesElementsInOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.010873,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.UnhandledRejectionProducesDiagnosticInExecutable",
+      "outcome": "passed",
+      "durationSeconds": 0.2811385,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.LayeredSdkTests.MemberNamedAndNodePrefixFormsExecuteIdentically",
+      "outcome": "passed",
+      "durationSeconds": 6.2775147,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.PromiseAllSettledReportsOutcomesInInputOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.3282958,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.OsPlatformReturnsWin32",
+      "outcome": "passed",
+      "durationSeconds": 0.0008704,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideConditionalDefersToMicrotask",
+      "outcome": "passed",
+      "durationSeconds": 0.2934373,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ErrorObjectTests.ThrownValuesBindInCatch",
+      "outcome": "passed",
+      "durationSeconds": 0.0056058,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.PromiseAllResolvesValuesInInputOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.2070645,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.ComputedSettersInterceptWrites",
+      "outcome": "passed",
+      "durationSeconds": 0.1112572,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpServerTests.ServerStaysAliveHandlesSequentialConnectionsAndExitsAfterClose",
+      "outcome": "passed",
+      "durationSeconds": 1.0359932,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideWhileLoopWithBreakDefersEachIteration",
+      "outcome": "passed",
+      "durationSeconds": 0.2796557,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.CreateReadStreamWithUtf8EncodingDeliversStringChunks",
+      "outcome": "passed",
+      "durationSeconds": 1.1948188,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.ArrowFieldsCaptureThisAtConstruction",
+      "outcome": "passed",
+      "durationSeconds": 0.0165599,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExternInvocationTests.StandaloneExecutableInvokesSdkExternThroughPeImports",
+      "outcome": "passed",
+      "durationSeconds": 0.0576757,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.CreateReadStreamDeliversBoundedChunksForLargeFiles",
+      "outcome": "passed",
+      "durationSeconds": 1.1252899,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.NextTickPassesMoreThanFourArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.9408528,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.ComputedPropertyAssignmentAndReadWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0216552,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeObjectTests.MemberOutsideAllocatedLayoutFailsNamingTheOperation",
+      "outcome": "passed",
+      "durationSeconds": 0.0126565,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CryptoTests.HmacAndPbkdf2MatchKnownAnswers",
+      "outcome": "passed",
+      "durationSeconds": 1.4275054,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ForAwaitOverAsyncGeneratorWithAwaitInside",
+      "outcome": "passed",
+      "durationSeconds": 0.2192658,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.UncaughtTimerExceptionReportsAndExitsNonzeroInExecutable",
+      "outcome": "passed",
+      "durationSeconds": 0.0938557,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.ImportedClassConstructsAndDispatchesMethods",
+      "outcome": "passed",
+      "durationSeconds": 0.1031758,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.AliasedArrayGrowthPreservesIdentity",
+      "outcome": "passed",
+      "durationSeconds": 0.0047902,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ProcessEnvReadsParentEnvironment",
+      "outcome": "passed",
+      "durationSeconds": 0.5426961,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.RelativeNamedImportExecutesExporterImplementation",
+      "outcome": "passed",
+      "durationSeconds": 0.037634,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpServerTests.IncomingMessageExposesMethodUrlVersionHeadersAndBody",
+      "outcome": "passed",
+      "durationSeconds": 0.9212863,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.CoreStringMethodsReturnNodeResults",
+      "outcome": "passed",
+      "durationSeconds": 0.0132352,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.GetterSetterPropertiesInterceptReadsAndWrites",
+      "outcome": "passed",
+      "durationSeconds": 0.0074026,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideForInOverLiteralKeys",
+      "outcome": "passed",
+      "durationSeconds": 0.3455515,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.PipeToStdoutWritesFileContent",
+      "outcome": "passed",
+      "durationSeconds": 1.1604934,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.TimerProgramEmitsClockAndSleepThunks",
+      "outcome": "passed",
+      "durationSeconds": 0.0215574,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpClientTests.ChunkedBodyArrivesViaDataAndEndEvents",
+      "outcome": "passed",
+      "durationSeconds": 0.8572093,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExecutableEmissionTests.SuccessfulCompilationProducesPeFileWithValidHeader",
+      "outcome": "passed",
+      "durationSeconds": 0.1389737,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.PidThunkUsesGetpidSyscall",
+      "outcome": "passed",
+      "durationSeconds": 0.0012814,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.CreateReadStreamDeliversErrorToErrorHandler",
+      "outcome": "passed",
+      "durationSeconds": 0.9407564,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExternInvocationTests.GeneratedCodeReceivesSdkReturnValue",
+      "outcome": "passed",
+      "durationSeconds": 0.0187436,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdlibResolutionTests.StdlibSpecifierWinsOverNodeModulesPackage",
+      "outcome": "passed",
+      "durationSeconds": 0.1584421,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.SpreadCallsExpandArrayAndStringArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.0252573,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.NewExpressionExecutesConstructorAndYieldsObject",
+      "outcome": "passed",
+      "durationSeconds": 0.0079148,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.PushPopMaintainLengthAndContents",
+      "outcome": "passed",
+      "durationSeconds": 0.0769778,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.SdkExternBindingTests.UnknownSdkExternProducesErrorNamingTheSymbol",
+      "outcome": "passed",
+      "durationSeconds": 0.0006875,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.HeterogeneousLiteralArraysSpreadWithPerIndexConversion",
+      "outcome": "passed",
+      "durationSeconds": 0.0117112,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.PromiseRaceSettlesWithEarliestSettlement",
+      "outcome": "passed",
+      "durationSeconds": 0.3372404,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.PromiseAnyRejectsWithAggregateErrorWhenAllReject",
+      "outcome": "passed",
+      "durationSeconds": 0.3228966,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.ChainedImportedClassConstructionAndMethodCallWorks",
+      "outcome": "passed",
+      "durationSeconds": 0.1341029,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CryptoTests.RandomBytesLengthAndDistinctness",
+      "outcome": "passed",
+      "durationSeconds": 0.8617801,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeStringTests.StringConcatenationProducesCombinedString",
+      "outcome": "passed",
+      "durationSeconds": 0.002578,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.ForAwaitConsumesAsyncGenerator",
+      "outcome": "passed",
+      "durationSeconds": 0.9431019,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.PlatformStringMatchesTarget",
+      "outcome": "passed",
+      "durationSeconds": 0.0111774,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.ProcessStderrWriteEmitsExactStringWithoutNewline",
+      "outcome": "passed",
+      "durationSeconds": 0.0569104,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.ImportedConstValuesResolveAndStayLive",
+      "outcome": "passed",
+      "durationSeconds": 0.0767181,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitUnwrapsFulfilledPromiseInsideAsyncFunction",
+      "outcome": "passed",
+      "durationSeconds": 0.287285,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorMethodYieldsThroughInstance",
+      "outcome": "passed",
+      "durationSeconds": 0.0189788,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.AsyncGeneratorYieldsInsideConditionalAfterAwait",
+      "outcome": "passed",
+      "durationSeconds": 1.182079,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.JoinSliceConcatFillReverseWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0352245,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideSwitchCaseTests",
+      "outcome": "passed",
+      "durationSeconds": 1.0077316,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.TopLevelArrowThisIsUndefined",
+      "outcome": "passed",
+      "durationSeconds": 0.3852103,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.ForInIteratesKeysNotValues",
+      "outcome": "passed",
+      "durationSeconds": 0.0193008,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.ExtractedMethodsCalledPlainlyGetUndefinedThisWithoutCrashing",
+      "outcome": "passed",
+      "durationSeconds": 0.0628608,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.PrivateAccessOutsideClassIsRejected",
+      "outcome": "passed",
+      "durationSeconds": 0.0008293,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExpandedFsTests.PromisesReadMissingFileRejectsWithErrorObject",
+      "outcome": "passed",
+      "durationSeconds": 1.3247159,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.IntegerFunctionExecutesWithExpectedResult",
+      "outcome": "passed",
+      "durationSeconds": 0.0013422,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompilationTargetTests.SelectingUnregisteredTargetProducesErrorNamingIt",
+      "outcome": "passed",
+      "durationSeconds": 0.0008038,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ThenCallbackRunsAfterSynchronousCode",
+      "outcome": "passed",
+      "durationSeconds": 0.2534272,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.StaticBlocksAndInitializersBindThisToClass",
+      "outcome": "passed",
+      "durationSeconds": 0.0389031,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpServerTests.WriteHeadSetHeaderWriteAndEndProduceWellFormedResponse",
+      "outcome": "passed",
+      "durationSeconds": 0.7752649,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.StartStubStashesStackAndExitsViaSyscall",
+      "outcome": "passed",
+      "durationSeconds": 0.0070963,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.FsMinimisationTests.FsSurfaceRoundTripsThroughTsLayer",
+      "outcome": "passed",
+      "durationSeconds": 1.5799738,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsClientTests.HttpsRequestHonoursServernameAndToleratesSelfSigned",
+      "outcome": "passed",
+      "durationSeconds": 2.9308701,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeObjectTests.ObjectLiteralMembersStoreAndLoadInGeneratedCode",
+      "outcome": "passed",
+      "durationSeconds": 0.0159599,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.ReadStreamPipesIntoWriteStream",
+      "outcome": "passed",
+      "durationSeconds": 0.9114185,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.FunctionConstructorPrototypeAndInstanceofWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0085279,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ChainedThenTransformsAndAdoptsValues",
+      "outcome": "passed",
+      "durationSeconds": 0.4919247,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CryptoTests.UnsupportedApiThrowsNamingIt",
+      "outcome": "passed",
+      "durationSeconds": 1.9735892,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.RuntimeObjectTests.ArrayLiteralElementsStoreAndLoadInGeneratedCode",
+      "outcome": "passed",
+      "durationSeconds": 0.0203235,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.LoopFunctionExecutesWithExpectedResult",
+      "outcome": "passed",
+      "durationSeconds": 0.0015879,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ThenCallbackRunsBeforeExecutableExits",
+      "outcome": "passed",
+      "durationSeconds": 0.4980686,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.MultipleUnhandledRejectionsAreEachReportedInExecutable",
+      "outcome": "passed",
+      "durationSeconds": 0.0554767,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExternInvocationTests.ControlledExternReceivesExactArgumentValue",
+      "outcome": "passed",
+      "durationSeconds": 0.0987801,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.DefaultConstAndReExportedConstResolve",
+      "outcome": "passed",
+      "durationSeconds": 0.0772122,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.MethodSpreadCallsConvertElementsForFloatParameters",
+      "outcome": "passed",
+      "durationSeconds": 0.037566,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsInsideIfStatement",
+      "outcome": "passed",
+      "durationSeconds": 0.0228755,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorParametersSeedSegmentEnvironments",
+      "outcome": "passed",
+      "durationSeconds": 0.0330834,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ProcessPidReturnsExecutingProcessId",
+      "outcome": "passed",
+      "durationSeconds": 0.0033996,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CryptoTests.HashDigestsMatchKnownAnswers",
+      "outcome": "passed",
+      "durationSeconds": 3.0839182,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.BufferRuntimeTests.BufferAllocAndByteIndexing",
+      "outcome": "passed",
+      "durationSeconds": 0.0055579,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.ExtremeMagnitudeFormattingMatchesNode",
+      "outcome": "passed",
+      "durationSeconds": 0.0123592,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ExecutorResolveFulfilsPromise",
+      "outcome": "passed",
+      "durationSeconds": 0.3472012,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.SameNamedConstExportsFromTwoModulesDoNotCollide",
+      "outcome": "passed",
+      "durationSeconds": 0.0814949,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsInsideWhileAndForLoops",
+      "outcome": "passed",
+      "durationSeconds": 0.0609186,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.TemplateLiteralsInterpolateNumbersAndBooleans",
+      "outcome": "passed",
+      "durationSeconds": 0.0126202,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.SingleParameterExecutorResolvesPromise",
+      "outcome": "passed",
+      "durationSeconds": 0.6246939,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ConsoleLogJoinsMultipleArgumentsAndFormatsFloats",
+      "outcome": "passed",
+      "durationSeconds": 0.0994339,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.SdkExternBindingTests.CustomRegisteredExternResolvesThroughBinder",
+      "outcome": "passed",
+      "durationSeconds": 0.0001229,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.ObjectKeysListsFixedAndDynamicPropertiesOnce",
+      "outcome": "passed",
+      "durationSeconds": 0.0308678,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ClosureRuntimeTests.NestedFunctionMutatesCapturedVariable",
+      "outcome": "passed",
+      "durationSeconds": 0.0090315,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.LayeredSdkTests.SharedHttpMessageLayerPresentInBothDirectionsWithoutCodegenHttp",
+      "outcome": "passed",
+      "durationSeconds": 0.046342,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.ProcessStdoutWriteEmitsExactStringWithoutNewline",
+      "outcome": "passed",
+      "durationSeconds": 0.0423706,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.ExtractedFloatReturningCallsTypeTheirResults",
+      "outcome": "passed",
+      "durationSeconds": 1.1758073,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExpandedFsTests.StatSyncReportsSizeAndType",
+      "outcome": "passed",
+      "durationSeconds": 0.863427,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StackArgumentTests.FiveIntegerArgumentsAreDeliveredCorrectly",
+      "outcome": "passed",
+      "durationSeconds": 0.0068501,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.UndefinedIdentifierEvaluatesAndTypeofWorks",
+      "outcome": "passed",
+      "durationSeconds": 0.0135211,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.SdkExternBindingTests.RepeatedReferencesResolveToSameNativePointer",
+      "outcome": "passed",
+      "durationSeconds": 0.021621,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.PromisesReadMissingFileRejectsInsteadOfThrowing",
+      "outcome": "passed",
+      "durationSeconds": 0.3153849,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsServerTests.CreateServerWithDevCertificateServesHttpsResponse",
+      "outcome": "passed",
+      "durationSeconds": 0.8702127,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsServerTests.MissingPfxFileProducesClearDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.837135,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.NumberFormattingEmitsStrtodAndSnprintfThunks",
+      "outcome": "passed",
+      "durationSeconds": 0.0160109,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.DefaultImportExecutesBuiltinOperations",
+      "outcome": "passed",
+      "durationSeconds": 0.3819203,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.PromiseAnyFulfilsWithFirstFulfillmentDespiteRejections",
+      "outcome": "passed",
+      "durationSeconds": 0.318876,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.CliTargetLinuxEmitsElfExecutable",
+      "outcome": "passed",
+      "durationSeconds": 0.1923628,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExceptionRuntimeTests.UnhandledThrowInExecutableTerminatesExecution",
+      "outcome": "passed",
+      "durationSeconds": 0.1231495,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.SetTimeoutCallbacksFireAfterSynchronousCodeInExpiryOrder",
+      "outcome": "passed",
+      "durationSeconds": 1.2463464,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.NamedImportsExecuteBuiltinOperations",
+      "outcome": "passed",
+      "durationSeconds": 0.3248391,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpClientTests.HttpGetDeliversStatusCodeAndHeaders",
+      "outcome": "passed",
+      "durationSeconds": 0.8840634,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.PathJoinCombinesSegmentsWithSingleSeparators",
+      "outcome": "passed",
+      "durationSeconds": 0.0362094,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.SdkExternBindingTests.KnownSdkExternResolvesToRealNativeAddress",
+      "outcome": "passed",
+      "durationSeconds": 0.0022176,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.FsThunksUseExpectedSyscalls",
+      "outcome": "passed",
+      "durationSeconds": 2.7891152,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsClientTests.HttpsGetReturnsStatusAndBodyWithDefaultValidation",
+      "outcome": "passed",
+      "durationSeconds": 9.479055,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsClientTests.UnsupportedHttpsOptionFailsNamingTheOption",
+      "outcome": "passed",
+      "durationSeconds": 0.5736613,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitInsideWhileLoopDefersEachIteration",
+      "outcome": "passed",
+      "durationSeconds": 1.1488363,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.UnannotatedStringParameterSupportsMethods",
+      "outcome": "passed",
+      "durationSeconds": 0.0164377,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExternInvocationTests.ExecutionContinuesAfterSdkExternReturns",
+      "outcome": "passed",
+      "durationSeconds": 0.0276216,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpClientTests.HttpRequestOptionsSendsPostBodyWrittenViaWriteAndEnd",
+      "outcome": "passed",
+      "durationSeconds": 0.8766263,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorNestedTryCatchAndRethrowAcrossSegments",
+      "outcome": "passed",
+      "durationSeconds": 0.0318682,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.DynamicPropertyEnumerationFollowsInsertionOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.0070453,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.ForOfConsumesGeneratorValues",
+      "outcome": "passed",
+      "durationSeconds": 0.0228314,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.SpreadIntoFloatParametersPassesFloatElements",
+      "outcome": "passed",
+      "durationSeconds": 0.0188158,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.NodeApiTests.ConsoleLogWritesStringAndNewlineToStdout",
+      "outcome": "passed",
+      "durationSeconds": 0.0341566,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExceptionRuntimeTests.FinallyOnExceptionPathAcrossFramesExecutes",
+      "outcome": "passed",
+      "durationSeconds": 0.010383,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ArrayRuntimeTests.ForOfIteratesArraysAndStringCharactersInOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.00922,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsAndThrowsInsideTryCatch",
+      "outcome": "passed",
+      "durationSeconds": 0.242089,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.BinaryPlusConcatenatesCallResultsReturningStrings",
+      "outcome": "passed",
+      "durationSeconds": 0.0109566,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.BufferRuntimeTests.BufferFromUtf8RoundTripsWithByteLength",
+      "outcome": "passed",
+      "durationSeconds": 0.0156485,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.ArgvAndEnvReadInitialStack",
+      "outcome": "passed",
+      "durationSeconds": 0.0235973,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.AsyncGeneratorYieldStarDelegatesAwaitedValues",
+      "outcome": "passed",
+      "durationSeconds": 0.9755487,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorIsLazyAndReceivesSentValues",
+      "outcome": "passed",
+      "durationSeconds": 0.0193155,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.FsMinimisationTests.NoPerVariantFsSpecialsRemain",
+      "outcome": "passed",
+      "durationSeconds": 0.1941304,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.LinuxTargetEmitsValidElf64Header",
+      "outcome": "passed",
+      "durationSeconds": 0.0204563,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.DefaultAndNamespaceImportsResolve",
+      "outcome": "passed",
+      "durationSeconds": 0.0845613,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdioStreamTests.PipeToGenericDestinationWritesChunksAndEnds",
+      "outcome": "passed",
+      "durationSeconds": 0.590395,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.BufferRuntimeTests.BufferHexAndBase64RoundTrip",
+      "outcome": "passed",
+      "durationSeconds": 0.0279286,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorSuspensionInsideFinallyOnBothExits",
+      "outcome": "passed",
+      "durationSeconds": 0.0970336,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ExecutorThrowRejectsPromise",
+      "outcome": "passed",
+      "durationSeconds": 0.1874035,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.FloatFunctionExecutesWithExpectedResult",
+      "outcome": "passed",
+      "durationSeconds": 0.0054258,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.ConsoleProgramEmitsSyscallThunks",
+      "outcome": "passed",
+      "durationSeconds": 0.0071575,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CryptoTests.RandomUuidShapeAndTimingSafeEqual",
+      "outcome": "passed",
+      "durationSeconds": 2.5941736,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.SetIntervalRepeatsUntilCleared",
+      "outcome": "passed",
+      "durationSeconds": 1.3542743,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.InlineAwaitOnTimerPromiseInsideConditionalResumes",
+      "outcome": "passed",
+      "durationSeconds": 0.9455376,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsClientTests.LinuxHttpsClientFailsWithUnsupportedDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0557717,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StringIntrinsicTests.NumberFormattingMatchesNodeShortestRoundTrip",
+      "outcome": "passed",
+      "durationSeconds": 0.050796,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.PrototypeMethodCallOnInstanceWithUnknownLayout",
+      "outcome": "passed",
+      "durationSeconds": 0.0349769,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.SuperAccessorsRunWithCurrentThis",
+      "outcome": "passed",
+      "durationSeconds": 0.0512753,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ElfEmissionTests.ConversionThunksHandleSurrogatesAndInvalidSequences",
+      "outcome": "passed",
+      "durationSeconds": 0.0045721,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpServerTests.CreateServerListenCallbackFiresAndAddressReportsEphemeralPort",
+      "outcome": "passed",
+      "durationSeconds": 0.7454717,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ClosureRuntimeTests.ClosuresCreatedInLoopRetainIndependentCapturedParameters",
+      "outcome": "passed",
+      "durationSeconds": 0.1302092,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.SdkExternBindingTests.CompilationBindsReferencedExternToNativeAddress",
+      "outcome": "passed",
+      "durationSeconds": 0.0152376,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CompletedClassTests.SubclassSuperCallInitializesInheritedFields",
+      "outcome": "passed",
+      "durationSeconds": 0.0148848,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.YieldStarDelegatesAndCapturesReturnValue",
+      "outcome": "passed",
+      "durationSeconds": 0.1202613,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AsyncFunctionReturnsPromiseOfReturnValue",
+      "outcome": "passed",
+      "durationSeconds": 0.4068511,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsSequenceAndCompletesWithReturnValue",
+      "outcome": "passed",
+      "durationSeconds": 0.0272618,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AwaitedContinuationRunsAfterSynchronousCode",
+      "outcome": "passed",
+      "durationSeconds": 0.3895471,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ModuleLinkingTests.NamespaceCallsPassAnnotatedNumberArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.0623312,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorBreakAndContinueAcrossSegments",
+      "outcome": "passed",
+      "durationSeconds": 0.0598043,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.DynamicObjectRuntimeTests.ClassExpressionPrototypeAndInstanceofWork",
+      "outcome": "passed",
+      "durationSeconds": 0.0369026,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.NestedTryCatchRethrowAcrossAwaits",
+      "outcome": "passed",
+      "durationSeconds": 0.4172504,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.InvocationRuntimeTests.IndirectCallsDispatchMixedIntFloatSignaturesByIdentity",
+      "outcome": "passed",
+      "durationSeconds": 0.0112836,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.GeneratedBytesDecodeAsValidSubsetInstructions",
+      "outcome": "passed",
+      "durationSeconds": 0.0231768,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.HttpsServerTests.LinuxHttpsServerFailsWithUnsupportedDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.1219805,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.CodeGenerationTests.UnsupportedOperationFailsWithDiagnosticNamingTheOperation",
+      "outcome": "passed",
+      "durationSeconds": 0.0014189,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.BufferRuntimeTests.ReadFileSyncWithoutEncodingReturnsBuffer",
+      "outcome": "passed",
+      "durationSeconds": 1.3050923,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ReturnInsideSegmentedTryRunsFinallyAndResolves",
+      "outcome": "passed",
+      "durationSeconds": 0.6333597,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.PromiseAllRejectsWithFirstRejection",
+      "outcome": "passed",
+      "durationSeconds": 0.9705805,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.GeneratorRuntimeTests.GeneratorYieldsKeysInsideForIn",
+      "outcome": "passed",
+      "durationSeconds": 1.1856686,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ErrorObjectTests.ErrorCallWithoutNewAndNumericMessageConvert",
+      "outcome": "passed",
+      "durationSeconds": 0.0064963,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExecutableEmissionTests.EmittedExecutableExitsWithExpectedResultCode",
+      "outcome": "passed",
+      "durationSeconds": 0.0501874,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.ThrowAndRejectionThroughFinallyRethrowToOuterCatch",
+      "outcome": "passed",
+      "durationSeconds": 0.4207818,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.StdlibResolutionTests.StdlibSourcesAreEmbeddedResourcesNotStringLiterals",
+      "outcome": "passed",
+      "durationSeconds": 0.0083208,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.TimerRuntimeTests.AwaitingTimerPromiseResumesAfterExpiry",
+      "outcome": "passed",
+      "durationSeconds": 1.1002222,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.PromiseRuntimeTests.AsyncMethodSeesThisAcrossAwaits",
+      "outcome": "passed",
+      "durationSeconds": 0.2866822,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.CodeGeneration.Tests.ExternInvocationTests.NativeSdkFunctionReceivesCallSiteArguments",
+      "outcome": "passed",
+      "durationSeconds": 0.1513098,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.ComponentAndMemberJsxResolveTheirCallees",
+      "outcome": "passed",
+      "durationSeconds": 0.0017523,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.NonOptionalChainHasNoShortCircuitBlocks",
+      "outcome": "passed",
+      "durationSeconds": 0.000492,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.OptionalChainSkipsArgumentEvaluationOnNullish",
+      "outcome": "passed",
+      "durationSeconds": 0.0006249,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.IntrinsicJsxLowersToHelperWithStringTagArgument",
+      "outcome": "passed",
+      "durationSeconds": 0.002656,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ConstantFoldingTests.NonConstantOperationIsLeftUnchanged",
+      "outcome": "passed",
+      "durationSeconds": 0.0497922,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.DeadCodeTests.SideEffectingInstructionsAreRetainedEvenWhenResultsUnused",
+      "outcome": "passed",
+      "durationSeconds": 0.0016075,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.ArrayRestSlicesFromBindingIndex",
+      "outcome": "passed",
+      "durationSeconds": 0.0009357,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ConstantFoldingTests.PartiallyConstantExpressionLeavesOuterOperationUnchanged",
+      "outcome": "passed",
+      "durationSeconds": 0.0004564,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.OptionalMethodCallGuardsTheLoadedMethod",
+      "outcome": "passed",
+      "durationSeconds": 0.0015238,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.DeadCodeTests.UnusedPureInstructionAndItsDeadStoreAreRemoved",
+      "outcome": "passed",
+      "durationSeconds": 0.0019978,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.SwitchTryThrowProduceInstructions",
+      "outcome": "passed",
+      "durationSeconds": 0.0025994,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ConstantFoldingTests.ConstantArithmeticOperationIsReplacedByComputedValue",
+      "outcome": "passed",
+      "durationSeconds": 0.0071644,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.VariableAndExpressionStatementsProduceInstructions",
+      "outcome": "passed",
+      "durationSeconds": 0.0057289,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.CatchBindsThrownValueAndBreakPassesThroughFinally",
+      "outcome": "passed",
+      "durationSeconds": 0.0065414,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.DeadCodeTests.UnusedBinaryChainIsRemovedTransitively",
+      "outcome": "passed",
+      "durationSeconds": 0.0458897,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.ObjectArrayTemplateAndJsxProduceInstructions",
+      "outcome": "passed",
+      "durationSeconds": 0.0144119,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.CustomPassRunsAtItsPipelinePositionWithoutScannerChanges",
+      "outcome": "passed",
+      "durationSeconds": 0.0006039,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.DeadCodeTests.UsedStoresAndCallsSurviveElimination",
+      "outcome": "passed",
+      "durationSeconds": 0.0024941,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ConstantFoldingTests.NestedConstantExpressionsFoldTransitively",
+      "outcome": "passed",
+      "durationSeconds": 0.0023352,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ConstantFoldingTests.DivisionByZeroIsNotFolded",
+      "outcome": "passed",
+      "durationSeconds": 0.0027564,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.OptionalMemberShortCircuitsRemainingChain",
+      "outcome": "passed",
+      "durationSeconds": 0.0026788,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ConstantFoldingTests.ConstantOperationsFoldAcrossOperators",
+      "outcome": "passed",
+      "durationSeconds": 0.0016651,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.ArrowFunctionProducesOwnFunctionAndCallReference",
+      "outcome": "passed",
+      "durationSeconds": 0.0010628,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.DeadCodeTests.UnreachableBlockAfterReturnIsRemoved",
+      "outcome": "passed",
+      "durationSeconds": 0.0007849,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.ObjectRestCopiesSourceExcludingBoundKeys",
+      "outcome": "passed",
+      "durationSeconds": 0.0524697,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.ControlFlowProducesBlocksBranchesAndReturns",
+      "outcome": "passed",
+      "durationSeconds": 0.0059756,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.ProperLoweringTests.TryCatchFinallyRunsFinallyOnReturnCatchAndNormalPaths",
+      "outcome": "passed",
+      "durationSeconds": 0.0012588,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.BinaryUnaryCallMemberAndNewProduceInstructions",
+      "outcome": "passed",
+      "durationSeconds": 0.0069264,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.IntermediateRepresentation.Tests.LoweringTests.DefaultPipelinePassesExecuteInDefinedOrder",
+      "outcome": "passed",
+      "durationSeconds": 0.0446373,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.TemplateLiteralTypesInAliasesAndAnnotations",
+      "outcome": "passed",
+      "durationSeconds": 0.0230361,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserJsxCorpusTests.JsxConditionalBranchesAndMemberTagNames",
+      "outcome": "passed",
+      "durationSeconds": 0.0003601,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserJsxCorpusTests.JsxFragmentSelfClosingSpreadAndExpressionChildren",
+      "outcome": "passed",
+      "durationSeconds": 0.0013998,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserDiagnosticTests.MismatchedJsxClosingTagDiagnosticNamesBothTags",
+      "outcome": "passed",
+      "durationSeconds": 0.0002233,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.ClassesInterfacesTypeAliasesAndEnums",
+      "outcome": "passed",
+      "durationSeconds": 0.0073751,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.FunctionsControlFlowAndLoops",
+      "outcome": "passed",
+      "durationSeconds": 0.0040499,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.AllocationTests.SuccessiveTokenisationsReuseSuppliedBuffer",
+      "outcome": "passed",
+      "durationSeconds": 0.0040213,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.AllocationTests.ParserResetReusesInstanceAcrossParses",
+      "outcome": "passed",
+      "durationSeconds": 0.0006595,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.AllocationTests.RepeatedTokenTextsShareCanonicalStringInstance",
+      "outcome": "passed",
+      "durationSeconds": 0.0036112,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserDiagnosticTests.DeclaratorMissingNameDiagnosticAtEqualsToken",
+      "outcome": "passed",
+      "durationSeconds": 0.0001788,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserJsxCorpusTests.JsxElementAttributesChildrenAndNesting",
+      "outcome": "passed",
+      "durationSeconds": 0.0285926,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.AllocationTests.ParserNamesReuseTokenStringInstances",
+      "outcome": "passed",
+      "durationSeconds": 0.0004802,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.ObjectsArraysDestructuringCallsAndNew",
+      "outcome": "passed",
+      "durationSeconds": 0.0030481,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.AssignmentsConditionalsAndSequences",
+      "outcome": "passed",
+      "durationSeconds": 0.0025783,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.VariableDeclarationsWithTypesAndPrecedence",
+      "outcome": "passed",
+      "durationSeconds": 0.0005876,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.ImportsExportsSwitchAndTry",
+      "outcome": "passed",
+      "durationSeconds": 0.0051078,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserDiagnosticTests.UnclosedBlockDiagnosticAtEndOfInput",
+      "outcome": "passed",
+      "durationSeconds": 0.001373,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserTypeScriptCorpusTests.ArrowAsyncGenericAndTemplateExpressions",
+      "outcome": "passed",
+      "durationSeconds": 0.0013911,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.AllocationTests.ParserDoesNotCopyTokenArrayOnSuccessiveParses",
+      "outcome": "passed",
+      "durationSeconds": 0.0197058,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.AllocationTests.BenchmarkAllocationsAtOrBelowBaseline",
+      "outcome": "passed",
+      "durationSeconds": 0.1532374,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Parsing.Tests.ParserDiagnosticTests.MissingExpressionDiagnosticNamesOffendingTokenPosition",
+      "outcome": "passed",
+      "durationSeconds": 0.0211887,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.AwaitedPromiseAssignsMismatchedTypeDiagnoses",
+      "outcome": "passed",
+      "durationSeconds": 0.000131,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.ParametersImportsCatchBindingsAndTypeofQueriesResolve",
+      "outcome": "passed",
+      "durationSeconds": 0.0018253,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.AwaitedPromiseAssignsToWrappedType",
+      "outcome": "passed",
+      "durationSeconds": 0.000984,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.ReferencingLetConstBeforeDeclarationDiagnoses",
+      "outcome": "passed",
+      "durationSeconds": 0.0003302,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.ArrowVariableArgumentMismatchProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0007216,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.BlockAndParameterShadowsResolveToInnerDeclarations",
+      "outcome": "passed",
+      "durationSeconds": 0.002261,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.IdentifierResolvesToNearestEnclosingDeclaration",
+      "outcome": "passed",
+      "durationSeconds": 0.0077264,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.TypeofQueryTypeCheckingUsesReferencedValueType",
+      "outcome": "passed",
+      "durationSeconds": 0.000504,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.StructurallyMatchingObjectAssignmentProducesNoDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0070205,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.VarAndFunctionRedeclarationsStayLegal",
+      "outcome": "passed",
+      "durationSeconds": 0.0258776,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.SelfInitializerReferenceDiagnoses",
+      "outcome": "passed",
+      "durationSeconds": 0.0001497,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.AssigningDifferentTypeThanDeclaredProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0003271,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.ComponentTagsAndShorthandPropertiesResolve",
+      "outcome": "passed",
+      "durationSeconds": 0.0028498,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.ReturningDifferentTypeThanDeclaredProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0010329,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.LiteralTypeMismatchProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0001192,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.AmbientNodeGlobalsResolveWithoutImports",
+      "outcome": "passed",
+      "durationSeconds": 0.000466,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.DeferredAndVarReferencesBeforeDeclarationStayLegal",
+      "outcome": "passed",
+      "durationSeconds": 0.0001175,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.UserDeclarationShadowsAmbientNodeGlobal",
+      "outcome": "passed",
+      "durationSeconds": 0.0001813,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.CorrectlyTypedArgumentsProduceNoDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0006061,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.MatchingAssignmentsAndReturnsProduceNoDiagnostics",
+      "outcome": "passed",
+      "durationSeconds": 0.0019216,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.ShadowedNameResolvesToInnerDeclaration",
+      "outcome": "passed",
+      "durationSeconds": 0.001222,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.HoistedVarAndFunctionResolveThroughoutScope",
+      "outcome": "passed",
+      "durationSeconds": 0.000313,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.PropertyAssignmentMismatchProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0020411,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.CallMatchingNoOverloadProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0004081,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.OverloadedCallBindsToMatchingSignature",
+      "outcome": "passed",
+      "durationSeconds": 0.0002259,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.MethodArgumentMismatchProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0005634,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.DifferentlyTypedArgumentProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0328576,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.MethodReturnMismatchProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0030912,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.WrongArgumentCountProducesDiagnostic",
+      "outcome": "passed",
+      "durationSeconds": 0.0002199,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.UnresolvedIdentifiersProducePositionedDiagnostics",
+      "outcome": "passed",
+      "durationSeconds": 0.00372,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.PropertyNamesLabelsAndTypeNamesAreNotValueReferences",
+      "outcome": "passed",
+      "durationSeconds": 0.0070793,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.OverloadedCallReturnTypeComesFromMatchedSignature",
+      "outcome": "passed",
+      "durationSeconds": 0.000543,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.TypeCheckerTests.ShorthandObjectLiteralFieldsMatchDeclaredType",
+      "outcome": "passed",
+      "durationSeconds": 0.0001728,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.SemanticAnalysis.Tests.ScopeResolverTests.RedeclaringLetConstInSameScopeDiagnoses",
+      "outcome": "passed",
+      "durationSeconds": 0.0005793,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserErrorTests.UnterminatedStringNamesItsStartPosition",
+      "outcome": "passed",
+      "durationSeconds": 0.0008626,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ModuleCoverageTests.InternerDistinguishesEmptyWhitespaceAndUnicodeForms",
+      "outcome": "passed",
+      "durationSeconds": 0.0001057,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserErrorTests.IllegalControlCharacterNamesItsSourcePosition",
+      "outcome": "passed",
+      "durationSeconds": 0.000555,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.PostfixPrefixAndRegexHeuristics",
+      "outcome": "passed",
+      "durationSeconds": 0.0004951,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.SharedInternerKeepsIdsStableAcrossTokenisations",
+      "outcome": "passed",
+      "durationSeconds": 0.00088,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserJsxCorpusTests.NestedJsxInsideExpressionContainer",
+      "outcome": "passed",
+      "durationSeconds": 0.0201551,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.DistinctTokenTextsInStreamHaveDistinctIds",
+      "outcome": "passed",
+      "durationSeconds": 0.0056439,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.TokenPositionsTrackLineColumnAndOffset",
+      "outcome": "passed",
+      "durationSeconds": 0.0011148,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.TemplateLiteralWithNestedInterpolation",
+      "outcome": "passed",
+      "durationSeconds": 0.0008263,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.TokeniserCorpusInternsEachDistinctTextOnce",
+      "outcome": "passed",
+      "durationSeconds": 0.0018771,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.JsxBooleanAttributeAndSpreadAttribute",
+      "outcome": "passed",
+      "durationSeconds": 0.0003884,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.RegistryTests.RegisteringRegexPatternEnablesTokenisationWithoutScannerChanges",
+      "outcome": "passed",
+      "durationSeconds": 0.0069291,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.RepeatedTokenTextInStreamSharesInternedId",
+      "outcome": "passed",
+      "durationSeconds": 0.0058568,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.DistinctTextYieldsDistinctIntegerId",
+      "outcome": "passed",
+      "durationSeconds": 0.0069659,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.DecoratorAtAndQuestionDotDigitLookahead",
+      "outcome": "passed",
+      "durationSeconds": 0.0204951,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.ContextualKeywordDeclaredNameIsKeywordToken",
+      "outcome": "passed",
+      "durationSeconds": 0.0003565,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserJsxCorpusTests.ComparisonOperatorsAreNotJsxAfterOperands",
+      "outcome": "passed",
+      "durationSeconds": 0.0006334,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.RegistryTests.RegisteringKeywordAliasEnablesTokenisationWithoutScannerChanges",
+      "outcome": "passed",
+      "durationSeconds": 0.001582,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.NumericTrailingDotBeforeMemberAccess",
+      "outcome": "passed",
+      "durationSeconds": 0.0004538,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.PrivateNamesAndThisMemberAccess",
+      "outcome": "passed",
+      "durationSeconds": 0.0007013,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserErrorTests.IllegalCharacterNamesItsSourcePosition",
+      "outcome": "passed",
+      "durationSeconds": 0.0136407,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.RegexLiteralVersusDivide",
+      "outcome": "passed",
+      "durationSeconds": 0.0004485,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.InternTableContainsExactlyOneEntryPerDistinctText",
+      "outcome": "passed",
+      "durationSeconds": 0.0042236,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.StringsEscapesAndComments",
+      "outcome": "passed",
+      "durationSeconds": 0.0007979,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserJsxCorpusTests.FragmentAndSelfClosingElement",
+      "outcome": "passed",
+      "durationSeconds": 0.0005945,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ModuleCoverageTests.EveryPunctuatorAndOperatorTokenisesToItsKind",
+      "outcome": "passed",
+      "durationSeconds": 0.0331195,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.InternerTests.RepeatedIdenticalTextYieldsSameIntegerId",
+      "outcome": "passed",
+      "durationSeconds": 0.0001138,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.SupplementaryPlaneIdentifier",
+      "outcome": "passed",
+      "durationSeconds": 0.0004141,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ModuleCoverageTests.TokensPartitionSourceWithExactTextsAndPositions",
+      "outcome": "passed",
+      "durationSeconds": 0.0013397,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.ContextualKeywordsAreKeywordTokensNotIdentifiers",
+      "outcome": "passed",
+      "durationSeconds": 0.0049379,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.TypeScriptTypeSyntaxAndGenericsAreNotJsx",
+      "outcome": "passed",
+      "durationSeconds": 0.0005565,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.NumericLiteralFormsHaveExactText",
+      "outcome": "passed",
+      "durationSeconds": 0.0066438,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.InvalidNumericLiteralsAreTokenisationErrors",
+      "outcome": "passed",
+      "durationSeconds": 0.0017567,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.LineSeparatorCountsAsLineBreakForPositions",
+      "outcome": "passed",
+      "durationSeconds": 0.0004152,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.InvalidStringEscapeIsTokenisationErrorAtEscapePosition",
+      "outcome": "passed",
+      "durationSeconds": 0.0004894,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.RegistryTests.DefaultRegistryEnumeratesEveryTokenKindExactlyOnce",
+      "outcome": "passed",
+      "durationSeconds": 0.0026977,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.RegistryTests.DefaultRegistryCoversEveryKeywordAndPunctuatorKind",
+      "outcome": "passed",
+      "durationSeconds": 0.0199901,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.GenericArrowTypeParametersAreNotJsx",
+      "outcome": "passed",
+      "durationSeconds": 0.0003677,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.AsyncArrowReturningJsx",
+      "outcome": "passed",
+      "durationSeconds": 0.0003475,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.KeywordsIdentifiersAndTypes",
+      "outcome": "passed",
+      "durationSeconds": 0.0201215,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.OperatorsUseLongestMatch",
+      "outcome": "passed",
+      "durationSeconds": 0.0003324,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.ContextualKeywordsAfterDotAreKeywordTokens",
+      "outcome": "passed",
+      "durationSeconds": 0.0003406,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserJsxCorpusTests.ElementWithAttributesTextAndExpressionChildren",
+      "outcome": "passed",
+      "durationSeconds": 0.0008131,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.UnicodeIdentifiersBomAndEscapedIdentifierStart",
+      "outcome": "passed",
+      "durationSeconds": 0.0008585,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ProperLexingTests.JsxAttributeStringBackslashDoesNotEscapeQuote",
+      "outcome": "passed",
+      "durationSeconds": 0.0005426,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.RegistryTests.RegisteringPunctuatorPatternEnablesTokenisationWithoutScannerChanges",
+      "outcome": "passed",
+      "durationSeconds": 0.0008346,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ModuleCoverageTests.EveryKeywordWordTokenisesToItsKeywordKind",
+      "outcome": "passed",
+      "durationSeconds": 0.0233828,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.ModuleCoverageTests.EmptyAndWhitespaceOnlySourcesYieldSingleEndOfFile",
+      "outcome": "passed",
+      "durationSeconds": 0.0009763,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.Tokenisation.Tests.TokeniserTypeScriptCorpusTests.TemplateLiteralWithoutInterpolationIsSingleTail",
+      "outcome": "passed",
+      "durationSeconds": 0.0003428,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.MappedTypeSubstitutesKeyParameterInValueType",
+      "outcome": "passed",
+      "durationSeconds": 0.0037478,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.MappedTypeWithoutConcreteKeysFailsLoudly",
+      "outcome": "passed",
+      "durationSeconds": 0.0033482,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.EveryPrimitiveHasDefinedRuntimeSizeAndAlignment",
+      "outcome": "passed",
+      "durationSeconds": 0.0019345,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.ParsedObjectTypeConvertsToLaidOutObject",
+      "outcome": "passed",
+      "durationSeconds": 0.0009958,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.MappedTypeModifiersAreRetainedOnConvertedFields",
+      "outcome": "passed",
+      "durationSeconds": 0.0005301,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.ObjectFieldOffsetsFollowAlignmentLayout",
+      "outcome": "passed",
+      "durationSeconds": 0.0007571,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.MappedTypeOverConcreteUnionConvertsToObjectWithMappedFields",
+      "outcome": "passed",
+      "durationSeconds": 0.0010069,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.ConditionalTypeSelectsBranchOverConcreteTypes",
+      "outcome": "passed",
+      "durationSeconds": 0.0008578,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.UnresolvedNamedTypeFailsLoudlyAndResolverSuppliesIt",
+      "outcome": "passed",
+      "durationSeconds": 0.0005352,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.TypeofQueryConvertsToReferencedValueType",
+      "outcome": "passed",
+      "durationSeconds": 0.0203076,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.PromiseTypeConvertsToPromiseRuntimeType",
+      "outcome": "passed",
+      "durationSeconds": 0.0021719,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.CompositeTypesRecordTheirConstituents",
+      "outcome": "passed",
+      "durationSeconds": 0.0038378,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.TupleOffsetsFollowAlignmentLayout",
+      "outcome": "passed",
+      "durationSeconds": 0.000352,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.ConditionalTypeBindsInferInExtendsPattern",
+      "outcome": "passed",
+      "durationSeconds": 0.0050417,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.ParsedPrimitiveKeywordsConvertToDefinedSizes",
+      "outcome": "passed",
+      "durationSeconds": 0.0100341,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.ParsedCompositeTypesConvertWithConstituents",
+      "outcome": "passed",
+      "durationSeconds": 0.0031744,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    },
+    {
+      "testName": "TypeScriptRuntime.TypeSystem.Tests.RuntimeTypeTests.KeyofConvertsToUnionOfMemberNameLiterals",
+      "outcome": "passed",
+      "durationSeconds": 0.0041745,
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj"
+    }
+  ],
+  "projects": [
+    {
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.CodeGeneration.Tests\\TypeScriptRuntime.CodeGeneration.Tests.csproj",
+      "status": "completed",
+      "passed": 279,
+      "failed": 0,
+      "total": 279
+    },
+    {
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.IntermediateRepresentation.Tests\\TypeScriptRuntime.IntermediateRepresentation.Tests.csproj",
+      "status": "completed",
+      "passed": 29,
+      "failed": 0,
+      "total": 29
+    },
+    {
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Parsing.Tests\\TypeScriptRuntime.Parsing.Tests.csproj",
+      "status": "completed",
+      "passed": 21,
+      "failed": 0,
+      "total": 21
+    },
+    {
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.SemanticAnalysis.Tests\\TypeScriptRuntime.SemanticAnalysis.Tests.csproj",
+      "status": "completed",
+      "passed": 34,
+      "failed": 0,
+      "total": 34
+    },
+    {
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.Tokenisation.Tests\\TypeScriptRuntime.Tokenisation.Tests.csproj",
+      "status": "completed",
+      "passed": 49,
+      "failed": 0,
+      "total": 49
+    },
+    {
+      "projectPath": "C:\\Users\\jhuds\\Desktop\\projects\\dotnet\\agentic-programming-language-test\\TypeScriptRuntime.TypeSystem.Tests\\TypeScriptRuntime.TypeSystem.Tests.csproj",
+      "status": "completed",
+      "passed": 17,
+      "failed": 0,
+      "total": 17
+    }
+  ],
+  "specRevisions": {
+    "typescript-runtime": 94
+  },
+  "outcome": "passed",
+  "passedCount": 429,
+  "failedCount": 0
+}

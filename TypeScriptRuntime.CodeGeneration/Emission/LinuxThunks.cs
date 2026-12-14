@@ -43,6 +43,8 @@ internal static class LinuxThunks
         "FindNextFileW" => FindNextFileW(),
         "FindClose" => FindClose(),
         "GetLastError" => GetLastErrorThunk(),
+        "BCryptGenRandom" => BCryptGenRandomThunk(),
+        "BCryptOpenAlgorithmProvider" => ZeroReturn(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
@@ -98,6 +100,42 @@ internal static class LinuxThunks
     {
         var w = new ThunkWriter();
         w.MovRegImm32(RAX, 2);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>BCryptGenRandom(buf, len, flags) over getrandom(318):
+    /// loops until the buffer is filled; returns NTSTATUS 0 on success,
+    /// nonzero on failure (TR-061).</summary>
+    private static byte[] BCryptGenRandomThunk()
+    {
+        var w = new ThunkWriter();
+        string loop = w.NewLabel(), done = w.NewLabel(), fail = w.NewLabel();
+        w.Push(RBX); w.Push(R12);
+        w.MovRegReg(RBX, RDX);               // cursor = pbBuffer (Win64 arg2)
+        w.MovRegReg(R12, R8);                // remaining = cbBuffer (arg3)
+        w.Mark(loop);
+        w.TestSame(R12);
+        w.Jcc(0x4, done);                    // je done (filled)
+        w.MovRegReg(RDI, RBX);
+        w.MovRegReg(RSI, R12);
+        w.XorReg32(RDX);                     // flags = 0
+        w.MovRegImm32(RAX, 318);             // getrandom
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0x4, fail);                    // je fail (no progress)
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.AddRegReg(RBX, RAX);
+        w.SubRegReg(R12, RAX);
+        w.Jmp(loop);
+        w.Mark(done);
+        w.XorReg32(RAX);                     // NTSTATUS 0 (success)
+        w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(fail);
+        w.MovRegImm32(RAX, unchecked((int)0xC0000001));
+        w.Pop(R12); w.Pop(RBX);
         w.Ret();
         return w.Build();
     }

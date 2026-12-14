@@ -116,6 +116,9 @@ public sealed class SdkExternBinder
         ["CertCloseStore"] = ("crypt32.dll", "CertCloseStore"),
         ["CryptStringToBinaryW"] = ("crypt32.dll", "CryptStringToBinaryW"),
         ["CryptStringToBinaryA"] = ("crypt32.dll", "CryptStringToBinaryA"),
+        // Random bytes (TR-061): system RNG behind crypto.randomBytes.
+        ["BCryptGenRandom"] = ("bcrypt.dll", "BCryptGenRandom"),
+        ["BCryptOpenAlgorithmProvider"] = ("bcrypt.dll", "BCryptOpenAlgorithmProvider"),
     };
     private readonly Dictionary<string, IntPtr> _cache = new(StringComparer.Ordinal);
     private readonly Func<string, string, IntPtr> _exportResolver;

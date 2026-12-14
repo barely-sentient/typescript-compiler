@@ -208,6 +208,11 @@ public partial class WindowsX64CodeGenerator
                 EmitFsPrimCall(instruction, fsTarget);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeCryptoPrimRandomBytes" })
+            {
+                EmitCryptoPrimRandomBytes(instruction);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }
                 && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
             {

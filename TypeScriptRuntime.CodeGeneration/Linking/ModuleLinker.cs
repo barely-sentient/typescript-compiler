@@ -490,7 +490,7 @@ public static class ModuleLinker
     /// </summary>
     private static readonly HashSet<string> CoreModuleNames = new(StringComparer.Ordinal)
     {
-        "fs-primitives", "os", "path", "process", "console", "net",
+        "fs-primitives", "crypto-primitives", "os", "path", "process", "console", "net",
     };
 
     /// <summary>True when any <c>fs</c> identifier in the program is

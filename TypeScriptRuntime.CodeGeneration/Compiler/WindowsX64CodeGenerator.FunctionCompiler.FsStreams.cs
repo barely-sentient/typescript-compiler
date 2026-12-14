@@ -467,6 +467,70 @@ public partial class WindowsX64CodeGenerator
         /// <summary>Path/process emitters (PathProcess.cs) still require a
         /// statically string-typed operand; fs prims deliberately do not
         /// (their TS layer guards shapes and params are untyped).</summary>
+        /// <summary>crypto-primitives.randomBytes(n) → Buffer, or null (0)
+        /// on entropy-source failure (TR-061). The RNG provider handle is
+        /// opened once and cached at blob+184 (NULL alg is rejected with
+        /// STATUS_INVALID_HANDLE on current Windows — probe-verified).
+        /// Linux maps to getrandom via thunks (NTSTATUS-shaped).</summary>
+        private void EmitCryptoPrimRandomBytes(IrInstruction instruction)
+        {
+            if (instruction.Result is null || instruction.Arguments.Count != 1) throw Unsupported(instruction);
+            int resultSlot = SlotOffset(instruction.Result);
+            int lenSlot = SlotOffset("$arrLen");
+            int bufSlot = SlotOffset("$pathSeg");
+            int handleSlot = SlotOffset("$fsHandle");
+            string cachedLabel = NewLocalLabel("crypto-rand-cached");
+            string haveHandleLabel = NewLocalLabel("crypto-rand-havehandle");
+            string failLabel = NewLocalLabel("crypto-rand-fail");
+            string okLabel = NewLocalLabel("crypto-rand-ok");
+            string doneLabel = NewLocalLabel("crypto-rand-done");
+            LoadIntOperand(instruction.Arguments[0].Operand, Rax, OperationName(instruction));
+            EmitMovMemFromReg(lenSlot, Rax);
+            // Cached handle at blob+184?
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 184);
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccLocal(0x5, cachedLabel);       // jne cached
+            // BCryptOpenAlgorithmProvider(&handle, L"RNG", NULL, 0)
+            EmitLeaRegRspDisp(Rcx, handleSlot);
+            EmitLeaString(Rdx, internStringBlob("RNG"));
+            Emit(0x48, 0x83, 0xC2, 0x10);          // wide payload (+16)
+            EmitXor32(R8);
+            EmitXor32(R9);
+            EmitSubRsp(32);
+            EmitBinderCall("BCryptOpenAlgorithmProvider");
+            EmitAddRsp(32);
+            EmitRegReg(0x85, Rax, Rax);
+            EmitJccLocal(0x5, failLabel);         // jne fail (NTSTATUS != 0)
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitMovMemDispFromReg(184, Rax, Rcx); // cache handle at blob+184
+            EmitJmp(haveHandleLabel);
+            MarkLocalLabel(cachedLabel);
+            EmitMovMemFromReg(handleSlot, Rcx);
+            MarkLocalLabel(haveHandleLabel);
+            EmitAllocBufferSized(lenSlot, bufSlot);
+            EmitMovRegFromMem(Rcx, handleSlot);
+            EmitMovRegFromMem(Rdx, bufSlot);
+            Emit(0x48, 0x83, 0xC2, 0x10);          // pbBuffer = payload
+            EmitMovRegFromMem(R8, lenSlot);       // cbBuffer
+            EmitXor32(R9);                        // dwFlags = 0
+            EmitSubRsp(32);
+            EmitBinderCall("BCryptGenRandom");
+            EmitAddRsp(32);
+            EmitRegReg(0x85, Rax, Rax);           // NTSTATUS == 0?
+            EmitJccLocal(0x4, okLabel);           // je ok
+            EmitJmp(failLabel);
+            MarkLocalLabel(okLabel);
+            EmitMovRegFromMem(Rax, bufSlot);
+            EmitMovMemFromReg(resultSlot, Rax);
+            EmitJmp(doneLabel);
+            MarkLocalLabel(failLabel);
+            EmitXor32(Rax);
+            EmitMovMemFromReg(resultSlot, Rax);   // null on failure
+            MarkLocalLabel(doneLabel);
+        }
+
         private IrOperand RequireFsStringOperand(IrInstruction instruction, int argIndex)
         {
             IrOperand operand = instruction.Arguments[argIndex].Operand;
