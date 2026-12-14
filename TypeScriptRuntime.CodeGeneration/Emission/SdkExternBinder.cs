@@ -35,6 +35,10 @@ public sealed class SdkExternBinder
         ["ExitProcess"] = ("kernel32.dll", "ExitProcess"),
         ["Sleep"] = ("kernel32.dll", "Sleep"),
         ["GetCurrentProcessId"] = ("kernel32.dll", "GetCurrentProcessId"),
+        // Signal prims (TR-063): console control handler + cross-process kill.
+        ["SetConsoleCtrlHandler"] = ("kernel32.dll", "SetConsoleCtrlHandler"),
+        ["OpenProcess"] = ("kernel32.dll", "OpenProcess"),
+        ["TerminateProcess"] = ("kernel32.dll", "TerminateProcess"),
         ["GetCurrentThreadId"] = ("kernel32.dll", "GetCurrentThreadId"),
         ["GetTickCount64"] = ("kernel32.dll", "GetTickCount64"),
         ["GetLastError"] = ("kernel32.dll", "GetLastError"),

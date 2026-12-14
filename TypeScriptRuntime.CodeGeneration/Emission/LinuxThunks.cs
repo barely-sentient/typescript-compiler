@@ -45,6 +45,12 @@ internal static class LinuxThunks
         "GetLastError" => GetLastErrorThunk(),
         "BCryptGenRandom" => BCryptGenRandomThunk(),
         "BCryptOpenAlgorithmProvider" => ZeroReturn(),
+        // Signal prims (TR-063): no console; handler install is a no-op stub
+        // (self-delivery is in-process via the pending mask), cross-process
+        // kill maps to kill(2) with the pid carried as the "handle".
+        "SetConsoleCtrlHandler" => ZeroReturn(),
+        "OpenProcess" => OpenProcess(),
+        "TerminateProcess" => TerminateProcess(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
@@ -595,6 +601,30 @@ internal static class LinuxThunks
         var w = new ThunkWriter();
         w.MovRegImm32(RAX, 39);              // getpid
         w.Syscall();
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>OpenProcess(access, inherit, pid): the pid itself is the
+    /// handle (validated by kill at TerminateProcess time) (TR-063).</summary>
+    private static byte[] OpenProcess()
+    {
+        var w = new ThunkWriter();
+        w.MovRegReg(RAX, R8);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>TerminateProcess(handle=pid, code): kill(pid, SIGKILL)
+    /// (TR-063). Returns 1 so callers proceed to CloseHandle.</summary>
+    private static byte[] TerminateProcess()
+    {
+        var w = new ThunkWriter();
+        w.MovRegReg(RDI, RCX);
+        w.MovRegImm32(RSI, 9);               // SIGKILL
+        w.MovRegImm32(RAX, 62);              // kill
+        w.Syscall();
+        w.MovRegImm32(RAX, 1);
         w.Ret();
         return w.Build();
     }

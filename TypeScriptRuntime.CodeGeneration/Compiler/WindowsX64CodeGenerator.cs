@@ -192,7 +192,7 @@ public sealed partial class WindowsX64CodeGenerator
         // Timers/nextTick (TR-045) drive the event-loop drain at the epilogue.
         bool moduleUsesTimers = module.Functions
             .SelectMany(f => f.AllInstructions)
-            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" });
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" or "$nodeProcessOn" or "$nodeProcessKill" or "$nodeProcessOff" });
         // HTTP servers/clients (TR-054/TR-055) and net (layered SDK) keep the
         // epilogue alive on sockets. TLS (TR-056/057) additionally gates the
         // WinHTTP/Schannel pump emission: its binder calls must not leak
@@ -498,7 +498,10 @@ public sealed partial class WindowsX64CodeGenerator
             if (target.StartsWith("$nodeProcess", StringComparison.Ordinal) || target.StartsWith("$nodeEnv", StringComparison.Ordinal))
             {
                 Bind("GetCommandLineW"); Bind("CommandLineToArgvW"); Bind("GetEnvironmentVariableW");
-                Bind("ExitProcess"); Bind("VirtualAlloc"); continue;
+                Bind("ExitProcess"); Bind("VirtualAlloc");
+                // Signal prims (TR-063): console handler install + kill.
+                Bind("SetConsoleCtrlHandler"); Bind("GetCurrentProcessId"); Bind("OpenProcess"); Bind("TerminateProcess"); Bind("CloseHandle");
+                continue;
             }
             Bind(target);
         }
@@ -914,6 +917,13 @@ public sealed partial class WindowsX64CodeGenerator
         Add("$argvWide");
         Add("$argvIndex");
         Add("$argvStr");
+        Add("$sigId");
+        Add("$sigCb");
+        Add("$sigReg");
+        Add("$sigNode");
+        Add("$sigPrev");
+        Add("$sigHandle");
+        Add("$sigMsg");
         Add("$allState");
         Add("$allResults");
         Add("$allIndex");

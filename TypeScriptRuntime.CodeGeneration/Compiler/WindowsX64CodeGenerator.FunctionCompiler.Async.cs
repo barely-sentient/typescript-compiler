@@ -1471,6 +1471,7 @@ public partial class WindowsX64CodeGenerator
             string doneLabel = NewLocalLabel("ev-done");
             string timerWorkLabel = NewLocalLabel("ev-timerwork");
             string sockStepLabel = NewLocalLabel("ev-sockstep");
+            string sigLabel = NewLocalLabel("ev-sig");
             int nowSlot = SlotOffset("$fsSize");
             MarkLocalLabel(loopLabel);
             EmitLeaString(Rax, 0);
@@ -1481,6 +1482,11 @@ public partial class WindowsX64CodeGenerator
             EmitMovRegFromMemDisp(Rcx, Rax, 16);   // microtask head?
             EmitRegReg(0x85, Rcx, Rcx);
             EmitJccNotEqual(mtLabel);
+            // Pending process signals (TR-063) fire before timers.
+            EmitLeaString(Rax, 0);
+            EmitMovRegFromMemDisp(Rcx, Rax, 144);  // pending signal mask?
+            EmitRegReg(0x85, Rcx, Rcx);
+            EmitJccNotEqual(sigLabel);
             EmitLeaString(Rax, 0);
             EmitMovRegFromMemDisp(Rcx, Rax, 112);  // timer head?
             EmitRegReg(0x85, Rcx, Rcx);
@@ -1575,6 +1581,63 @@ public partial class WindowsX64CodeGenerator
             MarkLocalLabel(mtLabel);
             EmitDrainMicrotasks();
             EmitJmp(loopLabel);
+            // Signal dispatch (TR-063): fire each pending signal's handler
+            // list (task-shaped nodes) via the timer-callback invoker. A
+            // pending signal with no handler takes Node's default action
+            // (terminate) in standalone executables; in-process hosts just
+            // drop it (the bit was already cleared above).
+            MarkLocalLabel(sigLabel);
+            {
+                int sigRegSlot = SlotOffset("$sigReg");
+                int sigNodeSlot = SlotOffset("$sigNode");
+                for (int idx = 0; idx < 4; idx++)
+                {
+                    string nextIdxLabel = NewLocalLabel($"ev-sig{idx}-next");
+                    string nodeLoopLabel = NewLocalLabel($"ev-sig{idx}-loop");
+                    string noHandlerLabel = NewLocalLabel($"ev-sig{idx}-nohandler");
+                    // Pending bit set?
+                    EmitLeaString(Rax, 0);
+                    EmitMovRegFromMemDisp(Rcx, Rax, 144);
+                    EmitMovRegImm64(Rdx, 1L << idx);
+                    EmitRegReg(0x21, Rcx, Rdx);        // and rcx, rdx
+                    EmitJccLocal(0x4, nextIdxLabel);   // je next (not pending)
+                    // Clear the bit before invoking (handlers may re-raise).
+                    EmitMovRegImm64(Rcx, ~(1L << idx));
+                    EmitLeaString(Rax, 0);
+                    Emit(0x48, 0x21, 0x88); EmitInt32(144); // and [rax+144], rcx
+                    // node = registry head for idx (0 when no registry/head).
+                    EmitLeaString(Rax, 0);
+                    EmitMovRegFromMemDisp(Rax, Rax, 152); // rax = registry
+                    EmitMovMemFromReg(sigRegSlot, Rax);
+                    EmitRegReg(0x85, Rax, Rax);
+                    EmitJccLocal(0x4, noHandlerLabel); // je nohandler
+                    EmitMovRegFromMem(Rax, sigRegSlot);
+                    EmitMovRegImm64(Rcx, idx);
+                    EmitMovRegFromIndex(Rax, Rax, Rcx, 128); // head
+                    EmitMovMemFromReg(sigNodeSlot, Rax);
+                    MarkLocalLabel(nodeLoopLabel);
+                    EmitMovRegFromMem(Rax, sigNodeSlot);
+                    EmitRegReg(0x85, Rax, Rax);
+                    EmitJccLocal(0x4, nextIdxLabel);   // je next (list done)
+                    EmitMovMemFromReg(MtTaskSlot, Rax); // $mtTask = node
+                    EmitInvokeTimerCallback();
+                    EmitMovRegFromMem(Rax, sigNodeSlot);
+                    EmitMovRegFromMemDisp(Rax, Rax, 32); // node = node.next
+                    EmitMovMemFromReg(sigNodeSlot, Rax);
+                    EmitJmp(nodeLoopLabel);
+                    MarkLocalLabel(noHandlerLabel);
+                    if (StandaloneExecutable)
+                    {
+                        EmitMovRegImm64(Rcx, 1);
+                        Emit(0x48, 0x83, 0xEC, 0x20);
+                        EmitBinderCall("ExitProcess");
+                        Emit(0x48, 0x83, 0xC4, 0x20);
+                        Emit(0x0F, 0x0B);
+                    }
+                    MarkLocalLabel(nextIdxLabel);
+                }
+                EmitJmp(loopLabel);
+            }
             // Socket step (TR-054): reached only via jumps from the loop
             // head / sleep branch. doneLabel (the exit) must come AFTER the
             // step code, or its no-work jump falls back into the step.

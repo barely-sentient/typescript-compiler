@@ -5658,6 +5658,32 @@ internal sealed class AstLowerer
                     : EmitConstantOperand(IrConstant.Numeric("0"));
                 return EmitFsSpecialCall("$nodeProcessExit", code);
             }
+            // Signal surface (TR-063): process.on/kill/removeListener/off over
+            // the $nodeProcessOn/$nodeProcessKill/$nodeProcessOff prims.
+            // Signal-name validation happens in the prims (runtime throw).
+            if (BuiltinModuleOf(oid) == "process" && prop == "on")
+            {
+                RequireArgumentCount(call, 2, 2, "process.on");
+                IrOperand signal = LowerExpression(call.Arguments[0]);
+                IrOperand handler = LowerExpression(call.Arguments[1]);
+                return EmitFsSpecialCall("$nodeProcessOn", signal, handler);
+            }
+            if (BuiltinModuleOf(oid) == "process" && prop == "kill")
+            {
+                RequireArgumentCount(call, 1, 2, "process.kill");
+                IrOperand pid = LowerExpression(call.Arguments[0]);
+                IrOperand signal = call.Arguments.Count == 2
+                    ? LowerExpression(call.Arguments[1])
+                    : EmitConstantOperand(IrConstant.String("\"SIGTERM\""));
+                return EmitFsSpecialCall("$nodeProcessKill", pid, signal);
+            }
+            if (BuiltinModuleOf(oid) == "process" && prop is "removeListener" or "off")
+            {
+                RequireArgumentCount(call, 2, 2, $"process.{prop}");
+                IrOperand signal = LowerExpression(call.Arguments[0]);
+                IrOperand handler = LowerExpression(call.Arguments[1]);
+                return EmitFsSpecialCall("$nodeProcessOff", signal, handler);
+            }
         }
 
         // process.stdout.write / process.stderr.write (TR-046).
