@@ -39,6 +39,13 @@ public sealed class SdkExternBinder
         ["SetConsoleCtrlHandler"] = ("kernel32.dll", "SetConsoleCtrlHandler"),
         ["OpenProcess"] = ("kernel32.dll", "OpenProcess"),
         ["TerminateProcess"] = ("kernel32.dll", "TerminateProcess"),
+        // child_process prims (TR-062): process creation + anonymous pipes.
+        ["CreateProcessW"] = ("kernel32.dll", "CreateProcessW"),
+        ["CreatePipe"] = ("kernel32.dll", "CreatePipe"),
+        ["SetHandleInformation"] = ("kernel32.dll", "SetHandleInformation"),
+        ["WaitForSingleObject"] = ("kernel32.dll", "WaitForSingleObject"),
+        ["GetExitCodeProcess"] = ("kernel32.dll", "GetExitCodeProcess"),
+        ["PeekNamedPipe"] = ("kernel32.dll", "PeekNamedPipe"),
         ["GetCurrentThreadId"] = ("kernel32.dll", "GetCurrentThreadId"),
         ["GetTickCount64"] = ("kernel32.dll", "GetTickCount64"),
         ["GetLastError"] = ("kernel32.dll", "GetLastError"),

@@ -213,6 +213,12 @@ public partial class WindowsX64CodeGenerator
                 EmitCryptoPrimRandomBytes(instruction);
                 return;
             }
+            if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } childTarget }
+                && childTarget.StartsWith("$nodeChild", StringComparison.Ordinal))
+            {
+                EmitChildCall(instruction, childTarget);
+                return;
+            }
             if (instruction.Left is { Kind: IrOperandKind.FunctionReference, Name: { } pathTarget }
                 && pathTarget.StartsWith("$nodePath", StringComparison.Ordinal))
             {

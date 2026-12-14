@@ -94,7 +94,7 @@ public sealed partial class WindowsX64CodeGenerator
     /// nextTick queue head/tail, timer list head and next timer id (TR-045),
     /// promise registry head and initial-stack pointer (TR-048/TR-049),
     /// http listen/connection list heads (TR-054).</summary>
-    public const int HandlerBlobSize = 192;
+    public const int HandlerBlobSize = 200;
 
     private readonly SdkExternBinder _binder;
     private readonly bool _importExternCalls;
@@ -192,7 +192,7 @@ public sealed partial class WindowsX64CodeGenerator
         // Timers/nextTick (TR-045) drive the event-loop drain at the epilogue.
         bool moduleUsesTimers = module.Functions
             .SelectMany(f => f.AllInstructions)
-            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" or "$nodeProcessOn" or "$nodeProcessKill" or "$nodeProcessOff" });
+            .Any(i => i.Left is { Kind: IrOperandKind.FunctionReference, Name: "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick" or "$nodeProcessOn" or "$nodeProcessKill" or "$nodeProcessOff" or "$nodeChildSpawn" or "$nodeChildSetCallback" or "$nodeChildGetPid" or "$nodeChildTerminate" or "$nodeChildWriteStdin" or "$nodeChildCloseStdin" or "$nodeChildGetExitCode" });
         // HTTP servers/clients (TR-054/TR-055) and net (layered SDK) keep the
         // epilogue alive on sockets. TLS (TR-056/057) additionally gates the
         // WinHTTP/Schannel pump emission: its binder calls must not leak
@@ -489,6 +489,7 @@ public sealed partial class WindowsX64CodeGenerator
             if (target is "$nodeTlsConnect" or "$nodeTlsCreateServer") { Bind("VirtualAlloc"); Bind("WideCharToMultiByte"); Bind("MultiByteToWideChar"); Bind("WinHttpOpen"); Bind("WinHttpConnect"); Bind("WinHttpOpenRequest"); Bind("WinHttpSendRequest"); Bind("WinHttpReceiveResponse"); Bind("WinHttpReadData"); Bind("WinHttpQueryHeaders"); Bind("WinHttpQueryDataAvailable"); Bind("WinHttpCloseHandle"); Bind("WinHttpSetOption"); Bind("AcquireCredentialsHandleW"); Bind("FreeCredentialsHandle"); Bind("AcceptSecurityContext"); Bind("DeleteSecurityContext"); Bind("EncryptMessage"); Bind("DecryptMessage"); Bind("QueryContextAttributesW"); Bind("PFXImportCertStore"); Bind("CertEnumCertificatesInStore"); Bind("CertDuplicateCertificateContext"); Bind("CertFreeCertificateContext"); Bind("CertCloseStore"); Bind("CryptStringToBinaryW"); Bind("CryptStringToBinaryA"); Bind("ioctlsocket"); Bind("CreateFileW"); Bind("GetFileSizeEx"); Bind("ReadFile"); Bind("CloseHandle"); continue; } // tls transport (layered SDK)
             if (target is "$nodeStreamPipeStdout" or "$nodeStreamPipeStderr") { Bind("GetStdHandle"); Bind("WriteFile"); Bind("CreateFileW"); Bind("GetFileSizeEx"); Bind("ReadFile"); Bind("CloseHandle"); Bind("VirtualAlloc"); Bind("MultiByteToWideChar"); continue; } // stream pipe to stdio (P3.11)
             if (target == "$nodeCryptoPrimRandomBytes") { Bind("VirtualAlloc"); Bind("BCryptGenRandom"); Bind("BCryptOpenAlgorithmProvider"); continue; } // crypto primitive (TR-061)
+            if (target is "$nodeChildSpawn" or "$nodeChildSetCallback" or "$nodeChildGetPid" or "$nodeChildTerminate" or "$nodeChildWriteStdin" or "$nodeChildCloseStdin" or "$nodeChildGetExitCode") { Bind("VirtualAlloc"); Bind("CreateProcessW"); Bind("CreatePipe"); Bind("SetHandleInformation"); Bind("GetStdHandle"); Bind("CloseHandle"); Bind("GetLastError"); Bind("TerminateProcess"); Bind("WriteFile"); Bind("WaitForSingleObject"); Bind("GetExitCodeProcess"); Bind("PeekNamedPipe"); Bind("ReadFile"); Bind("Sleep"); continue; } // child_process prims (TR-062)
             if (target is "$nodeSetTimeout" or "$nodeSetInterval" or "$nodeClearTimeout" or "$nodeProcessNextTick") { Bind("GetTickCount64"); Bind("Sleep"); Bind("VirtualAlloc"); Bind("ExitProcess"); Bind("GetStdHandle"); Bind("WideCharToMultiByte"); Bind("WriteFile"); continue; } // timers (TR-045)
             if (target == "$nodeToStringString")
             {
@@ -1149,6 +1150,11 @@ public sealed partial class WindowsX64CodeGenerator
                                 _slotTypes[instruction.Name] = valueType;
                             if (OperandLayout(instruction.Left) is { } storedLayout)
                                 _slotLayouts[instruction.Name] = storedLayout;
+                            else
+                                // Last store wins: a layout-less value overwrites
+                                // any layout a previous (e.g. sibling-branch)
+                                // store left on this slot.
+                                _slotLayouts.Remove(instruction.Name);
                             if (CandidatesOf(instruction.Left) is { } storeCands)
                                 slotFnCandidates[instruction.Name] = storeCands;
                             break;
@@ -1228,7 +1234,10 @@ public sealed partial class WindowsX64CodeGenerator
                                 };
                             break;
                         case IrOpcode.LoadMember when instruction.Result is not null && instruction.Name is not null:
-                            if (_untypedParamSlots.Contains(instruction.Name) || _taintedSlots.Contains(instruction.Name))
+                            // Taint propagates from the RECEIVER (Left), not the
+                            // member name: a member loaded from an untyped/tainted
+                            // object is itself tainted (e.g. err.code: number).
+                            if (IsTainted(instruction.Left))
                                 _taintedRegs.Add(instruction.Result);
                             if (OperandLayout(instruction.Left) is { } loadLayout
                                 && loadLayout.FieldTypes.TryGetValue(instruction.Name, out var fieldType))

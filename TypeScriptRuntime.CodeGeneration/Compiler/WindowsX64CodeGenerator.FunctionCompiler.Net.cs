@@ -1086,7 +1086,7 @@ public partial class WindowsX64CodeGenerator
         private void EmitCmpRegImm8ForHttp(int reg, int imm) =>
             Emit(0x48, 0x83, (byte)(0xF8 + (reg & 7)), (byte)imm);
 
-        private void EmitSocketStep(string loopLabel, string doneLabel)
+        private void EmitSocketStep(string loopLabel, string doneLabel, string? childStepLabel = null)
         {
             string noWorkLabel = NewLocalLabel("sock-step-nowork");
             string haveWorkLabel = NewLocalLabel("sock-step-havework");
@@ -1122,6 +1122,14 @@ public partial class WindowsX64CodeGenerator
             EmitJccLocal(0x4, noWorkLabel);          // je noWork
             EmitJmp(haveWorkLabel);
             MarkLocalLabel(noWorkLabel);
+            if (childStepLabel is not null)
+            {
+                // Children (TR-062) may still keep the loop alive.
+                EmitLeaString(Rax, 0);
+                EmitMovRegFromMemDisp(Rcx, Rax, 192); // child list head?
+                EmitRegReg(0x85, Rcx, Rcx);
+                EmitJccLocal(0x5, childStepLabel);    // jne childStep
+            }
             EmitJmp(doneLabel);
             MarkLocalLabel(haveWorkLabel);
             // fd_set buffer in heap: count@+0 (dword), fds@+8 (64x8), timeval@+520.

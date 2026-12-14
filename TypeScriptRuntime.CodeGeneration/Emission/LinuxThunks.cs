@@ -51,6 +51,13 @@ internal static class LinuxThunks
         "SetConsoleCtrlHandler" => ZeroReturn(),
         "OpenProcess" => OpenProcess(),
         "TerminateProcess" => TerminateProcess(),
+        // child_process (TR-062): fork+execve spawn behind the Win64 shapes.
+        "CreateProcessW" => CreateProcessWThunk(),
+        "CreatePipe" => CreatePipeThunk(),
+        "SetHandleInformation" => ZeroReturn(),
+        "WaitForSingleObject" => WaitForSingleObjectThunk(),
+        "GetExitCodeProcess" => GetExitCodeProcessThunk(),
+        "PeekNamedPipe" => PeekNamedPipeThunk(),
         "GetTickCount64" => GetTickCount64(),
         "Sleep" => SleepThunk(),
         "strtod" => Strtod(),
@@ -625,6 +632,431 @@ internal static class LinuxThunks
         w.MovRegImm32(RAX, 62);              // kill
         w.Syscall();
         w.MovRegImm32(RAX, 1);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>CreatePipe(&read, &write, NULL, flags): pipe2(pair, 0)
+    /// (TR-062). Returns TRUE (1) on success. Out-pointers are saved in
+    /// callee-saved regs first because the syscall clobbers rcx/r11.</summary>
+    private static byte[] CreatePipeThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), doneL = w.NewLabel();
+        w.Push(RBX); w.Push(R12);
+        w.MovRegReg(RBX, RCX);               // &read
+        w.MovRegReg(R12, RDX);               // &write
+        w.SubRegImm(RSP, 32);
+        w.MovRegReg(RDI, RSP);
+        w.XorReg32(RSI);
+        w.MovRegImm32(RAX, 293);             // pipe2
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.MovRegMem(RAX, RSP, 0);
+        w.MovMemReg(RBX, 0, RAX);
+        w.MovRegMem(RAX, RSP, 8);
+        w.MovMemReg(R12, 0, RAX);
+        w.Jmp(doneL);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(doneL);
+        w.MovRegImm32(RAX, 1);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>WaitForSingleObject(handle=pid, timeoutMs): wait4 WNOHANG
+    /// (TR-062). Returns 0 (WAIT_OBJECT_0) when reaped, else 258
+    /// (WAIT_TIMEOUT). A nonzero timeout spins on WNOHANG (emitter only
+    /// polls with 0). Exit status is discarded; GetExitCodeProcess below
+    /// always reports 0 on Linux (structural residual).</summary>
+    private static byte[] WaitForSingleObjectThunk()
+    {
+        var w = new ThunkWriter();
+        string loop = w.NewLabel(), reaped = w.NewLabel(), timeoutL = w.NewLabel(), doneL = w.NewLabel();
+        w.Push(RBX); w.Push(R12);
+        w.MovRegReg(RBX, RCX);               // pid
+        w.MovRegReg(R12, RDX);               // timeout ms
+        w.SubRegImm(RSP, 24);
+        w.Mark(loop);
+        w.MovRegReg(RDI, RBX);
+        w.MovRegReg(RSI, RSP);
+        w.MovRegImm32(RDX, 1);               // WNOHANG
+        w.XorReg32(R10);                     // rusage = NULL
+        w.MovRegImm32(RAX, 61);              // wait4
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0x5, reaped);                  // jne reaped-or-error
+        w.TestSame(R12);
+        w.Jcc(0x5, loop);                    // jne loop (blocking spin)
+        w.Jmp(timeoutL);
+        w.Mark(reaped);
+        w.TestSame(RAX);
+        w.Jcc(0xC, timeoutL);                // jl timeout (ECHILD etc)
+        w.XorReg32(RAX);                     // WAIT_OBJECT_0
+        w.Jmp(doneL);
+        w.Mark(timeoutL);
+        w.MovRegImm32(RAX, 258);             // WAIT_TIMEOUT
+        w.Mark(doneL);
+        w.AddRegImm(RSP, 24);
+        w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>GetExitCodeProcess(handle, &code): writes 0 and returns 1
+    /// (TR-062, Linux structural: exit codes are not tracked across the
+    /// WaitForSingleObject reap).</summary>
+    private static byte[] GetExitCodeProcessThunk()
+    {
+        var w = new ThunkWriter();
+        w.XorReg32(RAX);
+        w.MovMemReg(RDX, 0, RAX);
+        w.MovRegImm32(RAX, 1);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>PeekNamedPipe(fd, NULL, 0, NULL, &avail, &total): ioctl
+    /// FIONREAD (TR-062). Returns 1 when avail was written, 0 on error
+    /// (callers treat 0 as EOF). Stack-arg pointers are read before any
+    /// pushes disturb rsp.</summary>
+    private static byte[] PeekNamedPipeThunk()
+    {
+        var w = new ThunkWriter();
+        string fail = w.NewLabel(), doneL = w.NewLabel(), noTotalL = w.NewLabel();
+        w.MovRegReg(RBX, RCX);               // fd
+        w.MovRegMem(R12, RSP, 40);           // availPtr (arg5)
+        w.MovRegMem(R13, RSP, 48);           // totalPtr (arg6)
+        w.Push(RBX); w.Push(R12); w.Push(R13);
+        w.SubRegImm(RSP, 32);
+        w.MovRegReg(RDI, RBX);
+        w.MovRegImm32(RSI, 0x541B);          // FIONREAD
+        w.MovRegReg(RDX, RSP);
+        w.MovRegImm32(RAX, 16);              // ioctl
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0xC, fail);                    // jl fail
+        w.MovRegMem32(RAX, RSP, 0);
+        w.MovMemReg(R12, 0, RAX);            // *avail = n
+        w.TestSame(R13);
+        w.Jcc(0x4, noTotalL);                // je noTotal (NULL total)
+        w.MovMemReg(R13, 0, RAX);            // *total = n
+        w.Jmp(doneL);
+        w.Mark(noTotalL);
+        w.Jmp(doneL);
+        w.Mark(fail);
+        w.XorReg32(RAX);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        w.Mark(doneL);
+        w.MovRegImm32(RAX, 1);
+        w.AddRegImm(RSP, 32);
+        w.Pop(R13); w.Pop(R12); w.Pop(RBX);
+        w.Ret();
+        return w.Build();
+    }
+
+    /// <summary>Wide→UTF-8 (lossy ASCII) conversion loop for the spawn
+    /// thunk: srcReg (wide, NUL-terminated) → [rsp+dstOff], maxChars cap,
+    /// NUL-terminated. Clobbers rax/rcx/rdx only.</summary>
+    private static void EmitWideToUtf8InThunk(ThunkWriter w, int srcReg, int dstOff, int maxChars)
+    {
+        string loop = w.NewLabel(), done = w.NewLabel(), storeL = w.NewLabel();
+        w.XorReg32(RCX);                     // i = 0
+        w.Mark(loop);
+        w.CmpRegImm(RCX, maxChars);
+        w.Jcc(0x3, done);                    // jae done
+        w.MovRegReg(RAX, RCX);
+        w.ShlRegImm(RAX, 1);
+        w.AddRegReg(RAX, srcReg);
+        w.MovzxWordMem(RDX, RAX, 0);
+        w.TestSame(RDX);
+        w.Jcc(0x4, done);                    // je done (NUL)
+        w.CmpRegImm(RDX, 128);
+        w.Jcc(0x2, storeL);                  // jb store (ascii)
+        w.MovRegImm32(RDX, 63);              // '?'
+        w.Mark(storeL);
+        w.MovRegReg(RAX, RSP);
+        w.AddRegReg(RAX, RCX);
+        w.MovByteMemReg(RAX, dstOff, RDX);
+        w.IncReg(RCX);
+        w.Jmp(loop);
+        w.Mark(done);
+        w.XorReg32(RDX);
+        w.MovRegReg(RAX, RSP);
+        w.AddRegReg(RAX, RCX);
+        w.MovByteMemReg(RAX, dstOff, RDX);   // NUL terminator
+    }
+
+    /// <summary>One spawn pipe (TR-062 thunk helper): when the kind byte at
+    /// kindsOff (shifted) is 2, pipe2 into the pair at pairOff and store the
+    /// parent member (pairOff+parentMemberOff) into childObj+objFieldOff.
+    /// r12 must hold childObj. Jumps to failLabel on pipe2 error.</summary>
+    private static void EmitSpawnPipe(ThunkWriter w, int kindsOff, int kindShift, int pairOff, int parentMemberOff, int objFieldOff, string failLabel)
+    {
+        string skip = w.NewLabel();
+        w.MovRegMem(RAX, RSP, kindsOff);
+        if (kindShift > 0) w.ShrRegImm(RAX, kindShift);
+        w.AndRegImm(RAX, 255);
+        w.CmpRegImm(RAX, 2);
+        w.Jcc(0x5, skip);                    // jne skip
+        w.MovRegImm32(RDI, pairOff);
+        w.AddRegReg(RDI, RSP);
+        w.XorReg32(RSI);
+        w.MovRegImm32(RAX, 293);             // pipe2
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0xC, failLabel);               // jl fail
+        w.MovRegMem(RAX, RSP, pairOff + parentMemberOff);
+        w.MovMemReg(R12, objFieldOff, RAX);
+        w.Mark(skip);
+    }
+
+    /// <summary>Child-side std fd setup (TR-062 thunk helper): kind 2 →
+    /// dup2(fdOff's value, newFd); kind 0 → close(newFd); kind 1 → inherit
+    /// (leave untouched).</summary>
+    private static void EmitSpawnDup2(ThunkWriter w, int kindsOff, int kindShift, int fdOff, int newFd)
+    {
+        string doneL = w.NewLabel(), dupL = w.NewLabel();
+        w.MovRegMem(RAX, RSP, kindsOff);
+        if (kindShift > 0) w.ShrRegImm(RAX, kindShift);
+        w.AndRegImm(RAX, 255);
+        w.CmpRegImm(RAX, 2);
+        w.Jcc(0x4, dupL);                    // je dup
+        w.CmpRegImm(RAX, 1);
+        w.Jcc(0x4, doneL);                   // je done (inherit)
+        w.CmpRegImm(RAX, 0);
+        w.Jcc(0x5, doneL);                   // jne done (unknown kind)
+        w.MovRegImm32(RDI, newFd);
+        w.MovRegImm32(RAX, 3);               // close
+        w.Syscall();
+        w.Jmp(doneL);
+        w.Mark(dupL);
+        w.MovRegMem(RDI, RSP, fdOff);
+        w.MovRegImm32(RSI, newFd);
+        w.MovRegImm32(RAX, 33);              // dup2
+        w.Syscall();
+        w.Mark(doneL);
+    }
+
+    /// <summary>CreateProcessW(childObj, cmdlineWide, cwdWide, envWide,
+    /// kinds) for Linux (TR-062): fork+execve with pipe2 stdio. Wide inputs
+    /// are converted lossily (ASCII fast path). Args arrive Win64-shaped;
+    /// kinds (arg5) is read before pushes disturb the stack. Returns 0 on
+    /// success (childObj+16/+24 = pid, pipe parent ends in +32/+40/+48),
+    /// negative errno on fork/pipe failure.</summary>
+    private static byte[] CreateProcessWThunk()
+    {
+        var w = new ThunkWriter();
+        // Frame (offsets from rsp after sub): 0 kinds,
+        // 16 cmdline utf8 (1024), 1040 cwd utf8 (256), 1312 env utf8 (512),
+        // 1824 argv (512), 2336 envp (256), 2592 stdin pair, 2608 stdout
+        // pair, 2624 stderr pair. Total sub 2640.
+        const int K_KINDS = 0, K_CMD = 16, K_CWD = 1040, K_ENV = 1312,
+                  K_ARGV = 1824, K_ENVP = 2336, K_IN = 2592, K_OUT = 2608, K_ERR = 2624;
+        string failLabel = w.NewLabel(), cleanupLabel = w.NewLabel(), okLabel = w.NewLabel();
+        w.MovRegMem(R10, RSP, 40);           // kinds = arg5 (before pushes)
+        w.Push(RBX); w.Push(R12); w.Push(R13); w.Push(R14); w.Push(R15);
+        w.SubRegImm(RSP, 2640);
+        w.MovMemReg(RSP, K_KINDS, R10);
+        w.MovRegReg(R12, RCX);               // childObj
+        w.MovRegReg(R13, RDX);               // cmdlineWide
+        w.MovRegReg(R14, R8);                // cwdWide
+        w.MovRegReg(R15, R9);                // envWide
+        foreach (int off in new[] { K_IN, K_IN + 8, K_OUT, K_OUT + 8, K_ERR, K_ERR + 8 })
+        {
+            w.MovRegImm32(RAX, -1);
+            w.MovMemReg(RSP, off, RAX);
+        }
+        EmitWideToUtf8InThunk(w, R13, K_CMD, 1000);
+        // Tokenize cmdline in place (spaces separate, quotes stripped).
+        {
+            string loop = w.NewLabel(), endL = w.NewLabel(), sepL = w.NewLabel(),
+                   quoteL = w.NewLabel(), copyL = w.NewLabel(), skipSepL = w.NewLabel();
+            w.MovRegImm32(RSI, K_CMD);
+            w.AddRegReg(RSI, RSP);           // read cursor
+            w.MovRegReg(RDI, RSI);           // write cursor
+            w.XorReg32(RCX);                 // argc
+            w.XorReg32(R11);                 // inToken
+            w.Mark(loop);
+            w.MovzxByteMem(RBX, RSI, 0);
+            w.TestSame(RBX);
+            w.Jcc(0x4, endL);                // je end
+            w.CmpRegImm(RBX, 32);
+            w.Jcc(0x4, sepL);                // je sep
+            w.CmpRegImm(RBX, 34);
+            w.Jcc(0x4, quoteL);              // je quote (strip)
+            w.TestSame(R11);
+            w.Jcc(0x5, copyL);               // jne copy (in token)
+            // token start: argv[argc] = rdi
+            w.MovRegReg(RAX, RSP);
+            w.AddRegImm(RAX, K_ARGV);
+            w.MovRegReg(RDX, RCX);
+            w.ShlRegImm(RDX, 3);
+            w.AddRegReg(RAX, RDX);
+            w.MovMemReg(RAX, 0, RDI);
+            w.IncReg(RCX);
+            w.MovRegImm32(R11, 1);
+            w.Mark(copyL);
+            w.MovByteMemReg(RDI, 0, RBX);
+            w.IncReg(RSI); w.IncReg(RDI);
+            w.Jmp(loop);
+            w.Mark(quoteL);
+            w.IncReg(RSI);
+            w.Jmp(loop);
+            w.Mark(sepL);
+            w.TestSame(R11);
+            w.Jcc(0x4, skipSepL);            // je skipSep
+            w.XorReg32(RBX);
+            w.MovByteMemReg(RDI, 0, RBX);    // NUL-terminate token
+            w.IncReg(RDI);
+            w.XorReg32(R11);
+            w.Mark(skipSepL);
+            w.IncReg(RSI);
+            w.Jmp(loop);
+            w.Mark(endL);
+            w.XorReg32(RBX);
+            w.MovByteMemReg(RDI, 0, RBX);
+            // argv[argc] = NULL
+            w.MovRegReg(RAX, RSP);
+            w.AddRegImm(RAX, K_ARGV);
+            w.MovRegReg(RDX, RCX);
+            w.ShlRegImm(RDX, 3);
+            w.AddRegReg(RAX, RDX);
+            w.XorReg32(RBX);
+            w.MovMemReg(RAX, 0, RBX);
+        }
+        // envp: default terminator, then split converted block at NULs.
+        {
+            string envDoneL = w.NewLabel();
+            w.MovRegReg(RAX, RSP);
+            w.AddRegImm(RAX, K_ENVP);
+            w.XorReg32(RBX);
+            w.MovMemReg(RAX, 0, RBX);        // envp[0] = 0
+            w.XorReg32(RCX);                 // idx = 0 (doubles as envp[argc] path)
+            w.TestSame(R15);
+            w.Jcc(0x4, envDoneL);            // je done (no env block)
+            EmitWideToUtf8InThunk(w, R15, K_ENV, 500);
+            string envLoop = w.NewLabel(), envNextL = w.NewLabel(), envSkipL = w.NewLabel();
+            w.MovRegImm32(RSI, K_ENV);
+            w.AddRegReg(RSI, RSP);
+            w.Mark(envLoop);
+            w.MovzxByteMem(RBX, RSI, 0);
+            w.TestSame(RBX);
+            w.Jcc(0x4, envDoneL);            // je done (empty entry)
+            w.MovRegReg(RAX, RSP);
+            w.AddRegImm(RAX, K_ENVP);
+            w.MovRegReg(RDX, RCX);
+            w.ShlRegImm(RDX, 3);
+            w.AddRegReg(RAX, RDX);
+            w.MovMemReg(RAX, 0, RSI);        // envp[idx] = cursor
+            w.IncReg(RCX);
+            w.Mark(envSkipL);
+            w.MovzxByteMem(RBX, RSI, 0);
+            w.TestSame(RBX);
+            w.Jcc(0x4, envNextL);            // je next entry
+            w.IncReg(RSI);
+            w.Jmp(envSkipL);
+            w.Mark(envNextL);
+            w.IncReg(RSI);                   // past NUL
+            w.Jmp(envLoop);
+            w.Mark(envDoneL);
+            w.MovRegReg(RAX, RSP);
+            w.AddRegImm(RAX, K_ENVP);
+            w.MovRegReg(RDX, RCX);
+            w.ShlRegImm(RDX, 3);
+            w.AddRegReg(RAX, RDX);
+            w.XorReg32(RBX);
+            w.MovMemReg(RAX, 0, RBX);        // envp[idx] = NULL
+        }
+        // cwd conversion when present.
+        {
+            string cwdSkipL = w.NewLabel(), cwdConvL = w.NewLabel();
+            w.TestSame(R14);
+            w.Jcc(0x5, cwdConvL);            // jne convert
+            w.Jmp(cwdSkipL);
+            w.Mark(cwdConvL);
+            EmitWideToUtf8InThunk(w, R14, K_CWD, 250);
+            w.Mark(cwdSkipL);
+        }
+        // Pipes + parent ends into childObj fields.
+        EmitSpawnPipe(w, K_KINDS, 0, K_IN, 8, 48, failLabel);    // stdin: parent = write end
+        EmitSpawnPipe(w, K_KINDS, 8, K_OUT, 0, 32, failLabel);   // stdout: parent = read end
+        EmitSpawnPipe(w, K_KINDS, 16, K_ERR, 0, 40, failLabel);  // stderr: parent = read end
+        // fork
+        string childL = w.NewLabel();
+        w.MovRegImm32(RAX, 57);              // fork
+        w.Syscall();
+        w.TestSame(RAX);
+        w.Jcc(0xC, failLabel);               // jl fail (-errno in rax)
+        w.Jcc(0x4, childL);                  // je child
+        // parent: store pid, close child ends, return 0.
+        w.MovMemReg(R12, 24, RAX);
+        w.MovMemReg(R12, 16, RAX);
+        foreach (int off in new[] { K_IN, K_OUT + 8, K_ERR + 8 })
+        {
+            string nextL = w.NewLabel();
+            w.MovRegMem(RAX, RSP, off);
+            w.TestSame(RAX);
+            w.Jcc(0xC, nextL);               // jl skip (-1)
+            w.MovRegReg(RDI, RAX);
+            w.MovRegImm32(RAX, 3);           // close
+            w.Syscall();
+            w.Mark(nextL);
+        }
+        w.Jmp(okLabel);
+        // child: std fds, close pipes, cwd, execve.
+        w.Mark(childL);
+        EmitSpawnDup2(w, K_KINDS, 0, K_IN, 0);
+        EmitSpawnDup2(w, K_KINDS, 8, K_OUT + 8, 1);
+        EmitSpawnDup2(w, K_KINDS, 16, K_ERR + 8, 2);
+        foreach (int off in new[] { K_IN, K_IN + 8, K_OUT, K_OUT + 8, K_ERR, K_ERR + 8 })
+        {
+            string nextL = w.NewLabel();
+            w.MovRegMem(RAX, RSP, off);
+            w.TestSame(RAX);
+            w.Jcc(0xC, nextL);               // jl skip (-1)
+            w.MovRegReg(RDI, RAX);
+            w.MovRegImm32(RAX, 3);           // close
+            w.Syscall();
+            w.Mark(nextL);
+        }
+        {
+            string cwdSkipL = w.NewLabel();
+            w.TestSame(R14);
+            w.Jcc(0x4, cwdSkipL);            // je skip (no cwd)
+            w.MovRegImm32(RDI, K_CWD);
+            w.AddRegReg(RDI, RSP);
+            w.MovRegImm32(RAX, 80);          // chdir
+            w.Syscall();
+            w.Mark(cwdSkipL);
+        }
+        w.MovRegMem(RDI, RSP, K_ARGV);       // argv[0]
+        w.MovRegImm32(RSI, K_ARGV);
+        w.AddRegReg(RSI, RSP);               // argv
+        w.MovRegImm32(RDX, K_ENVP);
+        w.AddRegReg(RDX, RSP);               // envp
+        w.MovRegImm32(RAX, 59);              // execve
+        w.Syscall();
+        w.MovRegImm32(RDI, 127);
+        w.MovRegImm32(RAX, 60);              // exit
+        w.Syscall();
+        w.Mark(okLabel);
+        w.XorReg32(RAX);
+        w.Jmp(cleanupLabel);
+        w.Mark(failLabel);
+        w.NegReg(RAX);                       // negative errno
+        w.Mark(cleanupLabel);
+        w.AddRegImm(RSP, 2640);
+        w.Pop(R15); w.Pop(R14); w.Pop(R13); w.Pop(R12); w.Pop(RBX);
         w.Ret();
         return w.Build();
     }

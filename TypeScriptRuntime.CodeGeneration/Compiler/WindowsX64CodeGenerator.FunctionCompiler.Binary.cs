@@ -370,28 +370,37 @@ public partial class WindowsX64CodeGenerator
 
             if (IsStringOperand(left) || IsStringOperand(right))
             {
-                if (op == TokenKind.Plus && IsStringOperand(left) && IsStringOperand(right))
+                // Fast paths trust the static string layout; a tainted operand
+                // (value flows from an untyped source) may carry a stale
+                // string layout from a branch join, so it must go through
+                // runtime conversion/dispatch instead (TR-062: err.code).
+                if (op == TokenKind.Plus && IsStringOperand(left) && IsStringOperand(right)
+                    && !IsTainted(left) && !IsTainted(right))
                 {
                     EmitStringConcat(instruction, left, right, resultOffset);
                     return;
                 }
-                if (op == TokenKind.Plus && IsStringOperand(left) != IsStringOperand(right))
+                if (op == TokenKind.Plus && (IsStringOperand(left) != IsStringOperand(right) || IsTainted(left) || IsTainted(right)))
                 {
-                    // JS string concatenation converts the non-string side (TR-038).
-                    if (IsStringOperand(left))
-                    {
-                        EmitConvertToString(right, SlotOffset("$concatR"), instruction);
-                        EmitStringConcat(instruction, left, IrOperand.Variable("$concatR"), resultOffset);
-                    }
-                    else
+                    // JS string concatenation converts the non-string side (TR-038);
+                    // tainted sides are converted too (runtime shape dispatch).
+                    IrOperand convLeft = left;
+                    IrOperand convRight = right;
+                    if (IsTainted(left) || !IsStringOperand(left))
                     {
                         EmitConvertToString(left, SlotOffset("$concatL"), instruction);
-                        EmitStringConcat(instruction, IrOperand.Variable("$concatL"), right, resultOffset);
+                        convLeft = IrOperand.Variable("$concatL");
                     }
+                    if (IsTainted(right) || !IsStringOperand(right))
+                    {
+                        EmitConvertToString(right, SlotOffset("$concatR"), instruction);
+                        convRight = IrOperand.Variable("$concatR");
+                    }
+                    EmitStringConcat(instruction, convLeft, convRight, resultOffset);
                     return;
                 }
                 if (op is TokenKind.EqualsEquals or TokenKind.StrictEquals or TokenKind.NotEquals or TokenKind.StrictNotEquals
-                    && IsStringOperand(left) && IsStringOperand(right))
+                    && IsStringOperand(left) && IsStringOperand(right) && !IsTainted(left) && !IsTainted(right))
                 {
                     EmitStringEquality(instruction, left, right, resultOffset,
                         negate: op is TokenKind.NotEquals or TokenKind.StrictNotEquals);

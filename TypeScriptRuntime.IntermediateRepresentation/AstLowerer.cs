@@ -145,7 +145,7 @@ internal sealed class AstLowerer
             // SDK modules (layered SDK, TR-058/TR-056/TR-060) resolved by
             // the linker, not lowering special cases. "tls"/"net"/
             // "fs-primitives" are codegen providers behind stdlib files.
-            if (module is not ("fs-primitives" or "crypto-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
+            if (module is not ("fs-primitives" or "crypto-primitives" or "childprocess-primitives" or "os" or "path" or "process" or "console" or "tls" or "net")) continue;
             if (import.DefaultName is not null) _builtinImports[import.DefaultName] = (module, null);
             if (import.NamespaceName is not null) _builtinImports[import.NamespaceName] = (module, null);
             foreach (ImportSpecifierNode specifier in import.Specifiers)
@@ -5650,6 +5650,8 @@ internal sealed class AstLowerer
                 return fspLower(this, call);
             if (BuiltinModuleOf(oid) == "crypto-primitives" && CryptoPrimMethods.TryGetValue(prop, out var cpLower))
                 return cpLower(this, call);
+            if (BuiltinModuleOf(oid) == "childprocess-primitives" && ChildPrimMethods.TryGetValue(prop, out var chLower))
+                return chLower(this, call);
             if (BuiltinModuleOf(oid) == "process" && prop == "exit")
             {
                 RequireArgumentCount(call, 0, 1, "process.exit");
@@ -6122,6 +6124,20 @@ internal sealed class AstLowerer
         ["randomBytes"] = static (self, call) => self.LowerFsp(call, "$nodeCryptoPrimRandomBytes", 1, 1),
     };
 
+    /// <summary>childprocess-primitives provider (TR-062): CreateProcessW +
+    /// anonymous pipes behind stdlib/child_process.ts. spawn returns the raw
+    /// child object or a negative errno (fs-prim convention).</summary>
+    private static readonly Dictionary<string, Func<AstLowerer, CallExpressionNode, IrOperand>> ChildPrimMethods = new()
+    {
+        ["spawn"] = static (self, call) => self.LowerFsp(call, "$nodeChildSpawn", 4, 4),
+        ["setCallback"] = static (self, call) => self.LowerFsp(call, "$nodeChildSetCallback", 3, 3),
+        ["getPid"] = static (self, call) => self.LowerFsp(call, "$nodeChildGetPid", 1, 1),
+        ["terminate"] = static (self, call) => self.LowerFsp(call, "$nodeChildTerminate", 1, 1),
+        ["writeStdin"] = static (self, call) => self.LowerFsp(call, "$nodeChildWriteStdin", 2, 2),
+        ["closeStdin"] = static (self, call) => self.LowerFsp(call, "$nodeChildCloseStdin", 1, 1),
+        ["getExitCode"] = static (self, call) => self.LowerFsp(call, "$nodeChildGetExitCode", 1, 1),
+    };
+
     private IrOperand LowerNamedBuiltinCall(CallExpressionNode call, string module, string imported)
     {
         if (module == "net" && NetMethods.TryGetValue(imported, out var netLower))
@@ -6132,6 +6148,8 @@ internal sealed class AstLowerer
             return fspLower(this, call);
         if (module == "crypto-primitives" && CryptoPrimMethods.TryGetValue(imported, out var cpLower))
             return cpLower(this, call);
+        if (module == "childprocess-primitives" && ChildPrimMethods.TryGetValue(imported, out var chLower))
+            return chLower(this, call);
         return (module, imported) switch
         {
         ("os", "platform") => EmitFsSpecialCall("$nodePlatform"),
